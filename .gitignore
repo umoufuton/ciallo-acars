@@ -34,3 +34,10 @@ src-tauri/target/
 *.dmg
 *.deb
 *.AppImage
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+latest.json
+
+# Local tooling
+.claude/
