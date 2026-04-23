@@ -4,15 +4,152 @@
   --color-slate-950: #020617;
 }
 
+:root {
+  color-scheme: dark;
+  --app-bg: #0c0c0c;
+  --panel-bg: #161616;
+  --panel-bg-elevated: #1a1a1a;
+  --panel-border: rgba(255, 255, 255, 0.05);
+  --panel-border-strong: rgba(255, 255, 255, 0.08);
+  --text-primary: #e5e7eb;
+  --text-secondary: #9ca3af;
+  --text-tertiary: #6b7280;
+  --ghost-hover: rgba(255, 255, 255, 0.03);
+  --accent-soft: rgba(255, 255, 255, 0.045);
+  --shadow-outer: 0 14px 30px rgba(0, 0, 0, 0.26);
+  --shadow-inner: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --transition-fast: 150ms ease-out;
+  --font-sans: "Inter", "Geist", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+}
+
 * {
   box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  background-color: #f5f6f7;
-  color: #1f2329;
+  margin: 0;
+  font-family: var(--font-sans);
+  background:
+    radial-gradient(circle at top, rgba(255, 255, 255, 0.028), transparent 28%),
+    linear-gradient(180deg, #101010 0%, #0c0c0c 100%);
+  color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+a,
+button,
+input,
+textarea {
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast),
+    opacity var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: rgba(229, 231, 235, 0.16);
+}
+
+@keyframes codex-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes codex-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes codex-step-swap {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+    filter: blur(1px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes codex-waiting-sheen {
+  0% {
+    background-position:
+      0 0,
+      220% 0;
+  }
+  100% {
+    background-position:
+      0 0,
+      -180% 0;
+  }
+}
+
+.codex-fade-in {
+  animation: codex-fade-in 180ms ease-out;
+}
+
+.codex-pop-in {
+  animation: codex-pop-in 160ms ease-out;
+}
+
+.codex-step-swap {
+  animation: codex-step-swap 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.codex-waiting-text {
+  color: #8f99a8;
+  background-image:
+    linear-gradient(90deg, rgba(143, 153, 168, 0.94), rgba(143, 153, 168, 0.94)),
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(252, 254, 255, 1) 50%,
+      rgba(255, 255, 255, 0) 100%
+    );
+  background-size:
+    100% 100%,
+    180% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  padding: 0;
+  animation: codex-waiting-sheen 1.6s linear infinite;
 }
 
 ::-webkit-scrollbar {
@@ -21,14 +158,58 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: rgba(255, 255, 255, 0.018);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d1d5db;
+  background: rgba(255, 255, 255, 0.1);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.map-muted-tiles {
+  filter: saturate(0.72) contrast(0.9) brightness(0.86);
+}
+
+.leaflet-tooltip.track-glass-tooltip {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 16, 20, 0.56);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(10px) saturate(1.2);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  color: #e8edf8;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.leaflet-tooltip.track-glass-tooltip::before {
+  border-top-color: rgba(255, 255, 255, 0.16);
+}
+
+.track-tooltip-grid {
+  display: grid;
+  gap: 4px;
+  min-width: 220px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.track-tooltip-grid > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.track-tooltip-grid span {
+  color: #a5afbf;
+}
+
+.track-tooltip-grid b {
+  color: #edf2fb;
+  font-family: var(--font-mono);
+  font-weight: 500;
 }

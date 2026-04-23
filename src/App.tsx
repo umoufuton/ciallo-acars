@@ -1,37 +1,250 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
 import { TitleBar } from '@/components/TitleBar';
 import { HomePage } from '@/pages/HomePage';
 import { AcarsPage } from '@/pages/AcarsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { PirepsPage } from '@/pages/PirepsPage';
+import { LoginPage } from '@/pages/LoginPage';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useFlightStore } from '@/stores/flight';
+import { useAuthStore } from '@/stores/auth';
+import { usePreferencesStore } from '@/stores/preferences';
+import {
+  checkClientUpdate,
+  startClientUpdateDownload,
+  type ClientUpdateCheckResponse,
+} from '@/lib/client-updater';
 import './App.css';
+
+type UpdateDialogState = {
+  visible: boolean;
+  checking: boolean;
+  installing: boolean;
+  installProgress: number | null;
+  error: string | null;
+  payload: Extract<ClientUpdateCheckResponse, { hasUpdate: true }> | null;
+};
 
 function App() {
   const initSimListeners = useSimConnectStore((state) => state.initListeners);
   const initFlightListeners = useFlightStore((state) => state.initListeners);
+  const authStatus = useAuthStore((state) => state.status);
+  const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
+  const hydrateSession = useAuthStore((state) => state.hydrateSession);
+  const setCurrentUser = usePreferencesStore((state) => state.setCurrentUser);
+  const isAuthenticated = authStatus === 'authenticated';
+  const [updateDialog, setUpdateDialog] = useState<UpdateDialogState>({
+    visible: false,
+    checking: true,
+    installing: false,
+    installProgress: null,
+    error: null,
+    payload: null,
+  });
 
   useEffect(() => {
+    void hydrateSession();
+  }, [hydrateSession]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
     initSimListeners();
     initFlightListeners();
-  }, [initSimListeners, initFlightListeners]);
+  }, [initSimListeners, initFlightListeners, isAuthenticated]);
+
+  useEffect(() => {
+    setCurrentUser(pilotUsername);
+  }, [pilotUsername, setCurrentUser]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setUpdateDialog((prev) => ({
+        ...prev,
+        visible: false,
+        checking: false,
+        installing: false,
+        installProgress: null,
+        error: null,
+        payload: null,
+      }));
+      return;
+    }
+
+    let cancelled = false;
+
+    const run = async () => {
+      setUpdateDialog((prev) => ({
+        ...prev,
+        checking: true,
+        error: null,
+      }));
+
+      try {
+        const result = await checkClientUpdate();
+        if (cancelled) return;
+
+        if (!result.hasUpdate) {
+          setUpdateDialog((prev) => ({
+            ...prev,
+            checking: false,
+          }));
+          return;
+        }
+
+        const shouldShow = true;
+
+        setUpdateDialog({
+          visible: shouldShow,
+          checking: false,
+          installing: false,
+          installProgress: null,
+          error: null,
+          payload: result,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        setUpdateDialog((prev) => ({
+          ...prev,
+          checking: false,
+          error: error instanceof Error ? error.message : 'Update check failed',
+        }));
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  const updateNotes = useMemo(() => {
+    const notes = updateDialog.payload?.release.notes ?? '';
+    if (!notes) return 'No release notes.';
+    return notes;
+  }, [updateDialog.payload?.release.notes]);
+
+  const closeUpdateDialog = () => {
+    if (!updateDialog.payload) return;
+    if (updateDialog.payload.release.mandatory) return;
+    setUpdateDialog((prev) => ({ ...prev, visible: false }));
+  };
+
+  const handleStartUpdate = async () => {
+    if (!updateDialog.payload) return;
+    setUpdateDialog((prev) => ({ ...prev, installing: true, installProgress: 0, error: null }));
+    try {
+      await startClientUpdateDownload(updateDialog.payload, (percent) => {
+        setUpdateDialog((prev) => ({ ...prev, installProgress: percent }));
+      });
+      setUpdateDialog((prev) => ({
+        ...prev,
+        installing: false,
+      }));
+    } catch (error) {
+      setUpdateDialog((prev) => ({
+        ...prev,
+        installing: false,
+        error: error instanceof Error ? error.message : 'Failed to install update',
+      }));
+    }
+  };
+
+  if (authStatus === 'hydrating') {
+    return (
+      <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
+        <TitleBar />
+        <div className="flex flex-1 items-center justify-center">
+          <div className="rounded-[10px] border border-white/[0.06] bg-[#151515] px-4 py-3 text-[12px] text-[#9ca3af]">
+            正在验证会话...
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>
-      <div className="flex flex-col h-screen overflow-hidden">
+      <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
         <TitleBar />
-        <div className="flex flex-1 overflow-hidden">
-          <Sidebar />
-          <main className="flex-1 overflow-y-auto bg-[#f5f6f7]">
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/acars" element={<AcarsPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-            </Routes>
-          </main>
-        </div>
+        {isAuthenticated ? (
+          <div className="flex flex-1 overflow-hidden bg-[var(--app-bg)]">
+            <Sidebar />
+            <main className="flex-1 overflow-y-auto bg-[var(--app-bg)]">
+              <Routes>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/acars" element={<AcarsPage />} />
+                <Route path="/pireps" element={<PirepsPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+              </Routes>
+            </main>
+          </div>
+        ) : (
+          <LoginPage />
+        )}
+
+        {updateDialog.visible && updateDialog.payload ? (
+          <div className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/55 backdrop-blur-[2px]">
+            <div className="w-[min(92vw,620px)] rounded-[12px] border border-white/[0.08] bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+              <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">Client Update</div>
+              <div className="mt-2 text-[16px] font-medium text-[#e5e7eb]">
+                New version {updateDialog.payload.release.version} is available
+              </div>
+              <div className="mt-1 text-[12px] text-[#9ca3af]">
+                Current: {updateDialog.payload.currentVersion}
+                {' | '}Published:{' '}
+                {updateDialog.payload.release.pubDate ? new Date(updateDialog.payload.release.pubDate).toLocaleString('zh-CN') : '--'}
+                {' | '}Source: {updateDialog.payload.source === 'tauri' ? 'In-app' : 'External'}
+              </div>
+
+              <div className="mt-3 rounded-[10px] border border-white/[0.08] bg-[#101114] p-3">
+                <div className="text-[10px] uppercase tracking-[0.18em] text-[#7a818e]">Release Notes</div>
+                <pre className="mt-2 max-h-[240px] overflow-auto whitespace-pre-wrap text-[12px] leading-5 text-[#d4dae5]">
+                  {updateNotes}
+                </pre>
+              </div>
+
+              {updateDialog.error ? (
+                <div className="mt-3 rounded-[8px] border border-rose-300/20 bg-rose-300/10 px-3 py-2 text-[12px] text-rose-200/90">
+                  {updateDialog.error}
+                </div>
+              ) : null}
+
+              {updateDialog.payload.debug ? (
+                <div className="mt-3 rounded-[8px] border border-amber-300/20 bg-amber-300/10 px-3 py-2 text-[12px] text-amber-100">
+                  Debug: {updateDialog.payload.debug}
+                </div>
+              ) : null}
+
+              {updateDialog.installing ? (
+                <div className="mt-3 rounded-[8px] border border-sky-300/20 bg-sky-300/10 px-3 py-2 text-[12px] text-sky-100">
+                  {typeof updateDialog.installProgress === 'number'
+                    ? `Downloading update... ${updateDialog.installProgress}%`
+                    : 'Downloading update...'}
+                </div>
+              ) : null}
+
+              <div className="mt-4 flex items-center justify-end gap-2">
+                {!updateDialog.payload.release.mandatory ? (
+                  <button
+                    onClick={closeUpdateDialog}
+                    className="rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-[12px] text-[#cbd5e1] hover:bg-white/[0.06]"
+                  >
+                    Later
+                  </button>
+                ) : null}
+                <button
+                  onClick={() => void handleStartUpdate()}
+                  disabled={updateDialog.installing}
+                  className="rounded-[8px] border border-sky-300/20 bg-sky-300/10 px-3 py-1.5 text-[12px] text-sky-100 hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {updateDialog.installing ? 'Updating...' : 'Update now'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
     </BrowserRouter>
   );

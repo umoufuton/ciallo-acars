@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getVersion as getClientVersion } from '@tauri-apps/api/app';
 
 // Guard: only register the Tauri event listener once across the app lifetime
 let listenersInitialized = false;
@@ -56,6 +57,11 @@ export interface FlightEvent {
   payload: Record<string, unknown>;
 }
 
+function safeString(value: string | null | undefined) {
+  if (!value || value.trim().length === 0) return 'Unknown';
+  return value;
+}
+
 interface FlightStore {
   flightId: string | null;
   flightData: FlightData | null;
@@ -70,6 +76,7 @@ interface FlightStore {
   }) => Promise<void>;
 
   stopFlight: () => Promise<FlightData | null>;
+  clearSession: () => void;
   refreshStatus: () => Promise<void>;
   initListeners: () => void;
 }
@@ -87,13 +94,56 @@ export const useFlightStore = create<FlightStore>((set, get) => ({
       arrivalIcao,
       plannedCruiseAltitude,
     });
-    set({ flightId: id, isTracking: true, events: [], flightData: null });
+
+    let clientVersion = 'Unknown';
+    try {
+      clientVersion = await getClientVersion();
+    } catch {
+      clientVersion = 'Unknown';
+    }
+
+    const data = await invoke<FlightData | null>('get_flight_status');
+    const metadataEvent: FlightEvent = {
+      kind: 'METADATA',
+      timestamp: new Date().toISOString(),
+      description: [
+        `Client ${safeString(clientVersion)}`,
+        `Simulator ${safeString(data?.environment?.simulator)} ${safeString(data?.environment?.simulator_version)}`,
+        `OS ${safeString(data?.environment?.os)}`,
+        `FSUIPC ${safeString(data?.environment?.addon_name)}`,
+        `Aircraft ${safeString(data?.environment?.aircraft_type || data?.environment?.aircraft_title)}`,
+      ].join(' | '),
+      payload: {
+        client_version: clientVersion,
+        simulator: data?.environment?.simulator ?? null,
+        simulator_version: data?.environment?.simulator_version ?? null,
+        os: data?.environment?.os ?? null,
+        fsuipc_version: data?.environment?.addon_name ?? null,
+        aircraft: data?.environment?.aircraft_type ?? data?.environment?.aircraft_title ?? null,
+      },
+    };
+
+    set({
+      flightId: id,
+      isTracking: true,
+      events: [metadataEvent],
+      flightData: data,
+    });
   },
 
   stopFlight: async () => {
     const data = await invoke<FlightData>('stop_flight');
     set({ flightId: null, isTracking: false, flightData: data });
     return data;
+  },
+
+  clearSession: () => {
+    set({
+      flightId: null,
+      flightData: null,
+      events: [],
+      isTracking: false,
+    });
   },
 
   refreshStatus: async () => {
@@ -108,8 +158,11 @@ export const useFlightStore = create<FlightStore>((set, get) => ({
     listenersInitialized = true;
 
     listen<FlightEvent>('flight-event', (event) => {
-      set((state) => ({ events: [...state.events, event.payload] }));
-      if (event.payload.kind === 'PHASE_CHANGE') {
+      set((state) => {
+        if (!state.isTracking) return state;
+        return { events: [...state.events, event.payload] };
+      });
+      if (event.payload.kind === 'PHASE_CHANGE' && get().isTracking) {
         get().refreshStatus();
       }
     });

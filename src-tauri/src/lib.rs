@@ -3,11 +3,43 @@ mod simconnect;
 mod flight;
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error as StdError;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use flight::tracker::FlightTracker;
 use models::flight::NetworkType;
 use ::simconnect::SimConnector;
+use reqwest::Method;
+use reqwest::Response;
+
+const DEFAULT_BACKEND_API_BASE_URL: &str = "https://api.virtualcca.org/api";
+
+fn normalize_backend_api_base_url(value: &str) -> Option<String> {
+    let normalized = value.trim().trim_end_matches('/').to_string();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if normalized.ends_with("/api") {
+        Some(normalized)
+    } else {
+        Some(format!("{normalized}/api"))
+    }
+}
+
+fn backend_api_base_url() -> String {
+    std::env::var("CIALLO_API_BASE_URL")
+        .ok().and_then(|value| normalize_backend_api_base_url(&value))
+        .or_else(|| std::env::var("VITE_API_BASE_URL").ok().and_then(|value| normalize_backend_api_base_url(&value)))
+        .unwrap_or_else(|| DEFAULT_BACKEND_API_BASE_URL.to_string())
+}
+
+#[tauri::command]
+fn get_backend_api_base_url() -> String {
+    backend_api_base_url()
+}
 
 #[derive(Clone)]
 pub(crate) enum SimConnectCommand {
@@ -21,16 +53,234 @@ pub(crate) struct AppState {
     pub flight_tracker: Arc<Mutex<Option<FlightTracker>>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AirportLookupData {
+    icao_code: String,
+    iata_code: Option<String>,
+    name: String,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AirportLookupResponse {
+    data: Option<AirportLookupData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AirportSearchResponse {
+    data: Vec<AirportSearchRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AirportSearchRecord {
+    id: i64,
+    icao_code: String,
+    iata_code: Option<String>,
+    name: String,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+    source_airport_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteBaseInfo {
+    departure_icao: String,
+    arrival_icao: String,
+    operators: Vec<String>,
+    estimated_time: String,
+    distance_nm: u32,
+    aircraft_types: Vec<String>,
+    flight_options: Vec<RouteFlightOption>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RoutesResponse {
+    data: Vec<RouteRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteRecord {
+    id: String,
+    source_route_id: Option<String>,
+    departure_airport_code: String,
+    arrival_airport_code: String,
+    callsign: Option<String>,
+    flight_number: Option<String>,
+    flight_length: Option<String>,
+    flight_distance_nm: Option<u32>,
+    fleet_source_ids: Option<Vec<i64>>,
+    available_fleet_ids: Option<Vec<i64>>,
+    fleet_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteFlightOption {
+    id: String,
+    flight_number: String,
+    operator: String,
+    callsign: String,
+    fleet_source_ids: Vec<i64>,
+    aircraft_types: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FleetLookupResponse {
+    data: Option<FleetLookupData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FleetLookupData {
+    type_code: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AircraftLookupItem {
+    registration: String,
+    name: String,
+    selcal: Option<String>,
+    passengers: Option<i32>,
+    source_fleet_id: Option<i64>,
+    fleet_name: Option<String>,
+    fleet_type_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AircraftSearchResponse {
+    data: Vec<AircraftSearchRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AircraftSearchRecord {
+    registration: String,
+    name: String,
+    selcal: Option<String>,
+    passengers: Option<i32>,
+    source_fleet_id: Option<i64>,
+    fleet_name: Option<String>,
+    fleet_type_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiProxyResponse {
+    status: u16,
+    body: String,
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut tags = Vec::new();
+    if err.is_builder() {
+        tags.push("builder");
+    }
+    if err.is_connect() {
+        tags.push("connect");
+    }
+    if err.is_timeout() {
+        tags.push("timeout");
+    }
+    if err.is_request() {
+        tags.push("request");
+    }
+    if err.is_body() {
+        tags.push("body");
+    }
+    if err.is_decode() {
+        tags.push("decode");
+    }
+    if err.is_redirect() {
+        tags.push("redirect");
+    }
+    if err.is_status() {
+        tags.push("status");
+    }
+
+    let mut source_chain = Vec::new();
+    let mut source = err.source();
+    let mut depth = 0usize;
+    while let Some(next) = source {
+        source_chain.push(format!("#{depth}: {next}"));
+        source = next.source();
+        depth += 1;
+        if depth >= 8 {
+            break;
+        }
+    }
+
+    let tags_text = if tags.is_empty() {
+        "none".to_string()
+    } else {
+        tags.join(",")
+    };
+    let source_text = if source_chain.is_empty() {
+        "none".to_string()
+    } else {
+        source_chain.join(" | ")
+    };
+
+    format!(
+        "display={err}; debug={err:?}; kind=[{tags_text}]; url={:?}; sources={source_text}",
+        err.url()
+    )
+}
+
+fn extract_operator_code(route: &RouteRecord) -> Option<String> {
+    let from_callsign = route
+        .callsign
+        .as_deref()
+        .map(|value| {
+            value
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphabetic())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase()
+        })
+        .filter(|value| !value.is_empty());
+
+    if from_callsign.is_some() {
+        return from_callsign;
+    }
+
+    route
+        .flight_number
+        .as_deref()
+        .map(|value| {
+            value
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphabetic())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase()
+        })
+        .filter(|value| !value.is_empty())
+}
+
+fn extract_route_fleet_ids(route: &RouteRecord) -> Vec<i64> {
+    route
+        .fleet_source_ids
+        .clone()
+        .or_else(|| route.available_fleet_ids.clone())
+        .or_else(|| route.fleet_ids.clone())
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 async fn connect_simconnect(
     state: tauri::State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    let tx_guard = state.command_tx.lock();
-    if tx_guard.is_some() {
-        return Err("Already connected or connecting".to_string());
+    if let Some(existing_tx) = state.command_tx.lock().as_ref().cloned() {
+        if existing_tx.send(SimConnectCommand::Connect).is_ok() {
+            return Ok(());
+        }
+
+        *state.command_tx.lock() = None;
+        *state.is_connected.lock() = false;
     }
-    drop(tx_guard);
 
     let (tx, rx) = mpsc::unbounded_channel();
     *state.command_tx.lock() = Some(tx.clone());
@@ -48,9 +298,8 @@ async fn connect_simconnect(
         });
     });
 
-    if let Some(tx) = state.command_tx.lock().as_ref() {
-        let _ = tx.send(SimConnectCommand::Connect);
-    }
+    tx.send(SimConnectCommand::Connect)
+        .map_err(|err| format!("Failed to queue SimConnect connection attempt: {err}"))?;
 
     Ok(())
 }
@@ -137,6 +386,374 @@ fn get_flight_status(state: tauri::State<'_, AppState>) -> Option<serde_json::Va
     tracker.as_ref().and_then(|t| serde_json::to_value(&t.flight).ok())
 }
 
+#[tauri::command]
+async fn lookup_airport(code: String) -> Result<Option<AirportLookupData>, String> {
+    let url = format!("{}/airports/{}", backend_api_base_url(), code.trim().to_uppercase());
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("Airport service request failed: {err}"))?;
+
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+
+    if !response.status().is_success() {
+        return Err(format!("Airport service returned {}", response.status()));
+    }
+
+    let payload: AirportLookupResponse = response
+        .json()
+        .await
+        .map_err(|err| format!("Airport service response parse failed: {err}"))?;
+
+    Ok(payload.data)
+}
+
+#[tauri::command]
+async fn lookup_airport_by_location_id(location_id: i64) -> Result<Option<AirportLookupData>, String> {
+    let client = reqwest::Client::new();
+    let api_base = backend_api_base_url();
+    let response = client
+        .get(format!("{api_base}/airports"))
+        .query(&[
+            ("q", location_id.to_string()),
+            ("limit", "200".to_string()),
+        ])
+        .send()
+        .await
+        .map_err(|err| format!("Airport service request failed: {err}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Airport service returned {}", response.status()));
+    }
+
+    let payload: AirportSearchResponse = response
+        .json()
+        .await
+        .map_err(|err| format!("Airport service response parse failed: {err}"))?;
+
+    let exact_match = payload
+        .data
+        .iter()
+        .find(|airport| airport.id == location_id || airport.source_airport_id == Some(location_id))
+        .or_else(|| payload.data.first());
+
+    Ok(exact_match.map(|airport| AirportLookupData {
+        icao_code: airport.icao_code.clone(),
+        iata_code: airport.iata_code.clone(),
+        name: airport.name.clone(),
+        latitude: airport.latitude,
+        longitude: airport.longitude,
+    }))
+}
+
+#[tauri::command]
+async fn lookup_route_base_info(
+    departure: String,
+    arrival: String,
+) -> Result<Option<RouteBaseInfo>, String> {
+    let departure = departure.trim().to_uppercase();
+    let arrival = arrival.trim().to_uppercase();
+    let client = reqwest::Client::new();
+    let api_base = backend_api_base_url();
+
+    let response = client
+        .get(format!("{api_base}/routes"))
+        .query(&[
+            ("departure", departure.as_str()),
+            ("arrival", arrival.as_str()),
+            ("hidden", "false"),
+            ("limit", "100"),
+        ])
+        .send()
+        .await
+        .map_err(|err| format!("Route service request failed: {err}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Route service returned {}", response.status()));
+    }
+
+    let payload: RoutesResponse = response
+        .json()
+        .await
+        .map_err(|err| format!("Route service response parse failed: {err}"))?;
+
+    let matching_routes: Vec<RouteRecord> = payload
+        .data
+        .into_iter()
+        .filter(|route| {
+            route.departure_airport_code.eq_ignore_ascii_case(&departure)
+                && route.arrival_airport_code.eq_ignore_ascii_case(&arrival)
+        })
+        .collect();
+
+    if matching_routes.is_empty() {
+        return Ok(None);
+    }
+
+    let mut operators = BTreeSet::new();
+    let mut all_fleet_source_ids = BTreeSet::new();
+    let mut estimated_time = None;
+    let mut distance_nm = None;
+
+    for route in &matching_routes {
+        let operator = extract_operator_code(route).unwrap_or_else(|| "UNK".to_string());
+        operators.insert(operator);
+
+        if estimated_time.is_none() {
+            estimated_time = route.flight_length.clone();
+        }
+
+        if distance_nm.is_none() {
+            distance_nm = route.flight_distance_nm;
+        }
+
+        for id in extract_route_fleet_ids(route) {
+            all_fleet_source_ids.insert(id);
+        }
+    }
+
+    let mut fleet_type_map = BTreeMap::new();
+    let mut aircraft_types = BTreeSet::new();
+    for fleet_source_id in all_fleet_source_ids {
+        let fleet_response = client
+            .get(format!("{api_base}/fleets/{fleet_source_id}"))
+            .send()
+            .await
+            .map_err(|err| format!("Fleet service request failed: {err}"))?;
+
+        if !fleet_response.status().is_success() {
+            continue;
+        }
+
+        let fleet_payload: FleetLookupResponse = fleet_response
+            .json()
+            .await
+            .map_err(|err| format!("Fleet service response parse failed: {err}"))?;
+
+        if let Some(fleet) = fleet_payload.data {
+            if !fleet.type_code.trim().is_empty() {
+                let type_code = fleet.type_code.trim().to_uppercase();
+                aircraft_types.insert(type_code.clone());
+                fleet_type_map.insert(fleet_source_id, type_code);
+            }
+        }
+    }
+
+    let mut flight_options = Vec::new();
+
+    for route in &matching_routes {
+        let operator = extract_operator_code(route).unwrap_or_else(|| "UNK".to_string());
+        let flight_number = route
+            .flight_number
+            .clone()
+            .unwrap_or_else(|| route.callsign.clone().unwrap_or_else(|| format!("{operator}{}", route.id)));
+        let callsign = route
+            .callsign
+            .clone()
+            .unwrap_or_else(|| flight_number.clone());
+        let fleet_source_ids = extract_route_fleet_ids(route);
+        let route_aircraft_types = fleet_source_ids
+            .iter()
+            .filter_map(|id| fleet_type_map.get(id).cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+
+        flight_options.push(RouteFlightOption {
+            id: route.source_route_id.clone().unwrap_or_else(|| route.id.clone()),
+            flight_number,
+            operator,
+            callsign,
+            fleet_source_ids,
+            aircraft_types: route_aircraft_types,
+        });
+    }
+
+    Ok(Some(RouteBaseInfo {
+        departure_icao: departure,
+        arrival_icao: arrival,
+        operators: operators.into_iter().collect(),
+        estimated_time: estimated_time.unwrap_or_else(|| "00:00".to_string()),
+        distance_nm: distance_nm.unwrap_or(0),
+        aircraft_types: aircraft_types.into_iter().collect(),
+        flight_options,
+    }))
+}
+
+#[tauri::command]
+async fn lookup_aircraft_by_type(type_code: String) -> Result<Vec<AircraftLookupItem>, String> {
+    let type_code = type_code.trim().to_uppercase();
+    let client = reqwest::Client::new();
+    let api_base = backend_api_base_url();
+
+    let response = client
+        .get(format!("{api_base}/aircraft"))
+        .query(&[
+            ("typeCode", type_code.as_str()),
+            ("limit", "200"),
+        ])
+        .send()
+        .await
+        .map_err(|err| format!("Aircraft service request failed: {err}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Aircraft service returned {}", response.status()));
+    }
+
+    let payload: AircraftSearchResponse = response
+        .json()
+        .await
+        .map_err(|err| format!("Aircraft service response parse failed: {err}"))?;
+
+    Ok(payload
+        .data
+        .into_iter()
+        .map(|aircraft| AircraftLookupItem {
+            registration: aircraft.registration,
+            name: aircraft.name,
+            selcal: aircraft.selcal,
+            passengers: aircraft.passengers,
+            source_fleet_id: aircraft.source_fleet_id,
+            fleet_name: aircraft.fleet_name,
+            fleet_type_code: aircraft.fleet_type_code,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn lookup_aircraft_by_fleet_sources(
+    source_fleet_ids: Vec<i64>,
+    type_code: Option<String>,
+) -> Result<Vec<AircraftLookupItem>, String> {
+    let client = reqwest::Client::new();
+    let api_base = backend_api_base_url();
+    let normalized_type_code = type_code.map(|value| value.trim().to_uppercase());
+    let mut aircraft_by_registration = BTreeMap::new();
+
+    for source_fleet_id in source_fleet_ids.into_iter().collect::<BTreeSet<_>>() {
+        let response = client
+            .get(format!("{api_base}/aircraft"))
+            .query(&[
+                ("sourceFleetId", source_fleet_id.to_string()),
+                ("limit", "200".to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|err| format!("Aircraft service request failed: {err}"))?;
+
+        if !response.status().is_success() {
+            continue;
+        }
+
+        let payload: AircraftSearchResponse = response
+            .json()
+            .await
+            .map_err(|err| format!("Aircraft service response parse failed: {err}"))?;
+
+        for aircraft in payload.data {
+            if let Some(expected_type_code) = &normalized_type_code {
+                let aircraft_type = aircraft
+                    .fleet_type_code
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_uppercase();
+                if aircraft_type != *expected_type_code {
+                    continue;
+                }
+            }
+
+            aircraft_by_registration
+                .entry(aircraft.registration.clone())
+                .or_insert_with(|| AircraftLookupItem {
+                    registration: aircraft.registration,
+                    name: aircraft.name,
+                    selcal: aircraft.selcal,
+                    passengers: aircraft.passengers,
+                    source_fleet_id: aircraft.source_fleet_id,
+                    fleet_name: aircraft.fleet_name,
+                    fleet_type_code: aircraft.fleet_type_code,
+                });
+        }
+    }
+
+    Ok(aircraft_by_registration.into_values().collect())
+}
+
+#[tauri::command]
+async fn api_request(
+    method: String,
+    url: String,
+    headers: Option<BTreeMap<String, String>>,
+    body: Option<String>,
+) -> Result<ApiProxyResponse, String> {
+    let method = Method::from_bytes(method.trim().as_bytes())
+        .map_err(|err| format!("Invalid HTTP method: {err}"))?;
+
+    async fn send_once(
+        client: &reqwest::Client,
+        method: &Method,
+        url: &str,
+        headers: &Option<BTreeMap<String, String>>,
+        body: &Option<String>,
+    ) -> Result<Response, reqwest::Error> {
+        let mut request = client.request(method.clone(), url);
+
+        if let Some(headers_map) = headers {
+            for (key, value) in headers_map {
+                request = request.header(key, value);
+            }
+        }
+
+        if let Some(payload) = body {
+            request = request.body(payload.clone());
+        }
+
+        request.send().await
+    }
+
+    let default_client = reqwest::Client::builder()
+        .build()
+        .map_err(|err| format!("Failed to create HTTP client: {err}"))?;
+
+    let response = match send_once(&default_client, &method, &url, &headers, &body).await {
+        Ok(response) => response,
+        Err(primary_error) => {
+            let insecure_client = reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|builder_error| {
+                    format!(
+                        "API request failed: {primary_error}; fallback client build failed: {builder_error}"
+                    )
+                })?;
+
+            send_once(&insecure_client, &method, &url, &headers, &body)
+                .await
+                .map_err(|fallback_error| {
+                    format!(
+                        "API request failed: {}; fallback request failed: {}; method={}; url={url}",
+                        format_reqwest_error(&primary_error),
+                        format_reqwest_error(&fallback_error),
+                        method
+                    )
+                })?
+        }
+    };
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|err| format!("Failed to read response body: {err}"))?;
+
+    Ok(ApiProxyResponse { status, body })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState {
@@ -147,6 +764,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             connect_simconnect,
@@ -155,6 +774,13 @@ pub fn run() {
             start_flight,
             stop_flight,
             get_flight_status,
+            lookup_airport,
+            lookup_airport_by_location_id,
+            lookup_route_base_info,
+            lookup_aircraft_by_type,
+            lookup_aircraft_by_fleet_sources,
+            get_backend_api_base_url,
+            api_request,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

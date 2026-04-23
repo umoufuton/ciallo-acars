@@ -1,7 +1,13 @@
 use crate::models::{aircraft_data::AircraftData, flight_phase::FlightPhase};
 
+const CRUISE_STABLE_SECONDS: u64 = 60;
+const CRUISE_HOLD_TOLERANCE_FT: f64 = 100.0;
+const CRUISE_NEAR_TARGET_WINDOW_FT: f64 = 10_000.0;
+const CRUISE_FALLBACK_STABLE_SECONDS: u64 = 300;
+
 pub struct PhaseDetector {
     current_phase: FlightPhase,
+    planned_cruise_altitude: f64,
 
     // State for CRUISING detection: track how long aircraft holds a stable altitude
     cruise_candidate_altitude: Option<f64>,
@@ -12,9 +18,10 @@ pub struct PhaseDetector {
 }
 
 impl PhaseDetector {
-    pub fn new() -> Self {
+    pub fn new(planned_cruise_altitude: f64) -> Self {
         Self {
             current_phase: FlightPhase::Preflight,
+            planned_cruise_altitude,
             cruise_candidate_altitude: None,
             cruise_candidate_since: None,
             cruise_altitude: None,
@@ -39,10 +46,6 @@ impl PhaseDetector {
 
     fn next_phase(&mut self, data: &AircraftData) -> FlightPhase {
         match self.current_phase {
-            // ----------------------------------------------------------------
-            // PREFLIGHT — initial state, engines off, stationary on ground
-            // Can only be the starting state; guarded at start_flight time.
-            // ----------------------------------------------------------------
             FlightPhase::Preflight => {
                 if data.ground_speed > 0.5 {
                     FlightPhase::PushingBack
@@ -50,11 +53,6 @@ impl PhaseDetector {
                     FlightPhase::Preflight
                 }
             }
-
-            // ----------------------------------------------------------------
-            // PUSHING BACK — aircraft moving from stand, engines may be off
-            // Next: TAXIING OUT when GS > 10 kt AND at least 1 engine running
-            // ----------------------------------------------------------------
             FlightPhase::PushingBack => {
                 if data.ground_speed > 10.0 && data.engines_running >= 1 {
                     FlightPhase::TaxiingOut
@@ -62,27 +60,14 @@ impl PhaseDetector {
                     FlightPhase::PushingBack
                 }
             }
-
-            // ----------------------------------------------------------------
-            // TAXIING OUT — engines running, heading to runway
-            // Next: TAKING OFF when GS > 50 kt AND flaps ≥ 1 AND all engines on
-            // ----------------------------------------------------------------
             FlightPhase::TaxiingOut => {
                 let all_engines_running = data.engines_running >= data.engine_count;
-                if data.ground_speed > 50.0
-                    && data.flaps_index >= 1
-                    && all_engines_running
-                {
+                if data.ground_speed > 50.0 && data.flaps_index >= 1 && all_engines_running {
                     FlightPhase::TakingOff
                 } else {
                     FlightPhase::TaxiingOut
                 }
             }
-
-            // ----------------------------------------------------------------
-            // TAKING OFF — takeoff roll in progress
-            // Next: CLIMBING when radio altitude > 300 ft
-            // ----------------------------------------------------------------
             FlightPhase::TakingOff => {
                 if data.radio_altitude > 300.0 {
                     self.reset_cruise_tracking();
@@ -91,11 +76,6 @@ impl PhaseDetector {
                     FlightPhase::TakingOff
                 }
             }
-
-            // ----------------------------------------------------------------
-            // CLIMBING — gaining altitude after takeoff or step-climb
-            // Next: CRUISING when stable at an altitude for ≥ 1 min (±100 ft)
-            // ----------------------------------------------------------------
             FlightPhase::Climbing => {
                 if self.check_and_update_cruise_candidate(data) {
                     FlightPhase::Cruising
@@ -103,31 +83,18 @@ impl PhaseDetector {
                     FlightPhase::Climbing
                 }
             }
-
-            // ----------------------------------------------------------------
-            // CRUISING — level flight at cruise altitude
-            // Next: CLIMBING if altitude rises ≥ 300 ft above cruise (step-climb)
-            //        DESCENDING if altitude drops ≥ 2000 ft below cruise altitude
-            // ----------------------------------------------------------------
             FlightPhase::Cruising => {
-                let cruise_alt = self.cruise_altitude.unwrap_or(data.altitude);
+                let cruise_alt = self.cruise_altitude.unwrap_or(self.planned_cruise_altitude);
                 if data.altitude > cruise_alt + 300.0 {
-                    // Step-climb: re-enter climbing
+                    // Step-climb: re-enter climbing and wait for target hold again.
                     self.reset_cruise_tracking();
                     FlightPhase::Climbing
                 } else if data.altitude < cruise_alt - 2000.0 {
                     FlightPhase::Descending
                 } else {
-                    // Still cruising — keep updating candidate in case altitude drifts
-                    self.check_and_update_cruise_candidate(data);
                     FlightPhase::Cruising
                 }
             }
-
-            // ----------------------------------------------------------------
-            // DESCENDING — coming down from cruise
-            // Next: APPROACHING when radio altitude < 10 000 ft
-            // ----------------------------------------------------------------
             FlightPhase::Descending => {
                 if data.radio_altitude < 10_000.0 {
                     FlightPhase::Approaching
@@ -135,11 +102,6 @@ impl PhaseDetector {
                     FlightPhase::Descending
                 }
             }
-
-            // ----------------------------------------------------------------
-            // APPROACHING — below 10 000 ft RA, on final
-            // Next: TAXIING IN when on_ground AND GS < 50 kt
-            // ----------------------------------------------------------------
             FlightPhase::Approaching => {
                 if data.on_ground && data.ground_speed < 50.0 {
                     FlightPhase::TaxiingIn
@@ -147,11 +109,6 @@ impl PhaseDetector {
                     FlightPhase::Approaching
                 }
             }
-
-            // ----------------------------------------------------------------
-            // TAXIING IN — vacated runway, rolling to stand
-            // Next: ARRIVING when GS = 0 AND all engines off
-            // ----------------------------------------------------------------
             FlightPhase::TaxiingIn => {
                 if data.ground_speed < 0.5 && data.engines_running == 0 {
                     FlightPhase::Arriving
@@ -159,38 +116,53 @@ impl PhaseDetector {
                     FlightPhase::TaxiingIn
                 }
             }
-
-            // Terminal state
             FlightPhase::Arriving => FlightPhase::Arriving,
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Cruise candidate logic:
-    // We consider the aircraft to be cruising when it holds an altitude within
-    // ±100 ft for at least 60 continuous seconds.
-    // -----------------------------------------------------------------------
+    // Cruise entry rules while CLIMBING:
+    // 1) Preferred: hold planned cruise altitude (±100 ft) for >= 60 s.
+    // 2) Fallback: if within planned altitude ±10000 ft, hold any altitude
+    //    (±100 ft) for >= 300 s.
     fn check_and_update_cruise_candidate(&mut self, data: &AircraftData) -> bool {
         let now = std::time::Instant::now();
         let altitude = data.altitude;
+        let delta_from_planned = (altitude - self.planned_cruise_altitude).abs();
+        let at_planned_cruise_level = delta_from_planned <= CRUISE_HOLD_TOLERANCE_FT;
+        let in_near_target_window = delta_from_planned <= CRUISE_NEAR_TARGET_WINDOW_FT;
+
+        if !in_near_target_window {
+            self.cruise_candidate_altitude = None;
+            self.cruise_candidate_since = None;
+            return false;
+        }
+
+        let required_stable_seconds = if at_planned_cruise_level {
+            CRUISE_STABLE_SECONDS
+        } else {
+            CRUISE_FALLBACK_STABLE_SECONDS
+        };
 
         match self.cruise_candidate_altitude {
-            Some(candidate) if (altitude - candidate).abs() <= 100.0 => {
-                // Still within tolerance — check if 60 s have elapsed
+            Some(candidate) if (altitude - candidate).abs() <= CRUISE_HOLD_TOLERANCE_FT => {
                 let since = self.cruise_candidate_since.unwrap_or(now);
-                if now.duration_since(since).as_secs() >= 60 {
-                    self.cruise_altitude = Some(candidate);
+                if now.duration_since(since).as_secs() >= required_stable_seconds {
+                    self.cruise_altitude = if at_planned_cruise_level {
+                        Some(self.planned_cruise_altitude)
+                    } else {
+                        Some(candidate)
+                    };
                     self.cruise_candidate_altitude = None;
                     self.cruise_candidate_since = None;
                     return true;
                 }
             }
             _ => {
-                // Altitude drifted or no candidate yet — reset with current altitude
                 self.cruise_candidate_altitude = Some(altitude);
                 self.cruise_candidate_since = Some(now);
             }
         }
+
         false
     }
 

@@ -11,8 +11,9 @@ use crate::models::{
 
 use super::phase_detector::PhaseDetector;
 
-const POSITION_REPORT_INTERVAL_SECS: i64 = 30;
+const POSITION_REPORT_INTERVAL_SECS: i64 = 10;
 const ENGINE_RUNNING_THRESHOLD: f64 = 10.0;
+const BOUNCE_WINDOW_SECS: i64 = 10;
 
 // Radio altitudes at which a FinalApproach callout is recorded (ft, descending order)
 const FINAL_APPROACH_CALLOUTS: &[u32] = &[1500, 1000, 500, 300, 200, 100, 50, 40, 30, 20, 10];
@@ -38,6 +39,7 @@ pub struct FlightTracker {
     // Landing roll tracking
     touchdown_lat: Option<f64>,
     touchdown_lon: Option<f64>,
+    last_touchdown_at: Option<DateTime<Utc>>,
 
     // Final approach callout tracking: bitmask of which altitudes have fired
     // Index matches FINAL_APPROACH_CALLOUTS order
@@ -69,7 +71,7 @@ impl FlightTracker {
         Self {
             flight,
             eta,
-            phase_detector: PhaseDetector::new(),
+            phase_detector: PhaseDetector::new(planned_cruise_altitude),
             last_position_report: None,
             last_fuel: None,
             prev_on_ground: None,
@@ -82,6 +84,7 @@ impl FlightTracker {
             prev_slew_active: None,
             touchdown_lat: None,
             touchdown_lon: None,
+            last_touchdown_at: None,
             final_approach_fired: 0,
         }
     }
@@ -93,6 +96,7 @@ impl FlightTracker {
     pub fn update(&mut self, data: &AircraftData) -> Vec<FlightEvent> {
         let now = Utc::now();
         let mut events = Vec::new();
+        let mut pending_phase_change: Option<(FlightPhase, FlightPhase)> = None;
 
         // ── Phase detection ──────────────────────────────────────────────────
         if let Some(old_phase) = self.phase_detector.update(data) {
@@ -133,35 +137,84 @@ impl FlightTracker {
                 self.flight.cruise_altitude = alt;
             }
 
-            events.push(Self::event(
-                EventKind::PhaseChange,
-                phase_change_description(old_phase, new_phase),
-                EventPayload::PhaseChange { from: old_phase, to: new_phase },
-            ));
+            pending_phase_change = Some((old_phase, new_phase));
         }
 
         // ── Touchdown ────────────────────────────────────────────────────────
+        if self.prev_on_ground == Some(true) && !data.on_ground && self.flight.phase == FlightPhase::TakingOff {
+            events.push(Self::event(
+                EventKind::Liftoff,
+                format!(
+                    "Liftoff: IAS {:.0} kts, GS {:.0} kts, ALT {:.0} ft, RA {:.0} ft, VS {:+.0} fpm, flaps {}, gear {}.",
+                    data.indicated_airspeed,
+                    data.ground_speed,
+                    data.altitude,
+                    data.radio_altitude,
+                    data.vertical_speed,
+                    data.flaps_index,
+                    if data.gear_down { "down" } else { "up" },
+                ),
+                EventPayload::Liftoff {
+                    indicated_airspeed_kts: data.indicated_airspeed,
+                    ground_speed_kts: data.ground_speed,
+                    altitude_ft: data.altitude,
+                    radio_altitude_ft: data.radio_altitude,
+                    vertical_speed_fpm: data.vertical_speed,
+                    flaps_index: data.flaps_index,
+                    gear_down: data.gear_down,
+                },
+            ));
+        }
+
         if self.prev_on_ground == Some(false) && data.on_ground {
             self.touchdown_lat = Some(data.latitude);
             self.touchdown_lon = Some(data.longitude);
             self.flight.landing_vs = Some(data.vertical_speed);
             self.flight.landing_g = Some(data.g_force);
 
-            events.push(Self::event(
-                EventKind::Touchdown,
-                format!(
-                    "Touchdown: {:.0} fpm, {:.2} G, pitch {:.1}°, flaps {}, {:.0} kts GS.",
-                    data.vertical_speed, data.g_force, data.pitch_angle,
-                    data.flaps_index, data.ground_speed
-                ),
-                EventPayload::Touchdown {
-                    vertical_speed_fpm: data.vertical_speed,
-                    g_force: data.g_force,
-                    pitch_degrees: data.pitch_angle,
-                    flaps_index: data.flaps_index,
-                    ground_speed_kts: data.ground_speed,
-                },
-            ));
+            let seconds_since_last_touchdown = self
+                .last_touchdown_at
+                .map(|ts| (now - ts).num_seconds());
+            let is_bounce = seconds_since_last_touchdown
+                .map(|secs| secs >= 0 && secs <= BOUNCE_WINDOW_SECS)
+                .unwrap_or(false);
+
+            if is_bounce {
+                let secs = seconds_since_last_touchdown.unwrap_or(0);
+                events.push(Self::event(
+                    EventKind::Bounce,
+                    format!(
+                        "Bounce detected: {:.0} fpm, {:.2} G, {:.0} kts GS ({}s after touchdown).",
+                        data.vertical_speed, data.g_force, data.ground_speed, secs
+                    ),
+                    EventPayload::Bounce {
+                        vertical_speed_fpm: data.vertical_speed,
+                        g_force: data.g_force,
+                        pitch_degrees: data.pitch_angle,
+                        flaps_index: data.flaps_index,
+                        ground_speed_kts: data.ground_speed,
+                        seconds_since_touchdown: secs,
+                    },
+                ));
+            } else {
+                events.push(Self::event(
+                    EventKind::Touchdown,
+                    format!(
+                        "Touchdown: {:.0} fpm, {:.2} G, pitch {:.1}°, flaps {}, {:.0} kts GS.",
+                        data.vertical_speed, data.g_force, data.pitch_angle,
+                        data.flaps_index, data.ground_speed
+                    ),
+                    EventPayload::Touchdown {
+                        vertical_speed_fpm: data.vertical_speed,
+                        g_force: data.g_force,
+                        pitch_degrees: data.pitch_angle,
+                        flaps_index: data.flaps_index,
+                        ground_speed_kts: data.ground_speed,
+                    },
+                ));
+            }
+
+            self.last_touchdown_at = Some(now);
         }
         self.prev_on_ground = Some(data.on_ground);
 
@@ -274,9 +327,33 @@ impl FlightTracker {
         // ── Gear ─────────────────────────────────────────────────────────────
         if let Some(prev) = self.prev_gear_down {
             if !prev && data.gear_down {
-                events.push(Self::event(EventKind::GearDown, "Landing gear selected down.", EventPayload::GearDown));
+                events.push(Self::event(
+                    EventKind::GearDown,
+                    format!(
+                        "Landing gear selected down: IAS {:.0} kts, GS {:.0} kts, ALT {:.0} ft, RA {:.0} ft.",
+                        data.indicated_airspeed, data.ground_speed, data.altitude, data.radio_altitude
+                    ),
+                    EventPayload::GearDown {
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        ground_speed_kts: data.ground_speed,
+                        altitude_ft: data.altitude,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
             } else if prev && !data.gear_down {
-                events.push(Self::event(EventKind::GearUp, "Landing gear selected up.", EventPayload::GearUp));
+                events.push(Self::event(
+                    EventKind::GearUp,
+                    format!(
+                        "Landing gear selected up: IAS {:.0} kts, GS {:.0} kts, ALT {:.0} ft, RA {:.0} ft.",
+                        data.indicated_airspeed, data.ground_speed, data.altitude, data.radio_altitude
+                    ),
+                    EventPayload::GearUp {
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        ground_speed_kts: data.ground_speed,
+                        altitude_ft: data.altitude,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
             }
         }
         self.prev_gear_down = Some(data.gear_down);
@@ -286,8 +363,17 @@ impl FlightTracker {
             if prev != data.flaps_index {
                 events.push(Self::event(
                     EventKind::FlapsChanged,
-                    format!("Flaps changed from {} to {}.", prev, data.flaps_index),
-                    EventPayload::FlapsChanged { flaps_index: data.flaps_index },
+                    format!(
+                        "Flaps changed from {} to {}: IAS {:.0} kts, GS {:.0} kts, ALT {:.0} ft, RA {:.0} ft.",
+                        prev, data.flaps_index, data.indicated_airspeed, data.ground_speed, data.altitude, data.radio_altitude
+                    ),
+                    EventPayload::FlapsChanged {
+                        flaps_index: data.flaps_index,
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        ground_speed_kts: data.ground_speed,
+                        altitude_ft: data.altitude,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
                 ));
             }
         }
@@ -341,6 +427,14 @@ impl FlightTracker {
                 on_ground: data.on_ground,
             });
             self.last_position_report = Some(now);
+        }
+
+        if let Some((from, to)) = pending_phase_change {
+            events.push(Self::event(
+                EventKind::PhaseChange,
+                phase_change_description(from, to),
+                EventPayload::PhaseChange { from, to },
+            ));
         }
 
         self.flight.events.extend(events.clone());

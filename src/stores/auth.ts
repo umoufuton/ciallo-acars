@@ -1,0 +1,222 @@
+import { create } from 'zustand';
+import { apiRequest } from '@/lib/api';
+import type {
+  AuthMeResponse,
+  ExternalOauthPollResponse,
+  ExternalOauthStartResponse,
+  LoginResponse,
+  PrecheckResponse,
+  PublicPilot,
+  RegisterResponse,
+  SendEmailVerificationCodeResponse,
+  VerifyEmailCodeResponse,
+} from '@/types/auth';
+
+type AuthStatus = 'hydrating' | 'unauthenticated' | 'authenticated';
+
+type AuthStore = {
+  status: AuthStatus;
+  token: string | null;
+  pilot: PublicPilot | null;
+  hydrateSession: () => Promise<void>;
+  precheck: (username: string) => Promise<PrecheckResponse>;
+  loginWithPassword: (email: string, password: string) => Promise<void>;
+  registerLocal: (params: { username: string; email: string; password: string }) => Promise<void>;
+  sendRegisterVerificationCode: (params: {
+    username: string;
+    email: string;
+  }) => Promise<SendEmailVerificationCodeResponse>;
+  verifyRegisterVerificationCode: (params: {
+    username: string;
+    email: string;
+    code: string;
+  }) => Promise<void>;
+  startExternalOauth: (username: string) => Promise<ExternalOauthStartResponse>;
+  pollExternalOauth: (username: string, state: string) => Promise<ExternalOauthPollResponse>;
+  bootstrapAndSetPassword: (params: {
+    username: string;
+    bootstrapToken: string;
+    newPassword: string;
+  }) => Promise<void>;
+  sendEmailVerificationCode: (params: {
+    username: string;
+    bootstrapToken: string;
+    email: string;
+  }) => Promise<SendEmailVerificationCodeResponse>;
+  verifyEmailCode: (params: {
+    username: string;
+    bootstrapToken: string;
+    email: string;
+    code: string;
+  }) => Promise<void>;
+  logout: () => void;
+};
+
+const STORAGE_KEY = 'ciallo_auth_token';
+
+function readTokenFromStorage() {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeTokenToStorage(token: string | null) {
+  try {
+    if (!token) {
+      localStorage.removeItem(STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY, token);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export const useAuthStore = create<AuthStore>((set, get) => ({
+  status: 'hydrating',
+  token: null,
+  pilot: null,
+
+  hydrateSession: async () => {
+    const token = readTokenFromStorage();
+    if (!token) {
+      set({ status: 'unauthenticated', token: null, pilot: null });
+      return;
+    }
+
+    try {
+      const me = await apiRequest<AuthMeResponse>('/api/auth/me', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      set({ status: 'authenticated', token, pilot: me.pilot });
+    } catch {
+      writeTokenToStorage(null);
+      set({ status: 'unauthenticated', token: null, pilot: null });
+    }
+  },
+
+  precheck: async (username: string) => {
+    return apiRequest<PrecheckResponse>('/api/auth/precheck', {
+      method: 'POST',
+      body: { username },
+    });
+  },
+
+  loginWithPassword: async (email: string, password: string) => {
+    const normalized = email.trim().toLowerCase();
+    const data = await apiRequest<LoginResponse>('/api/auth/login', {
+      method: 'POST',
+      body: {
+        email: normalized,
+        password,
+      },
+    });
+
+    writeTokenToStorage(data.token);
+    set({
+      status: 'authenticated',
+      token: data.token,
+      pilot: data.pilot,
+    });
+  },
+
+  registerLocal: async ({ username, email, password }) => {
+    const data = await apiRequest<RegisterResponse>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        username: username.trim().toUpperCase(),
+        email: email.trim(),
+        password,
+      },
+    });
+    writeTokenToStorage(data.token);
+    set({
+      status: 'authenticated',
+      token: data.token,
+      pilot: data.pilot,
+    });
+  },
+
+  sendRegisterVerificationCode: async ({ username, email }) => {
+    return apiRequest<SendEmailVerificationCodeResponse>('/api/auth/register/send-code', {
+      method: 'POST',
+      body: {
+        username: username.trim().toUpperCase(),
+        email: email.trim(),
+      },
+    });
+  },
+
+  verifyRegisterVerificationCode: async ({ username, email, code }) => {
+    await apiRequest<VerifyEmailCodeResponse>('/api/auth/register/verify-code', {
+      method: 'POST',
+      body: {
+        username: username.trim().toUpperCase(),
+        email: email.trim(),
+        code: code.trim(),
+      },
+    });
+  },
+
+  startExternalOauth: async (username: string) => {
+    return apiRequest<ExternalOauthStartResponse>('/api/auth/external/start', {
+      method: 'POST',
+      body: { username },
+    });
+  },
+
+  pollExternalOauth: async (username: string, state: string) => {
+    return apiRequest<ExternalOauthPollResponse>('/api/auth/external/poll', {
+      method: 'POST',
+      body: { username, state },
+    });
+  },
+
+  bootstrapAndSetPassword: async ({ username, bootstrapToken, newPassword }) => {
+    const passwordSet = await apiRequest<LoginResponse>('/api/auth/set-password', {
+      method: 'POST',
+      body: {
+        username,
+        password: newPassword,
+        bootstrapToken,
+      },
+    });
+
+    writeTokenToStorage(passwordSet.token);
+    set({
+      status: 'authenticated',
+      token: passwordSet.token,
+      pilot: passwordSet.pilot,
+    });
+  },
+
+  sendEmailVerificationCode: async ({ username, bootstrapToken, email }) => {
+    return apiRequest<SendEmailVerificationCodeResponse>('/api/auth/email/send-code', {
+      method: 'POST',
+      body: { username, bootstrapToken, email },
+    });
+  },
+
+  verifyEmailCode: async ({ username, bootstrapToken, email, code }) => {
+    const result = await apiRequest<VerifyEmailCodeResponse>('/api/auth/email/verify-code', {
+      method: 'POST',
+      body: { username, bootstrapToken, email, code },
+    });
+
+    set((state) => ({
+      pilot: state.pilot?.id === result.pilot.id ? result.pilot : state.pilot,
+    }));
+  },
+
+  logout: () => {
+    writeTokenToStorage(null);
+    if (get().status !== 'unauthenticated') {
+      set({ status: 'unauthenticated', token: null, pilot: null });
+    }
+  },
+}));

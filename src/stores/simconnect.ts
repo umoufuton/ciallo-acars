@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 import type { AircraftData, ConnectionStatus } from '@/types/aircraft';
 
 let listenersInitialized = false;
+let reconnectLoopInitialized = false;
+let connectInFlight = false;
 
 interface SimConnectStore {
   status: ConnectionStatus;
@@ -11,6 +13,7 @@ interface SimConnectStore {
   error: string | null;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
+  syncStatus: () => Promise<void>;
   initListeners: () => void;
 }
 
@@ -20,23 +23,38 @@ export const useSimConnectStore = create<SimConnectStore>((set) => ({
   error: null,
 
   connect: async () => {
-    set({ status: 'connecting', error: null });
+    if (connectInFlight) return;
+    connectInFlight = true;
     try {
       await invoke('connect_simconnect');
-      set({ status: 'connected' });
-    } catch (error) {
-      const errMsg = String(error);
-      set({ status: 'error', error: errMsg });
-      throw new Error(errMsg);
+      const isConnected = await invoke<boolean>('get_connection_status');
+      set({ status: isConnected ? 'connected' : 'disconnected', error: null });
+    } catch {
+      set({ status: 'disconnected', error: null });
+    } finally {
+      connectInFlight = false;
     }
   },
 
   disconnect: async () => {
     try {
       await invoke('disconnect_simconnect');
-      set({ status: 'disconnected', aircraftData: null });
-    } catch (error) {
-      set({ error: String(error) });
+      set({ status: 'disconnected', aircraftData: null, error: null });
+    } catch {
+      set({ status: 'disconnected', error: null });
+    }
+  },
+
+  syncStatus: async () => {
+    try {
+      const isConnected = await invoke<boolean>('get_connection_status');
+      set((state) => ({
+        status: isConnected ? 'connected' : 'disconnected',
+        aircraftData: isConnected ? state.aircraftData : null,
+        error: null,
+      }));
+    } catch {
+      set({ status: 'disconnected', aircraftData: null, error: null });
     }
   },
 
@@ -45,11 +63,28 @@ export const useSimConnectStore = create<SimConnectStore>((set) => ({
     listenersInitialized = true;
 
     listen<AircraftData>('aircraft-data', (event) => {
-      set({ aircraftData: event.payload });
+      set({ aircraftData: event.payload, status: 'connected', error: null });
     });
 
-    listen<string>('simconnect-error', (event) => {
-      set({ error: event.payload, status: 'error' });
+    listen<boolean>('simconnect-connected', () => {
+      connectInFlight = false;
+      set((state) => ({ status: 'connected', aircraftData: state.aircraftData, error: null }));
     });
+
+    listen<string>('simconnect-error', () => {
+      connectInFlight = false;
+      set({ aircraftData: null, error: null, status: 'disconnected' });
+    });
+
+    if (!reconnectLoopInitialized) {
+      reconnectLoopInitialized = true;
+      window.setInterval(async () => {
+        const state = useSimConnectStore.getState();
+        await state.syncStatus();
+        if (useSimConnectStore.getState().status !== 'connected') {
+          await useSimConnectStore.getState().connect();
+        }
+      }, 2000);
+    }
   },
 }));

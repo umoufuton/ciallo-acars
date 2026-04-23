@@ -134,6 +134,7 @@ pub async fn run_simconnect_loop(
                                     simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND, 0, 0, 0, 0);
                                 conn = Some(new_conn);
                                 *is_connected.lock() = true;
+                                let _ = app_handle.emit("simconnect-connected", true);
                             } else {
                                 let _ = app_handle.emit("simconnect-error", "Failed to connect to SimConnect");
                             }
@@ -143,6 +144,7 @@ pub async fn run_simconnect_loop(
                         conn = None;
                         *is_connected.lock() = false;
                         *command_tx.lock() = None;
+                        let _ = app_handle.emit("simconnect-error", "SimConnect disconnected");
                         break;
                     }
                     None => break,
