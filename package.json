@@ -1,7 +1,7 @@
 {
   "name": "ciallo-acars",
   "private": true,
-  "version": "0.2.7",
+  "version": "0.2.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,8 @@
     "updates:manifest": "node scripts/generate-updater-manifest.mjs"
   },
   "dependencies": {
+    "@maptiler/sdk": "^3.5.0",
+    "@maptiler/weather": "^3.1.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2.3.1",

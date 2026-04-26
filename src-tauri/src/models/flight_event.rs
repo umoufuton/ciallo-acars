@@ -16,6 +16,7 @@ pub enum EventKind {
     Bounce,
     Landed,
     FinalApproach,
+    GoAround,
     SlewMode,
     MidAirRefueling,
     Pause,
@@ -26,9 +27,17 @@ pub enum EventKind {
     LandingLightsOff,
     StrobeOn,
     StrobeOff,
+    BeaconOn,
+    BeaconOff,
     GearDown,
     GearUp,
     FlapsChanged,
+    SpoilersArmed,
+    SpoilersDisarmed,
+    SpoilersDeployed,
+    SpoilersRetracted,
+    ReverseDeployed,
+    ReverseStowed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +116,15 @@ pub enum EventPayload {
         flaps_index: i32,
         gear_down: bool,
     },
+    GoAround {
+        radio_altitude_ft: f64,
+        lowest_radio_altitude_ft: f64,
+        indicated_airspeed_kts: f64,
+        ground_speed_kts: f64,
+        vertical_speed_fpm: f64,
+        flaps_index: i32,
+        gear_down: bool,
+    },
     SlewMode {
         active: bool,
     },
@@ -126,6 +144,8 @@ pub enum EventPayload {
     LandingLightsOff,
     StrobeOn,
     StrobeOff,
+    BeaconOn,
+    BeaconOff,
     GearDown {
         indicated_airspeed_kts: f64,
         ground_speed_kts: f64,
@@ -143,6 +163,32 @@ pub enum EventPayload {
         indicated_airspeed_kts: f64,
         ground_speed_kts: f64,
         altitude_ft: f64,
+        radio_altitude_ft: f64,
+    },
+    SpoilersArmed,
+    SpoilersDisarmed,
+    SpoilersDeployed {
+        handle_position: f64,
+        left_position: f64,
+        right_position: f64,
+        ground_speed_kts: f64,
+        radio_altitude_ft: f64,
+    },
+    SpoilersRetracted {
+        handle_position: f64,
+        left_position: f64,
+        right_position: f64,
+        ground_speed_kts: f64,
+        radio_altitude_ft: f64,
+    },
+    ReverseDeployed {
+        max_reverse_percent: f64,
+        ground_speed_kts: f64,
+        radio_altitude_ft: f64,
+    },
+    ReverseStowed {
+        max_reverse_percent: f64,
+        ground_speed_kts: f64,
         radio_altitude_ft: f64,
     },
 }

@@ -14,6 +14,12 @@ use super::phase_detector::PhaseDetector;
 const POSITION_REPORT_INTERVAL_SECS: i64 = 10;
 const ENGINE_RUNNING_THRESHOLD: f64 = 10.0;
 const BOUNCE_WINDOW_SECS: i64 = 10;
+const SIM_RATE_CHANGE_EPSILON: f64 = 0.01;
+const SPOILERS_DEPLOYED_THRESHOLD: f64 = 1.0;
+const REVERSE_DEPLOYED_THRESHOLD: f64 = 1.0;
+const PAUSE_STATE_FLAG_PAUSE: u32 = 1;
+const PAUSE_STATE_FLAG_ACTIVE_PAUSE: u32 = 4;
+const PAUSE_STATE_FLAG_SIM_PAUSE: u32 = 8;
 
 // Radio altitudes at which a FinalApproach callout is recorded (ft, descending order)
 const FINAL_APPROACH_CALLOUTS: &[u32] = &[1500, 1000, 500, 300, 200, 100, 50, 40, 30, 20, 10];
@@ -32,9 +38,16 @@ pub struct FlightTracker {
     prev_engine_count: u8,
     prev_landing_lights: Option<bool>,
     prev_strobe_lights: Option<bool>,
+    prev_beacon_lights: Option<bool>,
     prev_gear_down: Option<bool>,
     prev_flaps_index: Option<i32>,
     prev_slew_active: Option<bool>,
+    prev_spoilers_armed: Option<bool>,
+    prev_spoilers_deployed: Option<bool>,
+    prev_reverse_deployed: Option<bool>,
+    prev_sim_rate: Option<f64>,
+    prev_pause_flags: Option<u32>,
+    paused_since: Option<DateTime<Utc>>,
 
     // Landing roll tracking
     touchdown_lat: Option<f64>,
@@ -79,9 +92,16 @@ impl FlightTracker {
             prev_engine_count: 0,
             prev_landing_lights: None,
             prev_strobe_lights: None,
+            prev_beacon_lights: None,
             prev_gear_down: None,
             prev_flaps_index: None,
             prev_slew_active: None,
+            prev_spoilers_armed: None,
+            prev_spoilers_deployed: None,
+            prev_reverse_deployed: None,
+            prev_sim_rate: None,
+            prev_pause_flags: None,
+            paused_since: None,
             touchdown_lat: None,
             touchdown_lon: None,
             last_touchdown_at: None,
@@ -102,6 +122,37 @@ impl FlightTracker {
         if let Some(old_phase) = self.phase_detector.update(data) {
             let new_phase = self.phase_detector.current_phase();
             self.flight.phase = new_phase;
+
+            if matches!(old_phase, FlightPhase::Approaching | FlightPhase::Descending)
+                && new_phase == FlightPhase::Climbing
+            {
+                let lowest_ra = self
+                    .phase_detector
+                    .approach_lowest_radio_altitude()
+                    .unwrap_or(data.radio_altitude);
+                events.push(Self::event(
+                    EventKind::GoAround,
+                    format!(
+                        "Go-around initiated: RA {:.0} ft (lowest {:.0} ft), IAS {:.0} kts, GS {:.0} kts, VS {:+.0} fpm, flaps {}, gear {}.",
+                        data.radio_altitude,
+                        lowest_ra,
+                        data.indicated_airspeed,
+                        data.ground_speed,
+                        data.vertical_speed,
+                        data.flaps_index,
+                        if data.gear_down { "down" } else { "up" },
+                    ),
+                    EventPayload::GoAround {
+                        radio_altitude_ft: data.radio_altitude,
+                        lowest_radio_altitude_ft: lowest_ra,
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        ground_speed_kts: data.ground_speed,
+                        vertical_speed_fpm: data.vertical_speed,
+                        flaps_index: data.flaps_index,
+                        gear_down: data.gear_down,
+                    },
+                ));
+            }
 
             match new_phase {
                 FlightPhase::TaxiingOut => {
@@ -324,6 +375,15 @@ impl FlightTracker {
         }
         self.prev_strobe_lights = Some(data.strobe_lights);
 
+        if let Some(prev) = self.prev_beacon_lights {
+            if !prev && data.beacon_lights {
+                events.push(Self::event(EventKind::BeaconOn, "Beacon light turned on.", EventPayload::BeaconOn));
+            } else if prev && !data.beacon_lights {
+                events.push(Self::event(EventKind::BeaconOff, "Beacon light turned off.", EventPayload::BeaconOff));
+            }
+        }
+        self.prev_beacon_lights = Some(data.beacon_lights);
+
         // ── Gear ─────────────────────────────────────────────────────────────
         if let Some(prev) = self.prev_gear_down {
             if !prev && data.gear_down {
@@ -378,6 +438,113 @@ impl FlightTracker {
             }
         }
         self.prev_flaps_index = Some(data.flaps_index);
+
+        if let Some(prev) = self.prev_spoilers_armed {
+            if !prev && data.spoilers_armed {
+                events.push(Self::event(EventKind::SpoilersArmed, "Spoilers armed.", EventPayload::SpoilersArmed));
+            } else if prev && !data.spoilers_armed {
+                events.push(Self::event(EventKind::SpoilersDisarmed, "Spoilers disarmed.", EventPayload::SpoilersDisarmed));
+            }
+        }
+        self.prev_spoilers_armed = Some(data.spoilers_armed);
+
+        let spoilers_deployed = data.spoilers_handle_position > SPOILERS_DEPLOYED_THRESHOLD
+            || data.spoilers_left_position > SPOILERS_DEPLOYED_THRESHOLD
+            || data.spoilers_right_position > SPOILERS_DEPLOYED_THRESHOLD;
+        if let Some(prev) = self.prev_spoilers_deployed {
+            if !prev && spoilers_deployed {
+                events.push(Self::event(
+                    EventKind::SpoilersDeployed,
+                    format!(
+                        "Spoilers deployed: handle {:.0}%, left {:.0}%, right {:.0}%, GS {:.0} kts, RA {:.0} ft.",
+                        data.spoilers_handle_position,
+                        data.spoilers_left_position,
+                        data.spoilers_right_position,
+                        data.ground_speed,
+                        data.radio_altitude,
+                    ),
+                    EventPayload::SpoilersDeployed {
+                        handle_position: data.spoilers_handle_position,
+                        left_position: data.spoilers_left_position,
+                        right_position: data.spoilers_right_position,
+                        ground_speed_kts: data.ground_speed,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
+            } else if prev && !spoilers_deployed {
+                events.push(Self::event(
+                    EventKind::SpoilersRetracted,
+                    format!(
+                        "Spoilers retracted: handle {:.0}%, left {:.0}%, right {:.0}%, GS {:.0} kts, RA {:.0} ft.",
+                        data.spoilers_handle_position,
+                        data.spoilers_left_position,
+                        data.spoilers_right_position,
+                        data.ground_speed,
+                        data.radio_altitude,
+                    ),
+                    EventPayload::SpoilersRetracted {
+                        handle_position: data.spoilers_handle_position,
+                        left_position: data.spoilers_left_position,
+                        right_position: data.spoilers_right_position,
+                        ground_speed_kts: data.ground_speed,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
+            }
+        }
+        self.prev_spoilers_deployed = Some(spoilers_deployed);
+
+        let max_reverse_percent = data
+            .reverse_nozzle_percent
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        let reverse_deployed = max_reverse_percent > REVERSE_DEPLOYED_THRESHOLD;
+        if let Some(prev) = self.prev_reverse_deployed {
+            if !prev && reverse_deployed {
+                events.push(Self::event(
+                    EventKind::ReverseDeployed,
+                    format!(
+                        "Reverse thrust deployed: max {:.0}%, GS {:.0} kts, RA {:.0} ft.",
+                        max_reverse_percent,
+                        data.ground_speed,
+                        data.radio_altitude,
+                    ),
+                    EventPayload::ReverseDeployed {
+                        max_reverse_percent,
+                        ground_speed_kts: data.ground_speed,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
+            } else if prev && !reverse_deployed {
+                events.push(Self::event(
+                    EventKind::ReverseStowed,
+                    format!(
+                        "Reverse thrust stowed: max {:.0}%, GS {:.0} kts, RA {:.0} ft.",
+                        max_reverse_percent,
+                        data.ground_speed,
+                        data.radio_altitude,
+                    ),
+                    EventPayload::ReverseStowed {
+                        max_reverse_percent,
+                        ground_speed_kts: data.ground_speed,
+                        radio_altitude_ft: data.radio_altitude,
+                    },
+                ));
+            }
+        }
+        self.prev_reverse_deployed = Some(reverse_deployed);
+
+        if let Some(prev) = self.prev_sim_rate {
+            if (prev - data.sim_rate).abs() > SIM_RATE_CHANGE_EPSILON {
+                events.push(Self::event(
+                    EventKind::SimRateChange,
+                    format!("Simulation rate changed to {:.4}x.", data.sim_rate),
+                    EventPayload::SimRateChange { rate: data.sim_rate },
+                ));
+            }
+        }
+        self.prev_sim_rate = Some(data.sim_rate);
 
         // ── Mid-air refueling (fuel increased while airborne) ─────────────────
         if let Some(last) = self.last_fuel {
@@ -445,6 +612,45 @@ impl FlightTracker {
         self.flight.events.push(event);
     }
 
+    pub fn handle_pause_state(&mut self, pause_flags: u32) -> Option<FlightEvent> {
+        let was_paused = self.prev_pause_flags.map(is_any_pause_active).unwrap_or(false);
+        let is_paused = is_any_pause_active(pause_flags);
+        self.prev_pause_flags = Some(pause_flags);
+
+        if !was_paused && is_paused {
+            self.paused_since = Some(Utc::now());
+            let event = Self::event(
+                EventKind::Pause,
+                pause_description(pause_flags),
+                EventPayload::Pause,
+            );
+            self.flight.events.push(event.clone());
+            Some(event)
+        } else if was_paused && !is_paused {
+            let duration_secs = self
+                .paused_since
+                .take()
+                .map(|started| (Utc::now() - started).num_milliseconds() as f64 / 1000.0)
+                .unwrap_or(0.0)
+                .max(0.0);
+            let event = Self::event(
+                EventKind::Unpause,
+                format!("Simulation resumed after {:.1} seconds paused.", duration_secs),
+                EventPayload::Unpause { duration_secs },
+            );
+            self.flight.events.push(event.clone());
+            Some(event)
+        } else {
+            None
+        }
+    }
+
+    pub fn handle_crash(&mut self) -> FlightEvent {
+        let event = Self::event(EventKind::Crash, "Aircraft crash detected.", EventPayload::Crash);
+        self.flight.events.push(event.clone());
+        event
+    }
+
     pub fn set_landing_quality(&mut self, vs: f64, g: f64) {
         self.flight.landing_vs = Some(vs);
         self.flight.landing_g = Some(g);
@@ -475,10 +681,27 @@ fn phase_change_description(from: FlightPhase, to: FlightPhase) -> String {
         FlightPhase::TakingOff    => "Takeoff roll commenced.".into(),
         FlightPhase::Climbing     => "Aircraft airborne; climbing.".into(),
         FlightPhase::Cruising     => "Aircraft reached cruise altitude and levelled off.".into(),
+        FlightPhase::StepClimb    => "Aircraft left cruise altitude for a planned step climb.".into(),
         FlightPhase::Descending   => "Aircraft departed cruise altitude; descending.".into(),
         FlightPhase::Approaching  => "Aircraft below 10,000 ft; on approach.".into(),
         FlightPhase::TaxiingIn    => "Aircraft landed; vacating runway.".into(),
         FlightPhase::Arriving     => "Engines shut down; aircraft on stand.".into(),
         FlightPhase::Preflight    => format!("Reverted to preflight from {:?}.", from),
+    }
+}
+
+fn is_any_pause_active(flags: u32) -> bool {
+    flags & (PAUSE_STATE_FLAG_PAUSE | PAUSE_STATE_FLAG_ACTIVE_PAUSE | PAUSE_STATE_FLAG_SIM_PAUSE) != 0
+}
+
+fn pause_description(flags: u32) -> String {
+    if flags & PAUSE_STATE_FLAG_ACTIVE_PAUSE != 0 {
+        "Active Pause engaged.".into()
+    } else if flags & PAUSE_STATE_FLAG_SIM_PAUSE != 0 {
+        "Simulation pause engaged.".into()
+    } else if flags & PAUSE_STATE_FLAG_PAUSE != 0 {
+        "Simulation paused.".into()
+    } else {
+        "Pause state changed.".into()
     }
 }

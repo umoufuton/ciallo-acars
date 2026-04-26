@@ -4,13 +4,16 @@ export type TimeDisplayMode = 'local' | 'utc';
 
 type PersistedPreferences = {
   timeModeByUser?: Record<string, TimeDisplayMode>;
+  simbriefUsernameByUser?: Record<string, string>;
 };
 
 type PreferencesStore = {
   currentUserKey: string;
   timeDisplayMode: TimeDisplayMode;
+  simbriefUsername: string;
   setCurrentUser: (username: string | null | undefined) => void;
   setTimeDisplayMode: (mode: TimeDisplayMode) => void;
+  setSimbriefUsername: (username: string) => void;
 };
 
 const STORAGE_KEY = 'ciallo_preferences_v1';
@@ -46,14 +49,22 @@ function readUserMode(userKey: string): TimeDisplayMode {
   return next === 'utc' ? 'utc' : 'local';
 }
 
+function readSimbriefUsername(userKey: string): string {
+  const persisted = readPersisted();
+  const next = persisted.simbriefUsernameByUser?.[userKey];
+  return typeof next === 'string' ? next : '';
+}
+
 export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
   currentUserKey: GUEST_KEY,
   timeDisplayMode: readUserMode(GUEST_KEY),
+  simbriefUsername: readSimbriefUsername(GUEST_KEY),
 
   setCurrentUser: (username) => {
     const userKey = toUserKey(username);
     const mode = readUserMode(userKey);
-    set({ currentUserKey: userKey, timeDisplayMode: mode });
+    const simbriefUsername = readSimbriefUsername(userKey);
+    set({ currentUserKey: userKey, timeDisplayMode: mode, simbriefUsername });
   },
 
   setTimeDisplayMode: (mode) => {
@@ -70,5 +81,19 @@ export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
     });
     set({ timeDisplayMode: nextMode });
   },
-}));
 
+  setSimbriefUsername: (username) => {
+    const userKey = get().currentUserKey || GUEST_KEY;
+    const nextUsername = username.trim();
+    const persisted = readPersisted();
+    const currentMap = persisted.simbriefUsernameByUser ?? {};
+    writePersisted({
+      ...persisted,
+      simbriefUsernameByUser: {
+        ...currentMap,
+        [userKey]: nextUsername,
+      },
+    });
+    set({ simbriefUsername: nextUsername });
+  },
+}));

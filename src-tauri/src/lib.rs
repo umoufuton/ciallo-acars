@@ -306,7 +306,10 @@ async fn connect_simconnect(
 
 #[tauri::command]
 fn disconnect_simconnect(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Some(tx) = state.command_tx.lock().as_ref() {
+    let tx = state.command_tx.lock().take();
+    *state.is_connected.lock() = false;
+
+    if let Some(tx) = tx {
         let _ = tx.send(SimConnectCommand::Disconnect);
     }
     Ok(())

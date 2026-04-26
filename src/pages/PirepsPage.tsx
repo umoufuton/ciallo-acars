@@ -1210,7 +1210,9 @@ export function PirepsPage() {
             </div>
 
             {loading ? (
-              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#8b93a1]">Loading...</div>
+              <div className="flex h-full items-center justify-center px-4 py-10">
+                <div className="codex-waiting-text text-[12px]">正在加载飞行报告...</div>
+              </div>
             ) : error ? (
               <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-rose-200/85">{error}</div>
             ) : rows.length === 0 ? (

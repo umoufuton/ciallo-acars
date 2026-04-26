@@ -18,7 +18,14 @@ export interface AircraftData {
   engine_n1: [number, number, number, number];
   landing_lights: boolean;
   strobe_lights: boolean;
+  beacon_lights: boolean;
   gear_down: boolean;
+  spoilers_armed: boolean;
+  spoilers_handle_position: number;
+  spoilers_left_position: number;
+  spoilers_right_position: number;
+  reverse_nozzle_percent: [number, number, number, number];
+  sim_rate: number;
   g_force: number;
   is_slew_active: boolean;
 }

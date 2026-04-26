@@ -2,19 +2,35 @@ use crate::models::{aircraft_data::AircraftData, flight_phase::FlightPhase};
 
 const CRUISE_STABLE_SECONDS: u64 = 60;
 const CRUISE_HOLD_TOLERANCE_FT: f64 = 100.0;
-const CRUISE_NEAR_TARGET_WINDOW_FT: f64 = 10_000.0;
-const CRUISE_FALLBACK_STABLE_SECONDS: u64 = 300;
+const LEVEL_VERTICAL_SPEED_TOLERANCE_FPM: f64 = 300.0;
+const STEP_CLIMB_TRIGGER_ALTITUDE_DELTA_FT: f64 = 300.0;
+const STEP_CLIMB_TRIGGER_VERTICAL_SPEED_FPM: f64 = 300.0;
+const STEP_CLIMB_TRIGGER_CONFIRM_SECONDS: u64 = 15;
+const STEP_CLIMB_MIN_NEW_CRUISE_GAIN_FT: f64 = 500.0;
+const STEP_CLIMB_REJOIN_OLD_CRUISE_TOLERANCE_FT: f64 = 300.0;
+const GO_AROUND_MINIMUM_APPROACH_RA_FT: f64 = 1_500.0;
+const GO_AROUND_RECOVERY_MARGIN_FT: f64 = 200.0;
+const GO_AROUND_POSITIVE_VS_FPM: f64 = 500.0;
+const GO_AROUND_MIN_GS_KTS: f64 = 80.0;
+const CLIMBING_DESCENT_FALLBACK_VS_FPM: f64 = -500.0;
 
 pub struct PhaseDetector {
     current_phase: FlightPhase,
     planned_cruise_altitude: f64,
 
-    // State for CRUISING detection: track how long aircraft holds a stable altitude
+    // Shared level-capture state used for both initial cruise capture and step-climb rejoin.
     cruise_candidate_altitude: Option<f64>,
     cruise_candidate_since: Option<std::time::Instant>,
 
-    // The altitude we settled on as cruise, used to detect departure for DESCENDING
+    // The currently active cruise altitude. For initial cruise this is the planned level;
+    // after a step climb this becomes the newly stabilized cruise level.
     cruise_altitude: Option<f64>,
+
+    // Step-climb departure confirmation state to avoid flipping out of cruise on brief bumps.
+    step_climb_candidate_since: Option<std::time::Instant>,
+
+    // Track the lowest radio altitude reached during descent/approach to identify a missed approach.
+    approach_lowest_radio_altitude: Option<f64>,
 }
 
 impl PhaseDetector {
@@ -25,6 +41,8 @@ impl PhaseDetector {
             cruise_candidate_altitude: None,
             cruise_candidate_since: None,
             cruise_altitude: None,
+            step_climb_candidate_since: None,
+            approach_lowest_radio_altitude: None,
         }
     }
 
@@ -32,7 +50,6 @@ impl PhaseDetector {
         self.current_phase
     }
 
-    /// Feed in a new data frame. Returns the old phase if a transition occurred.
     pub fn update(&mut self, data: &AircraftData) -> Option<FlightPhase> {
         let next = self.next_phase(data);
         if next != self.current_phase {
@@ -77,83 +94,141 @@ impl PhaseDetector {
                 }
             }
             FlightPhase::Climbing => {
-                if self.check_and_update_cruise_candidate(data) {
+                self.reset_approach_tracking();
+                if data.on_ground && data.ground_speed < 50.0 {
+                    FlightPhase::TaxiingIn
+                } else if self.check_and_capture_initial_cruise(data) {
                     FlightPhase::Cruising
+                } else if data.vertical_speed <= CLIMBING_DESCENT_FALLBACK_VS_FPM {
+                    self.reset_level_capture_tracking();
+                    if data.radio_altitude < 10_000.0 {
+                        FlightPhase::Approaching
+                    } else {
+                        FlightPhase::Descending
+                    }
                 } else {
                     FlightPhase::Climbing
                 }
             }
             FlightPhase::Cruising => {
+                self.reset_approach_tracking();
                 let cruise_alt = self.cruise_altitude.unwrap_or(self.planned_cruise_altitude);
-                if data.altitude > cruise_alt + 300.0 {
-                    // Step-climb: re-enter climbing and wait for target hold again.
-                    self.reset_cruise_tracking();
-                    FlightPhase::Climbing
-                } else if data.altitude < cruise_alt - 2000.0 {
+
+                if data.on_ground && data.ground_speed < 50.0 {
+                    self.reset_step_climb_detection();
+                    FlightPhase::TaxiingIn
+                } else if self.should_enter_step_climb(data, cruise_alt) {
+                    self.reset_level_capture_tracking();
+                    FlightPhase::StepClimb
+                } else if data.altitude < cruise_alt - 2_000.0 {
+                    self.reset_step_climb_detection();
                     FlightPhase::Descending
                 } else {
                     FlightPhase::Cruising
                 }
             }
+            FlightPhase::StepClimb => {
+                self.reset_approach_tracking();
+                self.reset_step_climb_detection();
+                let previous_cruise_alt = self.cruise_altitude.unwrap_or(self.planned_cruise_altitude);
+
+                if data.on_ground && data.ground_speed < 50.0 {
+                    self.reset_level_capture_tracking();
+                    FlightPhase::TaxiingIn
+                } else if data.altitude < previous_cruise_alt - 2_000.0 {
+                    self.reset_level_capture_tracking();
+                    FlightPhase::Descending
+                } else if self.check_and_capture_step_climb_cruise(data, previous_cruise_alt) {
+                    FlightPhase::Cruising
+                } else if (data.altitude - previous_cruise_alt).abs() <= STEP_CLIMB_REJOIN_OLD_CRUISE_TOLERANCE_FT
+                    && data.vertical_speed.abs() <= LEVEL_VERTICAL_SPEED_TOLERANCE_FPM
+                {
+                    self.reset_level_capture_tracking();
+                    FlightPhase::Cruising
+                } else {
+                    FlightPhase::StepClimb
+                }
+            }
             FlightPhase::Descending => {
-                if data.radio_altitude < 10_000.0 {
+                self.update_approach_tracking(data);
+                if data.on_ground && data.ground_speed < 50.0 {
+                    FlightPhase::TaxiingIn
+                } else if self.is_go_around(data) {
+                    self.reset_cruise_tracking();
+                    self.reset_approach_tracking();
+                    FlightPhase::Climbing
+                } else if data.radio_altitude < 10_000.0 {
                     FlightPhase::Approaching
                 } else {
                     FlightPhase::Descending
                 }
             }
             FlightPhase::Approaching => {
-                if data.on_ground && data.ground_speed < 50.0 {
+                self.update_approach_tracking(data);
+                if self.is_go_around(data) {
+                    self.reset_cruise_tracking();
+                    self.reset_approach_tracking();
+                    FlightPhase::Climbing
+                } else if data.on_ground && data.ground_speed < 50.0 {
+                    self.reset_approach_tracking();
                     FlightPhase::TaxiingIn
                 } else {
                     FlightPhase::Approaching
                 }
             }
             FlightPhase::TaxiingIn => {
+                self.reset_approach_tracking();
                 if data.ground_speed < 0.5 && data.engines_running == 0 {
                     FlightPhase::Arriving
                 } else {
                     FlightPhase::TaxiingIn
                 }
             }
-            FlightPhase::Arriving => FlightPhase::Arriving,
+            FlightPhase::Arriving => {
+                self.reset_approach_tracking();
+                FlightPhase::Arriving
+            }
         }
     }
 
-    // Cruise entry rules while CLIMBING:
-    // 1) Preferred: hold planned cruise altitude (±100 ft) for >= 60 s.
-    // 2) Fallback: if within planned altitude ±10000 ft, hold any altitude
-    //    (±100 ft) for >= 300 s.
-    fn check_and_update_cruise_candidate(&mut self, data: &AircraftData) -> bool {
-        let now = std::time::Instant::now();
+    fn check_and_capture_initial_cruise(&mut self, data: &AircraftData) -> bool {
         let altitude = data.altitude;
         let delta_from_planned = (altitude - self.planned_cruise_altitude).abs();
-        let at_planned_cruise_level = delta_from_planned <= CRUISE_HOLD_TOLERANCE_FT;
-        let in_near_target_window = delta_from_planned <= CRUISE_NEAR_TARGET_WINDOW_FT;
 
-        if !in_near_target_window {
-            self.cruise_candidate_altitude = None;
-            self.cruise_candidate_since = None;
+        // Before the initial planned cruise level is actually reached, all temporary level-offs
+        // remain part of CLIMBING regardless of how long the altitude restriction is held.
+        if delta_from_planned > CRUISE_HOLD_TOLERANCE_FT {
+            self.reset_level_capture_tracking();
             return false;
         }
 
-        let required_stable_seconds = if at_planned_cruise_level {
-            CRUISE_STABLE_SECONDS
-        } else {
-            CRUISE_FALLBACK_STABLE_SECONDS
-        };
+        self.capture_level_altitude(data, self.planned_cruise_altitude)
+    }
+
+    fn check_and_capture_step_climb_cruise(&mut self, data: &AircraftData, previous_cruise_alt: f64) -> bool {
+        if data.altitude < previous_cruise_alt + STEP_CLIMB_MIN_NEW_CRUISE_GAIN_FT {
+            self.reset_level_capture_tracking();
+            return false;
+        }
+
+        self.capture_level_altitude(data, data.altitude)
+    }
+
+    fn capture_level_altitude(&mut self, data: &AircraftData, resolved_cruise_altitude: f64) -> bool {
+        let now = std::time::Instant::now();
+        let altitude = data.altitude;
+
+        if data.vertical_speed.abs() > LEVEL_VERTICAL_SPEED_TOLERANCE_FPM {
+            self.reset_level_capture_tracking();
+            return false;
+        }
 
         match self.cruise_candidate_altitude {
             Some(candidate) if (altitude - candidate).abs() <= CRUISE_HOLD_TOLERANCE_FT => {
                 let since = self.cruise_candidate_since.unwrap_or(now);
-                if now.duration_since(since).as_secs() >= required_stable_seconds {
-                    self.cruise_altitude = if at_planned_cruise_level {
-                        Some(self.planned_cruise_altitude)
-                    } else {
-                        Some(candidate)
-                    };
-                    self.cruise_candidate_altitude = None;
-                    self.cruise_candidate_since = None;
+                if now.duration_since(since).as_secs() >= CRUISE_STABLE_SECONDS {
+                    self.cruise_altitude = Some(resolved_cruise_altitude);
+                    self.reset_level_capture_tracking();
                     return true;
                 }
             }
@@ -166,13 +241,69 @@ impl PhaseDetector {
         false
     }
 
-    fn reset_cruise_tracking(&mut self) {
+    fn reset_level_capture_tracking(&mut self) {
         self.cruise_candidate_altitude = None;
         self.cruise_candidate_since = None;
+    }
+
+    fn reset_cruise_tracking(&mut self) {
+        self.reset_level_capture_tracking();
+        self.reset_step_climb_detection();
         self.cruise_altitude = None;
+    }
+
+    fn reset_step_climb_detection(&mut self) {
+        self.step_climb_candidate_since = None;
+    }
+
+    fn update_approach_tracking(&mut self, data: &AircraftData) {
+        if data.on_ground {
+            return;
+        }
+        self.approach_lowest_radio_altitude = Some(
+            self.approach_lowest_radio_altitude
+                .map(|lowest| lowest.min(data.radio_altitude))
+                .unwrap_or(data.radio_altitude),
+        );
+    }
+
+    fn reset_approach_tracking(&mut self) {
+        self.approach_lowest_radio_altitude = None;
+    }
+
+    fn is_go_around(&self, data: &AircraftData) -> bool {
+        if data.on_ground || data.vertical_speed <= GO_AROUND_POSITIVE_VS_FPM || data.ground_speed < GO_AROUND_MIN_GS_KTS {
+            return false;
+        }
+
+        let lowest = match self.approach_lowest_radio_altitude {
+            Some(value) => value,
+            None => return false,
+        };
+
+        lowest <= GO_AROUND_MINIMUM_APPROACH_RA_FT
+            && data.radio_altitude >= lowest + GO_AROUND_RECOVERY_MARGIN_FT
+    }
+
+    fn should_enter_step_climb(&mut self, data: &AircraftData, cruise_alt: f64) -> bool {
+        let left_cruise_level = data.altitude >= cruise_alt + STEP_CLIMB_TRIGGER_ALTITUDE_DELTA_FT;
+        let climbing_positive = data.vertical_speed >= STEP_CLIMB_TRIGGER_VERTICAL_SPEED_FPM;
+
+        if data.on_ground || !left_cruise_level || !climbing_positive {
+            self.reset_step_climb_detection();
+            return false;
+        }
+
+        let now = std::time::Instant::now();
+        let since = self.step_climb_candidate_since.get_or_insert(now);
+        now.duration_since(*since).as_secs() >= STEP_CLIMB_TRIGGER_CONFIRM_SECONDS
     }
 
     pub fn cruise_altitude(&self) -> Option<f64> {
         self.cruise_altitude
+    }
+
+    pub fn approach_lowest_radio_altitude(&self) -> Option<f64> {
+        self.approach_lowest_radio_altitude
     }
 }

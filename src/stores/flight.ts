@@ -88,6 +88,16 @@ export const useFlightStore = create<FlightStore>((set, get) => ({
   isTracking: false,
 
   startFlight: async ({ flightNumber, departureIcao, arrivalIcao, plannedCruiseAltitude }) => {
+    // Defensive cleanup: if frontend session was cleared but backend tracker remained,
+    // stop the stale backend flight before starting a new one.
+    if (!get().isTracking) {
+      try {
+        await invoke<FlightData>('stop_flight');
+      } catch {
+        // ignore when there is no in-progress backend flight
+      }
+    }
+
     const id = await invoke<string>('start_flight', {
       flightNumber,
       departureIcao,

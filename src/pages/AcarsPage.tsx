@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Radio, SquareTerminal } from 'lucide-react';
+﻿import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiRequest, ApiError } from '@/lib/api';
 import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
@@ -8,9 +8,12 @@ import { useSimConnectStore } from '@/stores/simconnect';
 import { useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useNavigate } from 'react-router-dom';
+import { invoke } from '@tauri-apps/api/core';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import 'leaflet/dist/leaflet.css';
+import '@maptiler/sdk/dist/maptiler-sdk.css';
 import type { PublicPilot } from '@/types/auth';
+import type { ConnectionStatus } from '@/types/aircraft';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 
@@ -181,14 +184,18 @@ function TerminalPanel({
   animatedKey,
   useUtcTime,
   onToggleUtcTime,
+  className,
 }: {
   events: FlightEvent[];
   animatedKey: string | null;
   useUtcTime: boolean;
   onToggleUtcTime: () => void;
+  className?: string;
 }) {
   const logRef = useRef<HTMLDivElement | null>(null);
+  const [collapsed, setCollapsed] = useState(true);
   const reversedEvents = useMemo(() => [...events].reverse(), [events]);
+  const latestEvent = reversedEvents[0] ?? null;
   const summaryVisible = false;
   const autoUploadCancelled = false;
   const uploadingPirep = false;
@@ -200,8 +207,19 @@ function TerminalPanel({
   }, [reversedEvents]);
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] bg-[#161616] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-      <div className="flex items-center justify-between px-4 py-3 shadow-[inset_0_-1px_0_rgba(255,255,255,0.04)]">
+    <section
+      className={cn(
+        'flex min-h-0 flex-col overflow-hidden rounded-[10px] bg-[#161616] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)] transition-[height,min-height,max-height] duration-150 ease-out',
+        collapsed && '!h-auto !min-h-0 !max-h-none !flex-none',
+        className
+      )}
+    >
+      <div
+        className={cn(
+          'flex items-center justify-between shadow-[inset_0_-1px_0_rgba(255,255,255,0.04)] transition-all duration-200 ease-out overflow-hidden',
+          collapsed ? 'max-h-0 px-4 py-0 opacity-0 -translate-y-1 pointer-events-none' : 'max-h-24 px-4 py-3 opacity-100 translate-y-0'
+        )}
+      >
         <div className="flex items-center gap-2">
           <SquareTerminal className="h-3.5 w-3.5 text-[#888888]" />
           <div>
@@ -217,10 +235,26 @@ function TerminalPanel({
             {useUtcTime ? 'UTC' : 'LOCAL'}
           </button>
           <div className="font-mono text-[11px] text-[#666666]">{events.length} entries</div>
+          <button
+            onClick={() => setCollapsed((value) => !value)}
+            className="rounded-[7px] border border-white/[0.08] bg-white/[0.02] px-2 py-0.5 text-[10px] text-[#aeb6c2] hover:bg-white/[0.05]"
+          >
+            {collapsed ? (
+              <span className="flex items-center gap-1">
+                <ChevronUp className="h-3 w-3" />
+                灞曞紑
+              </span>
+            ) : (
+              <span className="flex items-center gap-1">
+                <ChevronDown className="h-3 w-3" />
+                鏀惰捣
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
-      {summaryVisible ? (
+      {!collapsed && summaryVisible ? (
         <div className="mb-2.5 flex items-center justify-between rounded-[10px] border border-white/[0.08] bg-white/[0.02] px-3 py-2">
           <div
             className={cn(
@@ -249,7 +283,45 @@ function TerminalPanel({
         </div>
       ) : null}
 
-      <div ref={logRef} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,#171717_0%,#141414_100%)] px-4 py-3">
+      {collapsed ? (
+        <div className="codex-pop-in shrink-0 bg-[linear-gradient(90deg,rgba(20,20,20,0.92)_0%,rgba(26,26,26,0.92)_38%,rgba(20,20,20,0.92)_100%)] px-3 py-2 transition-all duration-200 ease-out">
+          {latestEvent ? (
+            <div className="flex items-center gap-2.5 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+              <div className="flex shrink-0 items-center gap-1.5 rounded-[6px] border border-cyan-300/25 bg-cyan-300/10 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-cyan-100/90">
+                <span className="inline-flex h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" />
+                Live
+              </div>
+              <span className="shrink-0 font-mono text-[10px] text-[#9aa4b5]">
+                {formatTime(latestEvent.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
+              </span>
+              <span className="shrink-0 font-mono uppercase tracking-[0.08em] text-[10px] text-[#cfd6e2]">
+                {eventTone(latestEvent.kind).label}
+              </span>
+              <div className="min-w-0 flex-1 truncate text-[11px] text-[#d6dce7]">{latestEvent.description}</div>
+              <button
+                onClick={onToggleUtcTime}
+                className="shrink-0 rounded-[6px] border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-[#aeb6c2] hover:bg-white/[0.06]"
+              >
+                {useUtcTime ? 'UTC' : 'LOCAL'}
+              </button>
+              <button
+                onClick={() => setCollapsed(false)}
+                className="shrink-0 rounded-[6px] border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] text-[#d4dbe8] hover:bg-white/[0.06]"
+              >
+                <span className="flex items-center gap-1">
+                  <ChevronUp className="h-3 w-3" />
+                  Expand
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center rounded-[8px] border border-white/[0.08] bg-white/[0.03] text-[11px] text-[#8f98a6]">
+              鏆傛棤鏃ュ織
+            </div>
+          )}
+        </div>
+      ) : (
+      <div ref={logRef} className="codex-pop-in min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,#171717_0%,#141414_100%)] px-4 py-3">
         {events.length === 0 ? (
           <div className="flex h-full min-h-[360px] items-center justify-center rounded-[10px] bg-[#151515] text-center shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
             <div>
@@ -269,25 +341,89 @@ function TerminalPanel({
           </div>
         )}
       </div>
+      )}
     </section>
   );
 }
 
-function DataPanel({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+function DataPanel({
+  title,
+  action,
+  children,
+  className,
+}: {
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
     <section className={cn('rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]', className)}>
-      <div className="text-[9px] uppercase tracking-[0.24em] text-[#6b7280]">{title}</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[9px] uppercase tracking-[0.24em] text-[#6b7280]">{title}</div>
+        {action}
+      </div>
       <div className="mt-2.5">{children}</div>
     </section>
   );
 }
 
-function Metric({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function WeatherMetarBlock({ label, icao, metar }: { label: string; icao: string; metar: string | null }) {
+  const highlights = extractMetarHighlights(metar);
+
   return (
-    <div className="rounded-[8px] bg-[#1b1b1b] px-2.5 py-2 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
-      <div className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</div>
-      <div className={cn('mt-1 text-[11px] font-medium text-[#e5e7eb]', mono && 'font-mono')}>{value}</div>
+    <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</span>
+        <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
+      </div>
+      <div className="break-words font-mono text-[9px] leading-4 text-[#cbd5e1]">
+        {metar ?? 'METAR unavailable'}
+      </div>
+      {highlights.length > 0 ? (
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          {highlights.slice(0, 4).map((item) => (
+            <div key={`${label}-${item.label}`} className="rounded-[7px] bg-white/[0.035] px-2 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+              <div className="text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">{item.label}</div>
+              <div className="mt-0.5 truncate text-[9px] text-[#d9e2ef]" title={item.value}>{item.value}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function WeatherPanel({
+  departureIcao,
+  arrivalIcao,
+  metar,
+}: {
+  departureIcao: string;
+  arrivalIcao: string;
+  metar: AirportMetarState;
+}) {
+  return (
+    <DataPanel
+      title="Weather"
+      action={
+        <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#7f8794]">
+          {metar.loading
+            ? 'UPDATING'
+            : metar.updatedAt
+              ? new Date(metar.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+              : '--:--'}
+        </span>
+      }
+      className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
+    >
+      <div className="space-y-2">
+        <WeatherMetarBlock label="Departure" icao={departureIcao} metar={metar.departure} />
+        <WeatherMetarBlock label="Arrival" icao={arrivalIcao} metar={metar.arrival} />
+        {metar.error ? <div className="text-[9px] leading-3 text-rose-200/80">{metar.error}</div> : null}
+        <div className="text-[8px] leading-3 text-[#687284]">METAR 每 5 分钟自动更新一次。</div>
+      </div>
+    </DataPanel>
   );
 }
 
@@ -300,6 +436,47 @@ type TrackPoint = {
   heading: number;
   timestamp: string;
 };
+
+type RainViewerFrame = {
+  time?: number;
+  path?: string;
+};
+
+type RainViewerPayload = {
+  host?: string;
+  radar?: {
+    past?: RainViewerFrame[];
+    nowcast?: RainViewerFrame[];
+  };
+};
+
+const WEATHER_MAX_SUPPORTED_ZOOM = 6;
+const ACARS_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
+
+function acarsLeafletZoomToMapTilerZoom(leafletZoom: number) {
+  return leafletZoom - 1;
+}
+
+function resolveRainViewerLatestTile(payload: unknown): { url: string | null; frameTime: number | null } {
+  const root = (payload && typeof payload === 'object' ? (payload as RainViewerPayload) : {}) as RainViewerPayload;
+  const host = (typeof root.host === 'string' && root.host.trim().length > 0
+    ? root.host.trim()
+    : 'https://tilecache.rainviewer.com'
+  ).replace(/\/+$/, '');
+
+  const frames = [...(root.radar?.past ?? []), ...(root.radar?.nowcast ?? [])]
+    .filter((frame) => typeof frame?.path === 'string' && frame.path.length > 0)
+    .sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+
+  const latest = frames[frames.length - 1];
+  if (!latest?.path) return { url: null, frameTime: null };
+  const framePath = latest.path.startsWith('/') ? latest.path : `/${latest.path}`;
+
+  return {
+    url: `${host}${framePath}/256/{z}/{x}/{y}/2/1_1.png`,
+    frameTime: typeof latest.time === 'number' ? latest.time * 1000 : null,
+  };
+}
 
 function toNumeric(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -354,14 +531,69 @@ function altitudeColor(altitude: number, minAltitude: number, maxAltitude: numbe
   return `hsl(${hue}, 84%, 62%)`;
 }
 
-function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime: boolean }) {
+function TrackMap({
+  points,
+  useUtcTime,
+  className,
+  simconnectStatus = 'disconnected',
+  simconnectError = null,
+  showAbortButton = false,
+  onAbortFlight,
+}: {
+  points: PositionReport[];
+  useUtcTime: boolean;
+  className?: string;
+  simconnectStatus?: ConnectionStatus;
+  simconnectError?: string | null;
+  showAbortButton?: boolean;
+  onAbortFlight?: () => void;
+}) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapTilerContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
   const mapRef = useRef<import('leaflet').Map | null>(null);
   const layerGroupRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const weatherLayerRef = useRef<import('leaflet').TileLayer | null>(null);
+  const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
+  const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
   const [mapReadyTick, setMapReadyTick] = useState(0);
+  const [followTrack, setFollowTrack] = useState(true);
+  const [weatherEnabled, setWeatherEnabled] = useState(true);
+  const [weatherOpacity, setWeatherOpacity] = useState(0.48);
+  const [weatherTileUrl, setWeatherTileUrl] = useState<string | null>(null);
+  const [weatherFrameTime, setWeatherFrameTime] = useState<number | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [windEnabled, setWindEnabled] = useState(false);
+  const [windOpacity, setWindOpacity] = useState(50);
+  const [windLoading, setWindLoading] = useState(false);
+  const [windError, setWindError] = useState<string | null>(null);
+  const [labelsEnabled, setLabelsEnabled] = useState(false);
+  const [labelsOpacity, setLabelsOpacity] = useState(0.7);
+  const [labelsError, setLabelsError] = useState<string | null>(null);
+  const [mapZoom, setMapZoom] = useState(4);
+  const [weatherBlockedFromZoom, setWeatherBlockedFromZoom] = useState<number | null>(null);
+  const followTrackRef = useRef(true);
   const trackPoints = useMemo(() => normalizeTrackPoints(points), [points]);
   const validPointCount = trackPoints.length;
+  const shellClass = className
+    ? cn('relative overflow-hidden', className)
+    : 'relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]';
+  const focusCurrentTrack = () => {
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    if (!map || !L) return;
+    if (trackPoints.length === 0) {
+      if (followTrack) map.setView([35.0, 105.0], 4);
+      return;
+    }
+    const latLngs = trackPoints.map((point) => [point.latitude, point.longitude] as [number, number]);
+    map.fitBounds(L.latLngBounds(latLngs), {
+      padding: [26, 26],
+      maxZoom: 9,
+    });
+  };
+
 
   useEffect(() => {
     let disposed = false;
@@ -371,10 +603,18 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
       if (disposed || !containerRef.current || mapRef.current) return;
 
       leafletRef.current = L;
+      const mapContainer = containerRef.current;
       const map = L.map(containerRef.current, {
         zoomControl: true,
         attributionControl: false,
       });
+
+      const weatherPane = map.createPane('weather-overlay');
+      weatherPane.style.zIndex = '340';
+      weatherPane.style.pointerEvents = 'none';
+      const labelsPane = map.createPane('labels-overlay');
+      labelsPane.style.zIndex = '430';
+      labelsPane.style.pointerEvents = 'none';
 
       L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
         maxZoom: 18,
@@ -384,8 +624,25 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
 
       layerGroupRef.current = L.layerGroup().addTo(map);
       map.setView([35.0, 105.0], 4);
+
+      const disableFollowTrack = () => {
+        if (!followTrackRef.current) return;
+        followTrackRef.current = false;
+        setFollowTrack(false);
+      };
+      map.on('dragstart', disableFollowTrack);
+      map.on('zoomstart', disableFollowTrack);
+      mapContainer.addEventListener('pointerdown', disableFollowTrack, { passive: true });
+
       mapRef.current = map;
-      setMapReadyTick((prev) => prev + 1);
+      setMapReadyTick((value) => value + 1);
+      setMapZoom(map.getZoom());
+      map.on('zoomend', () => {
+        setMapZoom(map.getZoom());
+      });
+      map.on('remove', () => {
+        mapContainer.removeEventListener('pointerdown', disableFollowTrack);
+      });
     };
 
     void init();
@@ -395,9 +652,233 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
       mapRef.current?.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      weatherLayerRef.current = null;
+      labelsLayerRef.current = null;
+      mapTilerRef.current?.map.remove();
+      mapTilerRef.current = null;
       leafletRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!weatherEnabled) return;
+    let cancelled = false;
+
+    const loadWeatherFrame = async () => {
+      setWeatherLoading(true);
+      try {
+        const response = await fetch('https://api.rainviewer.com/public/weather-maps.json', {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = (await response.json()) as unknown;
+        if (cancelled) return;
+        const resolved = resolveRainViewerLatestTile(payload);
+        setWeatherTileUrl(resolved.url);
+        setWeatherFrameTime(resolved.frameTime);
+        setWeatherError(resolved.url ? null : '褰撳墠鏃犲彲鐢ㄩ浄杈惧抚');
+        setWeatherBlockedFromZoom(null);
+      } catch {
+        if (cancelled) return;
+        setWeatherTileUrl(null);
+        setWeatherFrameTime(null);
+        setWeatherError('澶╂皵鍥惧眰鏆備笉鍙敤');
+      } finally {
+        if (!cancelled) setWeatherLoading(false);
+      }
+    };
+
+    void loadWeatherFrame();
+    const timer = window.setInterval(loadWeatherFrame, 5 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [weatherEnabled]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+
+    if (weatherLayerRef.current) {
+      weatherLayerRef.current.remove();
+      weatherLayerRef.current = null;
+    }
+
+    const runtimeMaxZoom =
+      weatherBlockedFromZoom != null
+        ? Math.min(WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1)
+        : WEATHER_MAX_SUPPORTED_ZOOM;
+
+    if (!weatherEnabled || !weatherTileUrl || mapZoom > runtimeMaxZoom) return;
+
+    const layer = L.tileLayer(weatherTileUrl, {
+      pane: 'weather-overlay',
+      opacity: weatherOpacity,
+      maxNativeZoom: runtimeMaxZoom,
+      maxZoom: runtimeMaxZoom,
+      updateWhenIdle: true,
+      crossOrigin: true,
+    });
+    layer.on('tileerror', () => {
+      const currentZoom = map.getZoom();
+      setWeatherBlockedFromZoom((prev) => (prev == null ? currentZoom : Math.min(prev, currentZoom)));
+    });
+    layer.addTo(map);
+    weatherLayerRef.current = layer;
+  }, [weatherEnabled, weatherOpacity, weatherTileUrl, mapReadyTick, mapZoom, weatherBlockedFromZoom]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+
+    if (labelsLayerRef.current) {
+      labelsLayerRef.current.remove();
+      labelsLayerRef.current = null;
+    }
+
+    if (!labelsEnabled) {
+      setLabelsError(null);
+      return;
+    }
+
+    const layer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', {
+      pane: 'labels-overlay',
+      opacity: labelsOpacity,
+      maxZoom: 20,
+      subdomains: ['a', 'b', 'c'],
+      crossOrigin: true,
+    });
+    layer.on('tileerror', () => {
+      setLabelsError('鍩庡競鏍囨敞鍥惧眰鍔犺浇澶辫触');
+    });
+    layer.on('load', () => {
+      setLabelsError(null);
+    });
+    layer.addTo(map);
+    labelsLayerRef.current = layer;
+  }, [labelsEnabled, labelsOpacity, mapReadyTick]);
+
+  useEffect(() => {
+    if (!windEnabled) {
+      mapTilerRef.current?.windLayer?.animate(0);
+      setWindLoading(false);
+      setWindError(null);
+      return;
+    }
+    const map = mapRef.current;
+    const container = mapTilerContainerRef.current;
+    if (!map || !container) return;
+    let cancelled = false;
+
+    const initWind = async () => {
+      if (!ACARS_MAPTILER_KEY) {
+        setWindLoading(false);
+        setWindError('未配置 MapTiler Key（VITE_MAPTILER_KEY）。');
+        return;
+      }
+      setWindLoading(true);
+      setWindError(null);
+      try {
+        const [maptilersdk, maptilerweather] = await Promise.all([import('@maptiler/sdk'), import('@maptiler/weather')]);
+        if (cancelled) return;
+        maptilersdk.config.apiKey = ACARS_MAPTILER_KEY;
+        if (!mapTilerRef.current) {
+          const center = map.getCenter();
+          const mtMap = new maptilersdk.Map({
+            container,
+            style: `https://api.maptiler.com/maps/dataviz-dark/style.json?key=${ACARS_MAPTILER_KEY}`,
+            center: [center.lng, center.lat],
+            zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
+            projection: 'mercator',
+            pitch: 0,
+            bearing: 0,
+            interactive: false,
+            fadeDuration: 0,
+          });
+          const windLayer = new maptilerweather.WindLayer({
+            opacity: windOpacity / 100,
+            color: [201, 230, 255, 204],
+            fastColor: [126, 245, 255, 235],
+            density: 1.8,
+            size: 1.35,
+            speed: 0.0012,
+            fadeFactor: 0.08,
+          });
+          const addLayer = () => {
+            if (cancelled) return;
+            try {
+              const style = mtMap.getStyle?.();
+              const layers = Array.isArray(style?.layers) ? style.layers : [];
+              for (const layer of layers) {
+                const id = typeof layer?.id === 'string' ? layer.id : '';
+                if (!id) continue;
+                try {
+                  mtMap.setLayoutProperty(id, 'visibility', 'none');
+                } catch {
+                  // noop
+                }
+              }
+              mtMap.addLayer(windLayer);
+              windLayer.animate(1);
+              mapTilerRef.current = { map: mtMap, windLayer };
+              setWindLoading(false);
+            } catch (error) {
+              setWindLoading(false);
+              setWindError(error instanceof Error ? error.message : '风图层加载失败');
+            }
+          };
+          if (mtMap.loaded()) addLayer();
+          else mtMap.once('load', addLayer);
+        } else {
+          mapTilerRef.current.windLayer?.setOpacity(windOpacity / 100);
+          mapTilerRef.current.windLayer?.animate(1);
+          setWindLoading(false);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setWindLoading(false);
+        setWindError(error instanceof Error ? error.message : '风图层初始化失败');
+      }
+    };
+    void initWind();
+    return () => {
+      cancelled = true;
+    };
+  }, [windEnabled, windOpacity, mapReadyTick]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const mapTiler = mapTilerRef.current;
+    if (!map || !mapTiler || !windEnabled) return;
+    let rafId: number | null = null;
+    const syncView = () => {
+      if (rafId != null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const center = map.getCenter();
+        mapTiler.map.jumpTo({
+          center: [center.lng, center.lat],
+          zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
+        });
+      });
+    };
+    map.on('move', syncView);
+    map.on('zoom', syncView);
+    map.on('moveend', syncView);
+    map.on('zoomend', syncView);
+    syncView();
+    return () => {
+      if (rafId != null) window.cancelAnimationFrame(rafId);
+      map.off('move', syncView);
+      map.off('zoom', syncView);
+      map.off('moveend', syncView);
+      map.off('zoomend', syncView);
+    };
+  }, [windEnabled, mapReadyTick]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -406,6 +887,7 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
 
     const observer = new ResizeObserver(() => {
       map.invalidateSize({ pan: false, animate: false });
+      mapTilerRef.current?.map.resize();
     });
     observer.observe(container);
     return () => observer.disconnect();
@@ -461,11 +943,11 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
       }).addTo(layers);
       marker.bindTooltip(
         `<div class="track-tooltip-grid">
-          <div><span>经纬度</span><b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
-          <div><span>时间</span><b>${formatHoverTime(point.timestamp, useUtcTime)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
-          <div><span>高度</span><b>${Math.round(point.altitude)} ft</b></div>
-          <div><span>地速</span><b>${Math.round(point.groundSpeed)} kt</b></div>
-          <div><span>航向</span><b>${Math.round(point.heading)}°</b></div>
+          <div><span>缁忕含搴?/span><b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
+          <div><span>鏃堕棿</span><b>${formatHoverTime(point.timestamp, useUtcTime)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
+          <div><span>楂樺害</span><b>${Math.round(point.altitude)} ft</b></div>
+          <div><span>鍦伴€?/span><b>${Math.round(point.groundSpeed)} kt</b></div>
+          <div><span>鑸悜</span><b>${Math.round(point.heading)}掳</b></div>
         </div>`,
         {
           direction: 'top',
@@ -493,19 +975,183 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
       weight: 1,
     }).addTo(layers);
 
-    map.fitBounds(L.latLngBounds(latLngs), {
-      padding: [26, 26],
-      maxZoom: 9,
-    });
-  }, [trackPoints, mapReadyTick, useUtcTime]);
+    if (followTrackRef.current) {
+      map.fitBounds(L.latLngBounds(latLngs), {
+        padding: [26, 26],
+        maxZoom: 9,
+      });
+    }
+  }, [followTrack, trackPoints, mapReadyTick, useUtcTime]);
 
   return (
-    <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+    <section className={shellClass}>
       <div ref={containerRef} className="h-full w-full" />
+      <div
+        ref={mapTilerContainerRef}
+        className={cn(
+          'maptiler-wind-overlay pointer-events-none absolute inset-0 z-[520] transition-opacity duration-150 ease-out',
+          windEnabled ? 'opacity-100' : 'opacity-0'
+        )}
+        style={{ opacity: windEnabled && !windError ? windOpacity / 100 : 0 }}
+      />
       <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] bg-black/45 px-2 py-1 font-mono text-[10px] text-[#c9d0db] backdrop-blur-sm">
         TRACK {validPointCount}/{points.length} PTS
       </div>
-      <div className="pointer-events-none absolute bottom-2 right-2 z-[1200] text-[10px] text-white/50">© CARTO · OpenStreetMap</div>
+      <div className="absolute right-14 top-3 z-[1200] flex max-w-[calc(100%-7rem)] items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
+        <button
+          type="button"
+          onClick={() => setWeatherEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            weatherEnabled
+              ? 'border-sky-300/25 bg-sky-300/12 text-sky-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <CloudRain className="h-3 w-3" />
+          {weatherEnabled ? '降水 ON' : '降水 OFF'}
+        </button>
+        {weatherEnabled ? (
+          <>
+            <input
+              type="range"
+              min={20}
+              max={85}
+              value={Math.round(weatherOpacity * 100)}
+              onChange={(event) => setWeatherOpacity(Number(event.target.value) / 100)}
+              className="h-3 w-18 accent-sky-300"
+              title="降水图层透明度"
+            />
+            <span className="font-mono text-[9px] text-[#9eb3cb]">{Math.round(weatherOpacity * 100)}%</span>
+          </>
+        ) : null}
+        <span className="h-3.5 w-px bg-white/[0.14]" />
+        <button
+          type="button"
+          onClick={() => setWindEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            windEnabled
+              ? 'border-teal-300/25 bg-teal-300/12 text-teal-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <Wind className="h-3 w-3" />
+          {windEnabled ? '高空风 ON' : '高空风 OFF'}
+        </button>
+        {windEnabled ? (
+          <>
+            <input
+              type="range"
+              min={20}
+              max={85}
+              value={windOpacity}
+              onChange={(event) => setWindOpacity(Number(event.target.value))}
+              className="h-3 w-18 accent-teal-300"
+              title="高空风图层透明度"
+            />
+            <span className="font-mono text-[9px] text-[#9eb3cb]">{Math.round(windOpacity)}%</span>
+          </>
+        ) : null}
+        <span className="h-3.5 w-px bg-white/[0.14]" />
+        <button
+          type="button"
+          onClick={() => setLabelsEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            labelsEnabled
+              ? 'border-cyan-300/25 bg-cyan-300/12 text-cyan-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <MapPin className="h-3 w-3" />
+          {labelsEnabled ? '城市标注 ON' : '城市标注 OFF'}
+        </button>
+        {labelsEnabled ? (
+          <>
+            <input
+              type="range"
+              min={20}
+              max={100}
+              value={Math.round(labelsOpacity * 100)}
+              onChange={(event) => setLabelsOpacity(Number(event.target.value) / 100)}
+              className="h-3 w-18 accent-cyan-300"
+              title="城市标注透明度"
+            />
+            <span className="font-mono text-[9px] text-[#9eb3cb]">{Math.round(labelsOpacity * 100)}%</span>
+          </>
+        ) : null}
+      </div>
+      <div className="pointer-events-none absolute right-14 top-[3.85rem] z-[1200] flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#cbd5e1] backdrop-blur-sm">
+        <span
+          className={cn(
+            'h-1.5 w-1.5 rounded-full',
+            simconnectStatus === 'connected'
+              ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.55)]'
+              : simconnectStatus === 'connecting'
+                ? 'bg-amber-300 shadow-[0_0_10px_rgba(252,211,77,0.45)]'
+                : 'bg-white/30'
+          )}
+        />
+        <span className="uppercase tracking-[0.14em] text-[#7f8794]">SimConnect</span>
+        <span className="font-mono text-[#d9e2ef]">
+          {simconnectStatus === 'connected' ? 'ONLINE' : simconnectStatus === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
+        </span>
+        {simconnectError ? <span className="max-w-[220px] truncate text-rose-200/80">{simconnectError}</span> : null}
+      </div>
+      {weatherEnabled && (weatherLoading || weatherError || weatherFrameTime) ? (
+        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
+          {mapZoom >
+          (weatherBlockedFromZoom != null
+            ? Math.min(WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1)
+            : WEATHER_MAX_SUPPORTED_ZOOM)
+            ? `Weather: 当前缩放级别过高（>${weatherBlockedFromZoom != null ? Math.min(WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1) : WEATHER_MAX_SUPPORTED_ZOOM}），已临时隐藏`
+            : weatherLoading
+            ? 'Weather: 更新中...'
+            : weatherError
+              ? `Weather: ${weatherError}`
+              : weatherFrameTime
+                ? `Weather: ${new Date(weatherFrameTime).toLocaleTimeString('zh-CN', { hour12: false })}`
+                : 'Weather: --'}
+        </div>
+      ) : null}
+      {windEnabled && (windLoading || windError) ? (
+        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
+          {windLoading ? 'Wind: loading...' : `Wind: ${windError ?? '--'}`}
+        </div>
+      ) : null}
+      {labelsEnabled && labelsError ? (
+        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
+          Labels: {labelsError}
+        </div>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          followTrackRef.current = true;
+          setFollowTrack(true);
+          focusCurrentTrack();
+        }}
+        className={cn(
+          'absolute right-3 top-3 z-[1200] rounded-[8px] border px-2 py-1 backdrop-blur-sm transition-colors',
+          followTrack
+            ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
+            : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
+        )}
+        title={followTrack ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
+      >
+        <LocateFixed className="h-3.5 w-3.5" />
+      </button>
+      {showAbortButton ? (
+        <button
+          type="button"
+          onClick={onAbortFlight}
+          className="absolute right-3 top-14 z-[1200] rounded-[8px] border border-rose-300/25 bg-rose-300/12 px-2 py-1 text-[10px] text-rose-100 backdrop-blur-sm transition-colors hover:bg-rose-300/18"
+        >
+          终止本次航班
+        </button>
+      ) : null}
+      <div className="pointer-events-none absolute bottom-2 right-2 z-[1200] text-[10px] text-white/50">漏 CARTO 路 OpenStreetMap</div>
     </section>
   );
 }
@@ -788,6 +1434,26 @@ function formatDuration(totalSeconds: number | null): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+function formatDurationHm(totalSeconds: number | null): string {
+  if (totalSeconds == null || totalSeconds < 0) return '--:--';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function haversineDistanceNm(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const earthRadiusNm = 3440.065;
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLon = toRad(b.lon - a.lon);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * earthRadiusNm * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 function buildMockMetar(icao: string, variant: 'dep' | 'arr'): string {
   const upper = (icao || '----').toUpperCase();
   const samples =
@@ -798,11 +1464,215 @@ function buildMockMetar(icao: string, variant: 'dep' | 'arr'): string {
   return `${upper} ${new Date().toISOString().slice(8, 10)}${new Date().toISOString().slice(11, 13)}00Z ${picked}`;
 }
 
+type ApiProxyResponse = {
+  status: number;
+  body: string;
+};
+
+type MetarHighlight = {
+  label: string;
+  value: string;
+};
+
+type AirportMetarState = {
+  departure: string | null;
+  arrival: string | null;
+  updatedAt: number | null;
+  loading: boolean;
+  error: string | null;
+};
+
+function isTauriRuntime() {
+  if (typeof window === 'undefined') return false;
+  return '__TAURI_INTERNALS__' in window;
+}
+
+async function requestTextFromUrl(url: string): Promise<string> {
+  const headers = { Accept: 'text/plain' };
+
+  try {
+    const response = await fetch(url, { method: 'GET', headers });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${text || 'Request failed'}`);
+    return text;
+  } catch (error) {
+    if (!isTauriRuntime()) throw error;
+
+    const proxy = await invoke<ApiProxyResponse>('api_request', {
+      method: 'GET',
+      url,
+      headers,
+      body: null,
+    });
+
+    if (proxy.status < 200 || proxy.status >= 300) {
+      throw new Error(`HTTP ${proxy.status}: ${proxy.body || 'Request failed'}`);
+    }
+
+    return proxy.body;
+  }
+}
+
+async function fetchMetarByIcao(icao: string): Promise<string | null> {
+  const code = icao.trim().toUpperCase();
+  if (code.length !== 4 || code === '----') return null;
+  const text = await requestTextFromUrl(`https://aviationweather.gov/api/data/metar?ids=${encodeURIComponent(code)}`);
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  return (lines.find((line) => line.toUpperCase().startsWith(code)) ?? lines[0]).replace(/\s+/g, ' ').trim();
+}
+
+function parseMetarVisibility(token: string | undefined): string | null {
+  if (!token) return null;
+  const upper = token.toUpperCase();
+  if (upper === '9999') return '10 km+';
+  if (/^\d{4}$/.test(upper)) return `${Number(upper) / 1000} km`;
+  if (/^\d+(?:\/\d+)?SM$/.test(upper)) return upper.replace('SM', ' sm');
+  return null;
+}
+
+function parseMetarClouds(tokens: string[]) {
+  const labels: Record<string, string> = {
+    FEW: '少云',
+    SCT: '疏云',
+    BKN: '多云',
+    OVC: '阴天',
+    VV: '垂直能见度',
+  };
+  const clouds = tokens.filter((token) => /^(FEW|SCT|BKN|OVC|VV)\d{3}/.test(token.toUpperCase()));
+  if (clouds.length === 0) return null;
+  return clouds
+    .slice(0, 2)
+    .map((token) => {
+      const upper = token.toUpperCase();
+      const prefix = upper.startsWith('VV') ? 'VV' : upper.slice(0, 3);
+      const height = Number(upper.slice(prefix.length, prefix.length + 3)) * 100;
+      return Number.isFinite(height) ? `${labels[prefix] ?? prefix} ${height.toLocaleString('zh-CN')} ft` : labels[prefix] ?? prefix;
+    })
+    .join(' / ');
+}
+
+function parseMetarWeather(tokens: string[]) {
+  const weatherCodes: Array<[string, string]> = [
+    ['TS', '雷暴'],
+    ['RA', '雨'],
+    ['DZ', '毛毛雨'],
+    ['SN', '雪'],
+    ['SH', '阵性降水'],
+    ['FZ', '冻降水'],
+    ['FG', '雾'],
+    ['BR', '轻雾'],
+    ['HZ', '霾'],
+  ];
+  const matched = weatherCodes
+    .filter(([code]) => tokens.some((token) => token.toUpperCase().includes(code)))
+    .map(([, label]) => label);
+  return matched.length > 0 ? matched.slice(0, 3).join(' / ') : '无显著天气';
+}
+
+function parseMetarWind(tokens: string[]) {
+  const token = tokens.find((item) => /^(VRB|\d{3})\d{2,3}(G\d{2,3})?(KT|MPS)$/.test(item.toUpperCase()));
+  if (!token) return null;
+  const match = token.toUpperCase().match(/^(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS)$/);
+  if (!match) return token.toUpperCase();
+  const direction = match[1] === 'VRB' ? 'VRB' : `${match[1]}°`;
+  const unit = match[5] === 'MPS' ? 'm/s' : 'kt';
+  const gust = match[4] ? ` G${Number(match[4])}` : '';
+  return `${direction} ${Number(match[2])}${gust} ${unit}`;
+}
+
+function parseMetarQnh(tokens: string[]) {
+  const qnh = tokens.find((token) => /^Q\d{4}$/.test(token.toUpperCase()));
+  if (qnh) return `${qnh.slice(1)} hPa`;
+  const altimeter = tokens.find((token) => /^A\d{4}$/.test(token.toUpperCase()));
+  if (altimeter) return `${altimeter.slice(1)} inHg`;
+  return null;
+}
+
+function extractMetarHighlights(rawMetar: string | null): MetarHighlight[] {
+  if (!rawMetar) return [];
+  const tokens = rawMetar.replace(/=/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const visibility = parseMetarVisibility(tokens.find((token) => /^\d{4}$/.test(token) || /SM$/i.test(token)));
+  const items: MetarHighlight[] = [];
+  const wind = parseMetarWind(tokens);
+  const weather = parseMetarWeather(tokens);
+  const clouds = parseMetarClouds(tokens);
+  const qnh = parseMetarQnh(tokens);
+
+  if (wind) items.push({ label: '风', value: wind });
+  if (visibility) items.push({ label: '能见度', value: visibility });
+  if (clouds) items.push({ label: '浜戦噺', value: clouds });
+  if (weather) items.push({ label: '天气', value: weather });
+  if (qnh) items.push({ label: '修压', value: qnh });
+  return items;
+}
+
 type AirportLookupApiResponse = {
   data?: {
     name?: string | null;
+    latitude?: number | string | null;
+    longitude?: number | string | null;
   } | null;
 };
+
+type AirportPosition = {
+  lat: number;
+  lon: number;
+};
+
+type DebugPirepListRow = {
+  id: number;
+  source_created_at?: string | null;
+  created_at?: string | null;
+};
+
+type DebugPirepSummary = {
+  callsign?: string | null;
+  flight_number?: string | null;
+  departure_airport_code?: string | null;
+  arrival_airport_code?: string | null;
+  off_blocks_time?: string | null;
+  departure_time?: string | null;
+  landing_time?: string | null;
+  on_blocks_time?: string | null;
+  flight_distance?: number | null;
+  aircraft_type_code?: string | null;
+  aircraft_registration?: string | null;
+};
+
+type DebugPirepListResponse = {
+  data?: DebugPirepListRow[];
+};
+
+type DebugPirepSummaryResponse = {
+  data?: DebugPirepSummary;
+};
+
+type DebugPirepTrackResponse = {
+  data?: {
+    position_reports?: PositionReport[];
+  };
+};
+
+type DebugPirepLogResponse = {
+  data?: {
+    events?: FlightEvent[];
+  };
+};
+
+type DebugMockReplaySession = {
+  flightData: FlightData;
+  events: FlightEvent[];
+};
+
+function toMs(input: string | null | undefined): number {
+  if (!input) return Number.NEGATIVE_INFINITY;
+  const ms = new Date(input).getTime();
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
 
 async function fetchAirportNameByIcao(icao: string): Promise<string | null> {
   const code = (icao || '').trim().toUpperCase();
@@ -816,6 +1686,194 @@ async function fetchAirportNameByIcao(icao: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+async function fetchAirportPositionByIcao(icao: string): Promise<AirportPosition | null> {
+  const code = (icao || '').trim().toUpperCase();
+  if (code.length !== 4) return null;
+  try {
+    const response = await apiRequest<AirportLookupApiResponse>(`/api/airports/${encodeURIComponent(code)}`, {
+      method: 'GET',
+    });
+    const latitude = toNumeric(response?.data?.latitude);
+    const longitude = toNumeric(response?.data?.longitude);
+    if (latitude == null || longitude == null) return null;
+    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+    return { lat: latitude, lon: longitude };
+  } catch {
+    return null;
+  }
+}
+
+async function loadDebugMockReplay(token: string): Promise<DebugMockReplaySession | null> {
+  const listResponse = await apiRequest<DebugPirepListResponse>('/api/pireps?limit=100&offset=0', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const rows = Array.isArray(listResponse.data) ? listResponse.data : [];
+  if (rows.length === 0) return null;
+
+  const latest = [...rows].sort((a, b) => {
+    const left = Math.max(toMs(a.source_created_at), toMs(a.created_at));
+    const right = Math.max(toMs(b.source_created_at), toMs(b.created_at));
+    return right - left;
+  })[0];
+
+  const [summaryResponse, trackResponse, logResponse] = await Promise.all([
+    apiRequest<DebugPirepSummaryResponse>(`/api/pireps/${latest.id}/summary`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    apiRequest<DebugPirepTrackResponse>(`/api/pireps/${latest.id}/track`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    apiRequest<DebugPirepLogResponse>(`/api/pireps/${latest.id}/log`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  ]);
+
+  const summary = summaryResponse.data ?? {};
+  const rawTrack = Array.isArray(trackResponse.data?.position_reports) ? trackResponse.data?.position_reports ?? [] : [];
+  const rawEvents = Array.isArray(logResponse.data?.events) ? logResponse.data?.events ?? [] : [];
+  if (rawTrack.length === 0) return null;
+
+  const trackCut = Math.max(8, Math.ceil(rawTrack.length * 0.5));
+  const halfTrack = rawTrack.slice(0, trackCut);
+  const cutoffMs = toMs(halfTrack[halfTrack.length - 1]?.timestamp);
+  const halfEvents = rawEvents.filter((event) => toMs(event.timestamp) <= cutoffMs);
+
+  const maxAltitude = halfTrack.reduce((acc, point) => Math.max(acc, Number(point.altitude) || 0), 0);
+  const distanceScale = rawTrack.length > 0 ? halfTrack.length / rawTrack.length : 0.5;
+  const fullDistance = Number(summary.flight_distance) || 0;
+
+  const flightData: FlightData = {
+    id: `debug-replay-${latest.id}`,
+    flight_number: String(summary.flight_number || summary.callsign || 'DEBUG0001'),
+    departure_icao: 'ZBAA',
+    arrival_icao: 'OMDB',
+    aircraft_icao: String(summary.aircraft_type_code || 'A35K'),
+    phase: 'Climbing',
+    fuel_used: 0,
+    distance: Math.max(0, Math.round(fullDistance * distanceScale)),
+    max_altitude: Math.round(maxAltitude),
+    cruise_altitude: 39000,
+    planned_cruise_altitude: 39000,
+    landing_vs: null,
+    landing_g: null,
+    position_reports: halfTrack,
+    events: halfEvents,
+    environment: {
+      aircraft_type: String(summary.aircraft_type_code || 'A35K'),
+      aircraft_title: String(summary.aircraft_registration || summary.aircraft_type_code || 'A35K'),
+      simulator: 'MSFS',
+      simulator_version: 'Debug Replay',
+      os: 'Windows',
+      addon_name: null,
+    },
+    scheduled_off: summary.off_blocks_time || summary.departure_time || new Date().toISOString(),
+    actual_off: summary.departure_time || summary.off_blocks_time || null,
+    actual_on: null,
+    actual_in: null,
+  };
+
+  return {
+    flightData,
+    events: halfEvents,
+  };
+}
+
+function JourneyProgressPanel({
+  departureIcao,
+  arrivalIcao,
+  progress,
+  remainingDistanceNm,
+  remainingSeconds,
+  telemetry,
+}: {
+  departureIcao: string;
+  arrivalIcao: string;
+  progress: number | null;
+  remainingDistanceNm: number | null;
+  remainingSeconds: number | null;
+  telemetry: {
+    phase: string;
+    flightLevel: string;
+    groundSpeed: string;
+    heading: string;
+    verticalSpeed: string;
+  };
+}) {
+  const safeProgress = progress == null ? 0 : Math.min(1, Math.max(0, progress));
+  const progressLabel = progress == null ? '--' : `${Math.round(safeProgress * 100)}%`;
+  const visualProgress = 0.03 + safeProgress * 0.94;
+  const markerLeft = `${visualProgress * 100}%`;
+
+  return (
+    <section className="pointer-events-auto codex-pop-in w-full max-w-[920px] px-1.5 py-1">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
+          <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[#e5e7eb] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
+            <span>{departureIcao || '----'}</span>
+            <span className="text-[#6f7784]">→</span>
+            <span>{arrivalIcao || '----'}</span>
+            <span className="rounded-full border border-cyan-300/16 bg-cyan-300/10 px-1.5 py-0.5 text-[9px] text-cyan-100/90">
+              {progressLabel}
+            </span>
+          </div>
+        </div>
+        <div className="grid shrink-0 grid-cols-2 gap-2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">Remaining</div>
+            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">
+              {remainingDistanceNm == null ? '--' : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString('zh-CN')} nm
+            </div>
+          </div>
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">ETE</div>
+            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{formatDurationHm(remainingSeconds)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="relative mt-1.5 h-6">
+        <div className="absolute left-0 right-0 top-1/2 h-px -translate-y-1/2 bg-white/[0.16]" />
+        <div
+          className="absolute left-0 top-1/2 h-px -translate-y-1/2 bg-gradient-to-r from-cyan-300/55 via-teal-200/90 to-emerald-200/80 transition-[width] duration-500 ease-out"
+          style={{ width: `${visualProgress * 100}%` }}
+        />
+        <div className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-cyan-200/45 bg-[#0f1418]" />
+        <div className="absolute right-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-emerald-200/45 bg-[#0f1418]" />
+        <div
+          className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-100/40 bg-cyan-200/20 shadow-[0_0_18px_rgba(103,232,249,0.42)] transition-[left] duration-500 ease-out"
+          style={{ left: markerLeft }}
+        >
+          <span className="absolute inset-1 rounded-full bg-cyan-100/90 shadow-[0_0_14px_rgba(207,250,254,0.75)]" />
+          <span className="absolute inset-[-7px] animate-ping rounded-full border border-cyan-200/20" />
+        </div>
+        <div
+          className="pointer-events-none absolute top-[0px] h-[22px] w-16 -translate-x-1/2 rounded-full bg-[radial-gradient(circle,rgba(103,232,249,0.14),rgba(103,232,249,0)_66%)] blur-sm transition-[left] duration-500 ease-out"
+          style={{ left: markerLeft }}
+        />
+      </div>
+      <div className="mt-1.5 grid grid-cols-5 gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
+        {[
+          ['Phase', telemetry.phase],
+          ['Level', telemetry.flightLevel],
+          ['GS', telemetry.groundSpeed],
+          ['HDG', telemetry.heading],
+          ['VS', telemetry.verticalSpeed],
+        ].map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <div className="text-[8px] uppercase tracking-[0.18em] text-[#707b8b]">{label}</div>
+            <div className="mt-0.5 truncate font-mono text-[10px] text-[#dfe7f2]">{value}</div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function FlightSummaryView({
@@ -940,7 +1998,7 @@ function FlightSummaryView({
             </div>
             <div className="flex items-center justify-between">
               <span className="text-[#8f97a4]">Route</span>
-              <span className="font-mono text-[#e5e7eb]">{departureIcao} → {arrivalIcao}</span>
+              <span className="font-mono text-[#e5e7eb]">{departureIcao} 鈫?{arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-[#8f97a4]">Date</span>
@@ -1054,14 +2112,66 @@ export function AcarsPage() {
   const [uploadedPirepId, setUploadedPirepId] = useState<string | null>(null);
   const [autoUploadCountdown, setAutoUploadCountdown] = useState(60);
   const [autoUploadCancelled, setAutoUploadCancelled] = useState(false);
+  const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
+  const [arrivalAirportPosition, setArrivalAirportPosition] = useState<AirportPosition | null>(null);
+  const [airportMetars, setAirportMetars] = useState<AirportMetarState>({
+    departure: null,
+    arrival: null,
+    updatedAt: null,
+    loading: false,
+    error: null,
+  });
+  const [debugMockSession, setDebugMockSession] = useState<DebugMockReplaySession | null>(null);
   const previousEventCount = useRef(0);
   const autoStopInFlightRef = useRef(false);
   const useUtcTime = timeDisplayMode === 'utc';
-  const hasActiveSession = isTracking || Boolean(flightData);
-  const hasDispatchContext = Boolean(dispatchedFlight) && acarsActivated;
+  const debugReplayEnabled = Boolean(debugMockSession);
+  const displayedFlightData = debugMockSession?.flightData ?? flightData;
+  const displayedEvents = debugMockSession?.events ?? events;
+  const displayedTracking = debugReplayEnabled ? true : isTracking;
+  const hasActiveSession = displayedTracking || Boolean(displayedFlightData);
+  const hasDispatchContext = debugReplayEnabled || (Boolean(dispatchedFlight) && acarsActivated);
 
   const acarsState: 'empty' | 'waiting' | 'live' =
-    !hasDispatchContext && !hasActiveSession ? 'empty' : !aircraftData ? 'waiting' : 'live';
+    !hasDispatchContext && !hasActiveSession ? 'empty' : debugReplayEnabled ? 'live' : !aircraftData ? 'waiting' : 'live';
+
+  useEffect(() => {
+    const shouldLoad =
+      pilot?.username?.trim().toUpperCase() === 'CCA0002' &&
+      authToken &&
+      (() => {
+        try {
+          return localStorage.getItem('ciallo_debug_mock_replay') === '1';
+        } catch {
+          return false;
+        }
+      })();
+
+    if (!shouldLoad) {
+      setDebugMockSession(null);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const session = await loadDebugMockReplay(authToken);
+        if (!cancelled) setDebugMockSession(session);
+      } catch {
+        if (!cancelled) setDebugMockSession(null);
+      } finally {
+        try {
+          localStorage.removeItem('ciallo_debug_mock_replay');
+        } catch {
+          // ignore storage failures
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, pilot?.username]);
 
   useEffect(() => {
     if (!hasDispatchContext && !hasActiveSession) return;
@@ -1070,33 +2180,157 @@ export function AcarsPage() {
   }, [hasActiveSession, hasDispatchContext, refreshStatus]);
 
   useEffect(() => {
-    if (events.length > previousEventCount.current && events.length > 0) {
-      const nextKey = eventKey(events[events.length - 1]);
+    if (displayedEvents.length > previousEventCount.current && displayedEvents.length > 0) {
+      const nextKey = eventKey(displayedEvents[displayedEvents.length - 1]);
       setAnimatedKey(nextKey);
       const clearTimer = window.setTimeout(() => {
         setAnimatedKey((current) => (current === nextKey ? null : current));
       }, 2200);
-      previousEventCount.current = events.length;
+      previousEventCount.current = displayedEvents.length;
       return () => window.clearTimeout(clearTimer);
     }
 
-    previousEventCount.current = events.length;
+    previousEventCount.current = displayedEvents.length;
     return undefined;
-  }, [events]);
+  }, [displayedEvents]);
 
-  const phase = flightData?.phase ?? 'Preflight';
+  const phase = displayedFlightData?.phase ?? 'Preflight';
   const telemetry = useMemo(() => {
     const phaseLabel = phase === 'Arriving' ? 'ARRIVED' : (PHASE_LABELS[phase] ?? phase);
+    const latestPoint = displayedFlightData?.position_reports?.length
+      ? displayedFlightData.position_reports[displayedFlightData.position_reports.length - 1]
+      : null;
+    const fallbackAltitude = latestPoint ? Number(latestPoint.altitude) : undefined;
+    const fallbackGroundSpeed = latestPoint ? Number(latestPoint.ground_speed) : undefined;
+    const fallbackHeading = latestPoint ? Number(latestPoint.heading) : undefined;
+    const fallbackVerticalSpeed = latestPoint ? Number(latestPoint.vertical_speed) : undefined;
+    const altitude = aircraftData?.altitude ?? fallbackAltitude;
+    const groundSpeed = aircraftData?.ground_speed ?? fallbackGroundSpeed;
+    const heading = aircraftData?.heading ?? fallbackHeading;
+    const verticalSpeed = aircraftData?.vertical_speed ?? fallbackVerticalSpeed;
     return {
       phase: phaseLabel,
-      flightLevel: formatFlightLevel(aircraftData?.altitude),
-      groundSpeed: aircraftData ? `${Math.round(aircraftData.ground_speed)} kt` : '--',
-      heading: formatHeading(aircraftData?.heading),
-      verticalSpeed: aircraftData ? `${aircraftData.vertical_speed >= 0 ? '+' : ''}${Math.round(aircraftData.vertical_speed)} fpm` : '--',
+      flightLevel: formatFlightLevel(altitude),
+      groundSpeed: groundSpeed == null ? '--' : `${Math.round(groundSpeed)} kt`,
+      heading: formatHeading(heading),
+      verticalSpeed:
+        verticalSpeed == null
+          ? '--'
+          : `${verticalSpeed >= 0 ? '+' : ''}${Math.round(verticalSpeed)} fpm`,
     };
-  }, [aircraftData, phase]);
+  }, [aircraftData, displayedFlightData?.position_reports, phase]);
+
+  const departureIcao = (displayedFlightData?.departure_icao || dispatchedFlight?.departureIcao || '----').toUpperCase();
+  const arrivalIcao = (displayedFlightData?.arrival_icao || dispatchedFlight?.arrivalIcao || '----').toUpperCase();
 
   useEffect(() => {
+    if (departureIcao.length !== 4 || arrivalIcao.length !== 4 || departureIcao === '----' || arrivalIcao === '----') {
+      setAirportMetars({ departure: null, arrival: null, updatedAt: null, loading: false, error: null });
+      return;
+    }
+
+    let cancelled = false;
+    const loadMetars = async () => {
+      setAirportMetars((current) => ({ ...current, loading: true, error: null }));
+      try {
+        const [departure, arrival] = await Promise.all([
+          fetchMetarByIcao(departureIcao),
+          fetchMetarByIcao(arrivalIcao),
+        ]);
+        if (cancelled) return;
+        setAirportMetars({
+          departure,
+          arrival,
+          updatedAt: Date.now(),
+          loading: false,
+          error: null,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        setAirportMetars((current) => ({
+          ...current,
+          loading: false,
+          error: error instanceof Error ? error.message : 'METAR 鏌ヨ澶辫触',
+        }));
+      }
+    };
+
+    void loadMetars();
+    const timer = window.setInterval(loadMetars, 5 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [arrivalIcao, departureIcao]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadArrivalPosition = async () => {
+      if (arrivalIcao.length !== 4 || arrivalIcao === '----') {
+        setArrivalAirportPosition(null);
+        return;
+      }
+      const position = await fetchAirportPositionByIcao(arrivalIcao);
+      if (!cancelled) setArrivalAirportPosition(position);
+    };
+    void loadArrivalPosition();
+    return () => {
+      cancelled = true;
+    };
+  }, [arrivalIcao]);
+
+  const journeyProgress = useMemo(() => {
+    const totalDistanceNm =
+      typeof dispatchedFlight?.distanceNm === 'number' && dispatchedFlight.distanceNm > 0
+        ? dispatchedFlight.distanceNm
+        : typeof displayedFlightData?.distance === 'number' && displayedFlightData.distance > 0
+          ? displayedFlightData.distance
+          : null;
+    const latestReport = displayedFlightData?.position_reports?.length
+      ? displayedFlightData.position_reports[displayedFlightData.position_reports.length - 1]
+      : undefined;
+    const currentPosition =
+      aircraftData && Number.isFinite(aircraftData.latitude) && Number.isFinite(aircraftData.longitude)
+        ? { lat: aircraftData.latitude, lon: aircraftData.longitude }
+        : latestReport && Number.isFinite(latestReport.latitude) && Number.isFinite(latestReport.longitude)
+          ? { lat: latestReport.latitude, lon: latestReport.longitude }
+          : null;
+
+    if (!totalDistanceNm || !currentPosition || !arrivalAirportPosition) {
+      return {
+        progress: null,
+        remainingDistanceNm: null,
+        remainingSeconds: null,
+      };
+    }
+
+    const remainingDistanceNm = Math.min(totalDistanceNm, haversineDistanceNm(currentPosition, arrivalAirportPosition));
+    const progress = 1 - remainingDistanceNm / totalDistanceNm;
+    const groundSpeed = aircraftData?.ground_speed ?? latestReport?.ground_speed ?? 0;
+    const scheduledSeconds = parseDurationTextToSeconds(dispatchedFlight?.estimatedTime);
+    const remainingSeconds =
+      groundSpeed > 30
+        ? Math.round((remainingDistanceNm / groundSpeed) * 3600)
+        : scheduledSeconds == null
+          ? null
+          : Math.round(scheduledSeconds * Math.max(0, remainingDistanceNm / totalDistanceNm));
+
+    return {
+      progress,
+      remainingDistanceNm,
+      remainingSeconds,
+    };
+  }, [
+    aircraftData,
+    arrivalAirportPosition,
+    dispatchedFlight?.distanceNm,
+    dispatchedFlight?.estimatedTime,
+    displayedFlightData?.distance,
+    displayedFlightData?.position_reports,
+  ]);
+
+  useEffect(() => {
+    if (debugReplayEnabled) return;
     if (!isTracking || !flightData || !aircraftData) return;
     if (autoStopInFlightRef.current) return;
 
@@ -1118,7 +2352,7 @@ export function AcarsPage() {
         autoStopInFlightRef.current = false;
       }
     })();
-  }, [aircraftData, flightData, isTracking, phase, stopFlight]);
+  }, [aircraftData, debugReplayEnabled, flightData, isTracking, phase, stopFlight]);
 
   const handleUploadPirep = async () => {
     if (!flightData) {
@@ -1225,6 +2459,41 @@ export function AcarsPage() {
     navigate('/pireps');
   };
 
+  const handleConfirmTerminateFlight = async () => {
+    setTerminateConfirmOpen(false);
+    // Ensure backend flight tracker is cleared as well.
+    try {
+      await stopFlight();
+    } catch {
+      // ignore when no backend flight is active
+    }
+    if (authToken) {
+      try {
+        const response = await apiRequest<{ current_airport_icao?: string | null }>('/api/dispatch/current', {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+          },
+        });
+        if (response.current_airport_icao) {
+          setCurrentAirportIcao(response.current_airport_icao);
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        setUploadMessage(`鏈湴宸茬粓姝紝浣嗕簯绔娲惧垹闄ゅけ璐ワ細${detail}`);
+      }
+    }
+    clearSession();
+    clearDispatch();
+    setShowSummary(false);
+    setUploadMessage('');
+    if (!authToken) setUploadMessage('');
+    setUploadSuccessModalOpen(false);
+    setUploadedPirepId(null);
+    setAutoUploadCancelled(false);
+    setAutoUploadCountdown(60);
+  };
+
   useEffect(() => {
     if (!uploadSuccessModalOpen) return;
     const timer = window.setTimeout(() => {
@@ -1276,11 +2545,11 @@ export function AcarsPage() {
 
   return (
     <div className="codex-fade-in flex h-full min-h-0 flex-col bg-[var(--app-bg)] p-4 md:p-5">
-      <div className="mb-2.5 flex items-start justify-between gap-4">
+      <div className="hidden mb-2.5 items-start justify-between gap-4">
         <div>
           <p className="text-[10px] uppercase tracking-[0.24em] text-[#666666]">ACARS</p>
           <h1 className="mt-1.5 text-[18px] font-medium text-white">SimConnect Event Console</h1>
-          <p className="mt-1 text-[12px] text-[#888888]">与模拟飞行实时通信、监听事件并生成按时间轴写入的飞行日志。</p>
+          <p className="mt-1 text-[12px] text-[#888888]">与模拟飞行实时通信，监听飞行事件并生成按时间轴写入的飞行日志。</p>
         </div>
 
         {summaryVisible && uploadMessage ? (
@@ -1303,10 +2572,10 @@ export function AcarsPage() {
             {autoUploadCancelled
               ? '已取消自动上传，当前报告仅本地保留。'
               : uploadingPirep
-                ? '正在自动上传 PIREP...'
+                ? '姝ｅ湪鑷姩涓婁紶 PIREP...'
                 : autoUploadCountdown >= 0
                   ? `将于 ${autoUploadCountdown}s 后自动上传 PIREP 并跳转到报告页。`
-                  : '自动上传已触发，正在等待结果...'}
+                  : '鑷姩涓婁紶宸茶Е鍙戯紝姝ｅ湪绛夊緟缁撴灉...'}
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button
@@ -1327,45 +2596,53 @@ export function AcarsPage() {
           useUtcTime={useUtcTime}
         />
       ) : (
-      <div className="grid min-h-0 flex-1 gap-2.5 xl:grid-cols-[310px_minmax(0,1fr)]">
-        <div className="flex min-h-0 flex-col gap-2.5">
-          <DataPanel title="Status">
-            <div className="flex items-center justify-between rounded-[9px] border border-white/[0.08] bg-[#121212] px-2.5 py-2">
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={cn(
-                    'h-2.5 w-2.5 rounded-full',
-                    status === 'connected' ? 'bg-emerald-400' : status === 'connecting' ? 'bg-amber-400' : 'bg-white/25'
-                  )}
-                />
-                <span className="text-[11px] text-white">SimConnect</span>
-              </div>
-              <span className="font-mono text-[10px] text-[#9f9f9f]">
-                {status === 'connected' ? 'ONLINE' : status === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
-              </span>
-            </div>
-            {error ? (
-              <div className="mt-1.5 rounded-[9px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-[#d7b0b0]">
-                {error}
-              </div>
-            ) : null}
-          </DataPanel>
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-[12px] border border-white/[0.06] shadow-[0_18px_42px_rgba(0,0,0,0.32)]">
+        <TrackMap
+          points={displayedFlightData?.position_reports ?? []}
+          useUtcTime={useUtcTime}
+          simconnectStatus={status}
+          simconnectError={error}
+          className="h-full min-h-0 rounded-[12px] border-0 shadow-none"
+        />
+        <div className="pointer-events-none absolute inset-0 z-[1250] p-3 md:p-4">
+          <div className="grid h-full min-h-0 gap-2.5 xl:grid-cols-[310px_minmax(0,1fr)]">
+        <div className="pointer-events-auto min-h-0 overflow-hidden rounded-[12px] bg-transparent">
+          <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+          <WeatherPanel
+            departureIcao={departureIcao}
+            arrivalIcao={arrivalIcao}
+            metar={airportMetars}
+          />
 
-          <DataPanel title="Flight">
-            <div className="rounded-[9px] border border-white/[0.08] bg-[#121212] px-2.5 py-2.5">
+          <DataPanel
+            title="Flight"
+            action={
+              displayedTracking || Boolean(displayedFlightData) ? (
+                <button
+                  type="button"
+                  onClick={() => setTerminateConfirmOpen(true)}
+                  className="pointer-events-auto rounded-[7px] border border-rose-300/25 bg-rose-300/12 px-2 py-0.5 text-[10px] text-rose-100 transition-colors hover:bg-rose-300/18"
+                >
+                  终止本次航班
+                </button>
+              ) : null
+            }
+            className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
+          >
+            <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2.5">
               <div className="flex items-center justify-between">
                 <div className="font-mono text-[12px] text-white">
-                  {flightData?.flight_number ?? dispatchedFlight?.selectedFlight.flightNumber ?? 'NO-FLIGHT'}
+                  {displayedFlightData?.flight_number ?? dispatchedFlight?.selectedFlight.flightNumber ?? 'NO-FLIGHT'}
                 </div>
                 <span className={cn('rounded-full border px-1.5 py-0.5 text-[9px]', phaseTone(phase))}>{telemetry.phase}</span>
               </div>
               <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#8e8e8e]">
-                <span>{flightData?.departure_icao ?? dispatchedFlight?.departureIcao ?? '----'}</span>
+                <span>{displayedFlightData?.departure_icao ?? dispatchedFlight?.departureIcao ?? '----'}</span>
                 <span className="text-[#5a5a5a]">→</span>
-                <span>{flightData?.arrival_icao ?? dispatchedFlight?.arrivalIcao ?? '----'}</span>
+                <span>{displayedFlightData?.arrival_icao ?? dispatchedFlight?.arrivalIcao ?? '----'}</span>
               </div>
               <div className="mt-1 text-[11px] text-[#6f6f6f]">
-                {flightData?.environment?.aircraft_type || dispatchedFlight?.selectedAircraftType || flightData?.aircraft_icao || 'Waiting for aircraft'}
+                {displayedFlightData?.environment?.aircraft_type || dispatchedFlight?.selectedAircraftType || displayedFlightData?.aircraft_icao || 'Waiting for aircraft'}
               </div>
               {dispatchedFlight ? (
                 <div className="mt-2 grid gap-1.5 text-[10px] text-[#777777]">
@@ -1386,17 +2663,12 @@ export function AcarsPage() {
             </div>
           </DataPanel>
 
-          <DataPanel title="Realtime Data" className="flex-1">
-            <div className="grid grid-cols-2 gap-1.5">
-              <Metric label="Flight Phase" value={telemetry.phase} />
-              <Metric label="Altitude Layer" value={telemetry.flightLevel} mono />
-              <Metric label="Ground Speed" value={telemetry.groundSpeed} mono />
-              <Metric label="Heading" value={telemetry.heading} mono />
-              <Metric label="Vertical Speed" value={telemetry.verticalSpeed} mono />
-            </div>
-
+          <DataPanel
+            title="Dispatch Info"
+            className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
+          >
             {dispatchedFlight ? (
-              <div className="mt-2 rounded-[9px] border border-white/[0.08] bg-[#121212] px-2.5 py-2">
+              <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
                 <div className="text-[9px] uppercase tracking-[0.16em] text-[#666666]">Dispatch Info</div>
                 <div className="mt-1.5 grid gap-1 text-[10px]">
                   <div className="flex items-center justify-between">
@@ -1408,7 +2680,7 @@ export function AcarsPage() {
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.flightLevel}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">预估时间</span>
+                    <span className="text-[#7a7a7a]">预计时间</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.estimatedTime}</span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -1420,26 +2692,74 @@ export function AcarsPage() {
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.payloadKg.toLocaleString('zh-CN')} kg</span>
                   </div>
                 </div>
-                <div className="mt-2 rounded-[8px] border border-white/[0.08] bg-[#101010] px-2 py-1.5 text-[10px] leading-4 text-[#8a8a8a]">
+                <div className="mt-2 rounded-[8px] border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[10px] leading-4 text-[#d3dbe8]">
                   {dispatchedFlight.route}
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2 text-[10px] leading-4 text-[#7f8896]">
+                Waiting for dispatch context.
+              </div>
+            )}
           </DataPanel>
+          </div>
         </div>
 
-        {acarsState === 'waiting' ? (
-          <WaitingState />
-        ) : (
-          <TerminalPanel
-            events={events}
-            animatedKey={animatedKey}
-            useUtcTime={useUtcTime}
-            onToggleUtcTime={() => setTimeDisplayMode(useUtcTime ? 'local' : 'utc')}
-          />
-        )}
+        <div className="pointer-events-none flex h-full min-h-0 flex-col items-end justify-end gap-2.5">
+          {acarsState === 'waiting' ? (
+            <div className="pointer-events-auto h-[240px] w-full max-w-[540px]">
+              <WaitingState />
+            </div>
+          ) : (
+            <>
+              <JourneyProgressPanel
+                departureIcao={departureIcao}
+                arrivalIcao={arrivalIcao}
+                progress={journeyProgress.progress}
+                remainingDistanceNm={journeyProgress.remainingDistanceNm}
+                remainingSeconds={journeyProgress.remainingSeconds}
+                telemetry={telemetry}
+              />
+              <TerminalPanel
+                events={displayedEvents}
+                animatedKey={animatedKey}
+                useUtcTime={useUtcTime}
+                onToggleUtcTime={() => setTimeDisplayMode(useUtcTime ? 'local' : 'utc')}
+                className="pointer-events-auto h-[40%] min-h-[300px] w-full max-w-[920px] border border-white/[0.08] bg-[rgba(12,12,12,0.54)] shadow-[0_16px_36px_rgba(0,0,0,0.38),inset_0_0_0_1px_rgba(255,255,255,0.08)] backdrop-blur-xl"
+              />
+            </>
+          )}
+        </div>
+      </div>
+        </div>
       </div>
       )}
+
+      {terminateConfirmOpen ? (
+        <div className="codex-fade-in fixed inset-0 z-[1450] flex items-center justify-center bg-black/48 backdrop-blur-[2px]">
+          <div className="codex-pop-in w-[min(92vw,460px)] rounded-[12px] border border-white/[0.08] bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+            <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">Flight Abort</div>
+            <div className="mt-2 text-[14px] text-[#e5e7eb]">确认要终止吗？本次飞行记录将不会保存。</div>
+            <div className="mt-2 text-[11px] leading-5 text-[#97a0af]">
+              航班若正常到达机位并关闭发动机后，会自动结束并上传报告，无需手动终止。
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setTerminateConfirmOpen(false)}
+                className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[11px] text-[#d9e0eb] hover:bg-white/[0.08]"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => void handleConfirmTerminateFlight()}
+                className="rounded-[8px] border border-rose-300/30 bg-rose-300/14 px-3 py-1.5 text-[11px] text-rose-100 hover:bg-rose-300/20"
+              >
+                确认终止
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {uploadSuccessModalOpen ? (
         <div className="codex-fade-in fixed inset-0 z-[1400] flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
@@ -1467,3 +2787,4 @@ export function AcarsPage() {
     </div>
   );
 }
+

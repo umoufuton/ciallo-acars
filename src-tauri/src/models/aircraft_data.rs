@@ -21,7 +21,14 @@ pub struct AircraftData {
     pub engine_n1: [f64; 4],        // per-engine N1 % (unused slots = 0.0)
     pub landing_lights: bool,
     pub strobe_lights: bool,
+    pub beacon_lights: bool,
     pub gear_down: bool,
+    pub spoilers_armed: bool,
+    pub spoilers_handle_position: f64,
+    pub spoilers_left_position: f64,
+    pub spoilers_right_position: f64,
+    pub reverse_nozzle_percent: [f64; 4],
+    pub sim_rate: f64,
     pub g_force: f64,               // current G load (normal axis, 1.0 = level flight)
     pub is_slew_active: bool,       // slew mode (position override) active
 }

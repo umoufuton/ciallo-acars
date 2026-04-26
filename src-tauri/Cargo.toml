@@ -1,6 +1,6 @@
 [package]
 name = "ciallo"
-version = "0.2.7"
+version = "0.2.9"
 description = "CIALLO ACARS - Flight Tracking System"
 authors = ["you"]
 edition = "2021"

@@ -45,6 +45,35 @@ function App() {
   });
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const applyResolutionTier = () => {
+      const dpr = Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1;
+      const physicalWidth = Math.round(window.screen.width * dpr);
+      const physicalHeight = Math.round(window.screen.height * dpr);
+      const longEdge = Math.max(physicalWidth, physicalHeight);
+      const shortEdge = Math.min(physicalWidth, physicalHeight);
+
+      let tier: '4k' | '2k' | 'fhd' | 'hd' = '4k';
+      if (longEdge >= 3840 || shortEdge >= 2160) {
+        tier = '4k';
+      } else if (longEdge >= 2560 || shortEdge >= 1440) {
+        tier = '2k';
+      } else if (longEdge >= 1920 || shortEdge >= 1080) {
+        tier = 'fhd';
+      } else {
+        tier = 'hd';
+      }
+
+      document.documentElement.setAttribute('data-resolution-tier', tier);
+    };
+
+    applyResolutionTier();
+    window.addEventListener('resize', applyResolutionTier);
+    return () => window.removeEventListener('resize', applyResolutionTier);
+  }, []);
+
+  useEffect(() => {
     void hydrateSession();
   }, [hydrateSession]);
 

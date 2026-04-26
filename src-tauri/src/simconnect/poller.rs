@@ -30,10 +30,23 @@ struct AircraftState {
     engine_count: f64,
     landing_lights: f64,
     strobe_lights: f64,
+    beacon_lights: f64,
     gear_down: f64,
+    spoilers_armed: f64,
+    spoilers_handle_position: f64,
+    spoilers_left_position: f64,
+    spoilers_right_position: f64,
+    reverse_nozzle_1: f64,
+    reverse_nozzle_2: f64,
+    reverse_nozzle_3: f64,
+    reverse_nozzle_4: f64,
+    sim_rate: f64,
     g_force: f64,
     is_slew_active: f64,
 }
+
+const EVENT_ID_PAUSE_EX1: u32 = 100;
+const EVENT_ID_CRASHED: u32 = 101;
 
 pub async fn run_simconnect_loop(
     app_handle: AppHandle,
@@ -87,7 +100,19 @@ pub async fn run_simconnect_loop(
                                         engine_n1,
                                         landing_lights: s.landing_lights != 0.0,
                                         strobe_lights: s.strobe_lights != 0.0,
+                                        beacon_lights: s.beacon_lights != 0.0,
                                         gear_down: s.gear_down != 0.0,
+                                        spoilers_armed: s.spoilers_armed != 0.0,
+                                        spoilers_handle_position: s.spoilers_handle_position,
+                                        spoilers_left_position: s.spoilers_left_position,
+                                        spoilers_right_position: s.spoilers_right_position,
+                                        reverse_nozzle_percent: [
+                                            s.reverse_nozzle_1,
+                                            s.reverse_nozzle_2,
+                                            s.reverse_nozzle_3,
+                                            s.reverse_nozzle_4,
+                                        ],
+                                        sim_rate: s.sim_rate,
                                         g_force: s.g_force,
                                         is_slew_active: s.is_slew_active != 0.0,
                                         timestamp,
@@ -110,6 +135,24 @@ pub async fn run_simconnect_loop(
                                 }
                             }
                         }
+                        Ok(DispatchResult::Event(event)) => {
+                            let emitted = {
+                                let mut tracker = flight_tracker.lock();
+                                if let Some(ref mut t) = *tracker {
+                                    match event.uEventID {
+                                        EVENT_ID_PAUSE_EX1 => t.handle_pause_state(event.dwData),
+                                        EVENT_ID_CRASHED => Some(t.handle_crash()),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                }
+                            };
+
+                            if let Some(event) = emitted {
+                                let _ = app_handle.emit("flight-event", &event);
+                            }
+                        }
                         Ok(DispatchResult::Quit(_)) => {
                             let _ = app_handle.emit("simconnect-error", "SimConnect disconnected");
                             *is_connected.lock() = false;
@@ -130,6 +173,8 @@ pub async fn run_simconnect_loop(
                             let mut new_conn = SimConnector::new();
                             if new_conn.connect("CIALLO ACARS") {
                                 register_data_definitions(&mut new_conn);
+                                new_conn.subscribe_to_system_event(EVENT_ID_PAUSE_EX1, "Pause_EX1");
+                                new_conn.subscribe_to_system_event(EVENT_ID_CRASHED, "Crashed");
                                 new_conn.request_data_on_sim_object(0, 0, 0,
                                     simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND, 0, 0, 0, 0);
                                 conn = Some(new_conn);
@@ -161,7 +206,9 @@ fn register_data_definitions(conn: &mut SimConnector) {
     conn.add_data_definition(0, "PLANE LATITUDE",              "Degrees",          f64, u32::MAX, 0.0);
     conn.add_data_definition(0, "RADIO HEIGHT",                "Feet",             f64, u32::MAX, 1.0);
     conn.add_data_definition(0, "PLANE LONGITUDE",             "Degrees",          f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "PLANE ALTITUDE",              "Feet",             f64, u32::MAX, 1.0);
+    // Use indicated altitude (baro-corrected cockpit altitude) for ACARS logic,
+    // so phase detection aligns with what pilots see on instruments.
+    conn.add_data_definition(0, "INDICATED ALTITUDE",          "Feet",             f64, u32::MAX, 1.0);
     conn.add_data_definition(0, "AIRSPEED INDICATED",          "Knots",            f64, u32::MAX, 0.1);
     conn.add_data_definition(0, "GROUND VELOCITY",             "Knots",            f64, u32::MAX, 0.1);
     conn.add_data_definition(0, "PLANE HEADING DEGREES TRUE",  "Degrees",          f64, u32::MAX, 0.1);
@@ -178,7 +225,17 @@ fn register_data_definitions(conn: &mut SimConnector) {
     conn.add_data_definition(0, "NUMBER OF ENGINES",           "Number",           f64, u32::MAX, 0.0);
     conn.add_data_definition(0, "LIGHT LANDING",               "Bool",             f64, u32::MAX, 0.0);
     conn.add_data_definition(0, "LIGHT STROBE",                "Bool",             f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "LIGHT BEACON",                "Bool",             f64, u32::MAX, 0.0);
     conn.add_data_definition(0, "GEAR HANDLE POSITION",        "Bool",             f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SPOILERS ARMED",              "Bool",             f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SPOILERS HANDLE POSITION",    "Percent Over 100", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "SPOILERS LEFT POSITION",      "Percent Over 100", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "SPOILERS RIGHT POSITION",     "Percent Over 100", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:1", "Percent",    f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:2", "Percent",    f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:3", "Percent",    f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:4", "Percent",    f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "SIMULATION RATE",             "Number",           f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "G FORCE",                     "GForce",           f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "IS SLEW ACTIVE",              "Bool",             f64, u32::MAX, 0.0);
 }

@@ -6,6 +6,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   Map as MapIcon,
   Radio,
   Settings,
@@ -14,6 +15,8 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiRequest, ApiError } from '@/lib/api';
+import 'leaflet/dist/leaflet.css';
+import '@maptiler/sdk/dist/maptiler-sdk.css';
 import {
   useDispatchStore,
   type DispatchBaseInfo,
@@ -22,6 +25,7 @@ import {
   type NetworkMode,
 } from '@/stores/dispatch';
 import { useAuthStore } from '@/stores/auth';
+import { usePreferencesStore } from '@/stores/preferences';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useFlightStore } from '@/stores/flight';
 
@@ -141,6 +145,9 @@ type PirepsListApiResponse = {
 type RankApiRecord = {
   source_rank_id?: number | string | null;
   id?: number | string | null;
+  airline_id?: number | string | null;
+  regular_pilots_count?: number | string | null;
+  honorary_pilots_count?: number | string | null;
   name?: string | null;
   abbreviation?: string | null;
   level?: number | null;
@@ -153,6 +160,52 @@ type RankApiResponse = {
 type DispatchFlowState = {
   baseInfo: DispatchBaseInfo;
   flightOptions: DispatchFlightOption[];
+  initialAircraftType?: string;
+  initialSelectedFlightId?: string;
+  initialRoute?: string;
+  initialFlightLevel?: string;
+  initialCostIndex?: string;
+};
+
+type ApiProxyResponse = {
+  status: number;
+  body: string;
+};
+
+type SimbriefImportData = {
+  generatedAtMs: number;
+  departureIcao: string;
+  arrivalIcao: string;
+  aircraftType: string;
+  registration: string;
+  route: string;
+  flightLevel: string;
+  costIndex: string;
+  flightNumber: string;
+  callsign: string;
+  operator: string;
+  estimatedTime: string;
+  passengers: number;
+  cargoKg: number;
+  fuelKg: number;
+};
+
+type SimbriefDispatchSheetState = {
+  baseInfo: DispatchBaseInfo;
+  imported: SimbriefImportData;
+  selectedFlight: DispatchFlightOption;
+  selectedAircraftType: string;
+  selectedRegistration: string;
+  aircraftName: string;
+  aircraftTypeTags: string[];
+  aircraftRegistrationTags: string[];
+  flightTags: string[];
+  callsign: string;
+  flightLevel: string;
+  costIndex: string;
+  passengers: number;
+  cargoKg: number;
+  fuelKg: number;
 };
 
 type AircraftLookupItem = {
@@ -199,8 +252,42 @@ type DispatchApiRecord = {
   created_at?: string | null;
 };
 
+type RainViewerFrame = {
+  time?: number;
+  path?: string;
+};
+
+type RainViewerPayload = {
+  host?: string;
+  radar?: {
+    past?: RainViewerFrame[];
+    nowcast?: RainViewerFrame[];
+  };
+};
+
 function normalizeIcao(value: string | null | undefined) {
   return value?.trim().toUpperCase() || '';
+}
+
+function resolveRainViewerLatestTile(payload: unknown): { url: string | null; frameTime: number | null } {
+  const root = (payload && typeof payload === 'object' ? (payload as RainViewerPayload) : {}) as RainViewerPayload;
+  const host = (typeof root.host === 'string' && root.host.trim().length > 0
+    ? root.host.trim()
+    : 'https://tilecache.rainviewer.com'
+  ).replace(/\/+$/, '');
+
+  const frames = [...(root.radar?.past ?? []), ...(root.radar?.nowcast ?? [])]
+    .filter((frame) => typeof frame?.path === 'string' && frame.path.length > 0)
+    .sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+
+  const latest = frames[frames.length - 1];
+  if (!latest?.path) return { url: null, frameTime: null };
+  const framePath = latest.path.startsWith('/') ? latest.path : `/${latest.path}`;
+
+  return {
+    url: `${host}${framePath}/256/{z}/{x}/{y}/2/1_1.png`,
+    frameTime: typeof latest.time === 'number' ? latest.time * 1000 : null,
+  };
 }
 
 function toNumberOrFallback(value: unknown, fallback: number) {
@@ -542,6 +629,484 @@ function pickNestedString(records: Array<Record<string, unknown>>, keys: string[
     }
   }
   return null;
+}
+
+function isTauriRuntime() {
+  if (typeof window === 'undefined') return false;
+  return '__TAURI_INTERNALS__' in window;
+}
+
+function formatUnknownError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  if (typeof error === 'string' && error.trim().length > 0) return error;
+
+  if (error && typeof error === 'object') {
+    const rec = toRecord(error);
+    const directMessage = rec.message;
+    if (typeof directMessage === 'string' && directMessage.trim().length > 0) return directMessage;
+
+    const nestedError = rec.error;
+    if (typeof nestedError === 'string' && nestedError.trim().length > 0) return nestedError;
+    if (nestedError && typeof nestedError === 'object') {
+      const nestedRec = toRecord(nestedError);
+      if (typeof nestedRec.message === 'string' && nestedRec.message.trim().length > 0) {
+        return nestedRec.message;
+      }
+    }
+
+    try {
+      const json = JSON.stringify(error);
+      if (json && json !== '{}') return json;
+    } catch {
+      // ignore stringify errors
+    }
+  }
+
+  return '未知错误';
+}
+
+async function requestJsonFromUrl<T>(url: string): Promise<T> {
+  const headers = { Accept: 'application/json' };
+
+  try {
+    const response = await fetch(url, { method: 'GET', headers });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${text || 'Request failed'}`);
+    }
+    return JSON.parse(text) as T;
+  } catch (error) {
+    if (!isTauriRuntime()) throw error;
+
+    const proxy = await invoke<ApiProxyResponse>('api_request', {
+      method: 'GET',
+      url,
+      headers,
+      body: null,
+    });
+
+    if (proxy.status < 200 || proxy.status >= 300) {
+      throw new Error(`HTTP ${proxy.status}: ${proxy.body || 'Request failed'}`);
+    }
+
+    return JSON.parse(proxy.body) as T;
+  }
+}
+
+async function requestTextFromUrl(url: string): Promise<string> {
+  const headers = { Accept: 'text/plain' };
+
+  try {
+    const response = await fetch(url, { method: 'GET', headers });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${text || 'Request failed'}`);
+    }
+    return text;
+  } catch (error) {
+    if (!isTauriRuntime()) throw error;
+
+    const proxy = await invoke<ApiProxyResponse>('api_request', {
+      method: 'GET',
+      url,
+      headers,
+      body: null,
+    });
+
+    if (proxy.status < 200 || proxy.status >= 300) {
+      throw new Error(`HTTP ${proxy.status}: ${proxy.body || 'Request failed'}`);
+    }
+
+    return proxy.body;
+  }
+}
+
+function normalizeAircraftType(value: string | null | undefined) {
+  return value?.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || '';
+}
+
+function normalizeOperatorCode(value: string | null | undefined) {
+  return (
+    value
+      ?.trim()
+      .toUpperCase()
+      .split('')
+      .filter((char) => char >= 'A' && char <= 'Z')
+      .slice(0, 3)
+      .join('') || ''
+  );
+}
+
+function normalizeFlightNumberWithOperator(value: string | null | undefined, operator: string) {
+  const raw = value?.trim().toUpperCase().replace(/\s+/g, '') || '';
+  if (!raw) return '';
+  if (/^[A-Z]{2,3}\d+[A-Z]?$/.test(raw)) return raw;
+  const suffix = raw.replace(/^[A-Z]+/, '');
+  const code = normalizeOperatorCode(operator);
+  return code && suffix ? `${code}${suffix}` : raw;
+}
+
+async function fetchMetarByIcao(icao: string): Promise<string | null> {
+  const code = normalizeIcao(icao);
+  if (!code || code.length !== 4) return null;
+  const url = `https://aviationweather.gov/api/data/metar?ids=${encodeURIComponent(code)}`;
+  const text = await requestTextFromUrl(url);
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  const matched = lines.find((line) => line.toUpperCase().startsWith(code));
+  return (matched ?? lines[0]).replace(/\s+/g, ' ').trim();
+}
+
+type MetarHighlight = {
+  label: string;
+  value: string;
+};
+
+function parseMetarVisibility(token: string | undefined): string | null {
+  if (!token) return null;
+  const upper = token.toUpperCase();
+  if (upper === '9999') return '10 km 及以上';
+  if (/^\d{4}$/.test(upper)) return `${Number(upper) / 1000} km`;
+  const sm = upper.match(/^(\d+)?\s?(\d\/\d)?SM$/);
+  if (sm) return upper.replace('SM', ' statute mi');
+  if (/^\d+SM$/.test(upper)) return upper.replace('SM', ' statute mi');
+  return null;
+}
+
+function parseMetarClouds(tokens: string[]): string | null {
+  const cloudTokens = tokens.filter((token) => /^(FEW|SCT|BKN|OVC|VV)\d{3}/.test(token.toUpperCase()));
+  if (cloudTokens.length === 0) return null;
+  const levelMap: Record<string, string> = {
+    FEW: '少云',
+    SCT: '疏云',
+    BKN: '多云',
+    OVC: '阴天',
+    VV: '垂直能见度',
+  };
+  const summary = cloudTokens
+    .slice(0, 2)
+    .map((token) => {
+      const upper = token.toUpperCase();
+      const code = upper.slice(0, upper.startsWith('VV') ? 2 : 3);
+      const heightCode = upper.slice(code.length, code.length + 3);
+      const height = Number(heightCode) * 100;
+      const label = levelMap[code] ?? code;
+      return Number.isFinite(height) && height > 0 ? `${label} ${height.toLocaleString('zh-CN')} ft` : label;
+    })
+    .join(' / ');
+  return summary || null;
+}
+
+function parseMetarWeather(tokens: string[]): string | null {
+  const weatherCodes: Array<{ code: string; label: string }> = [
+    { code: 'TS', label: '雷暴' },
+    { code: 'RA', label: '雨' },
+    { code: 'DZ', label: '毛毛雨' },
+    { code: 'SN', label: '雪' },
+    { code: 'SG', label: '米雪' },
+    { code: 'PL', label: '冰粒' },
+    { code: 'GR', label: '冰雹' },
+    { code: 'GS', label: '小冰雹' },
+    { code: 'SH', label: '阵性降水' },
+    { code: 'FZ', label: '冻降水' },
+    { code: 'FG', label: '雾' },
+    { code: 'BR', label: '轻雾' },
+    { code: 'HZ', label: '霾' },
+  ];
+  const matched = weatherCodes
+    .filter(({ code }) => tokens.some((token) => token.toUpperCase().includes(code)))
+    .map(({ label }) => label);
+  if (matched.length === 0) return '无显著天气';
+  return matched.slice(0, 3).join(' / ');
+}
+
+function parseMetarWind(tokens: string[]): string | null {
+  const windToken = tokens.find((token) => /^(VRB|\d{3})\d{2,3}(G\d{2,3})?KT$/.test(token.toUpperCase()));
+  if (!windToken) return null;
+  const upper = windToken.toUpperCase();
+  const match = upper.match(/^(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?KT$/);
+  if (!match) return upper;
+  const direction = match[1] === 'VRB' ? '不定向' : `${match[1]}°`;
+  const speed = `${Number(match[2])} kt`;
+  const gust = match[4] ? ` 阵风 ${Number(match[4])} kt` : '';
+  return `${direction} ${speed}${gust}`;
+}
+
+function parseMetarQnh(tokens: string[]): string | null {
+  const qToken = tokens.find((token) => /^Q\d{4}$/.test(token.toUpperCase()));
+  if (qToken) return `${qToken.toUpperCase().slice(1)} hPa`;
+  const aToken = tokens.find((token) => /^A\d{4}$/.test(token.toUpperCase()));
+  if (aToken) return `${aToken.toUpperCase().slice(1)} inHg`;
+  return null;
+}
+
+function extractMetarHighlights(rawMetar: string | null): MetarHighlight[] {
+  if (!rawMetar) return [];
+  const cleaned = rawMetar.replace(/=/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const tokens = cleaned.split(' ').map((token) => token.trim()).filter(Boolean);
+  const visibilityToken = tokens.find((token) => /^[0-9]{4}$/.test(token) || /SM$/i.test(token));
+
+  const highlights: MetarHighlight[] = [];
+  const cloud = parseMetarClouds(tokens);
+  const visibility = parseMetarVisibility(visibilityToken);
+  const weather = parseMetarWeather(tokens);
+  const wind = parseMetarWind(tokens);
+  const qnh = parseMetarQnh(tokens);
+
+  if (cloud) highlights.push({ label: '云量', value: cloud });
+  if (visibility) highlights.push({ label: '能见度', value: visibility });
+  if (weather) highlights.push({ label: '天气', value: weather });
+  if (wind) highlights.push({ label: '风', value: wind });
+  if (qnh) highlights.push({ label: '修正海压', value: qnh });
+
+  return highlights;
+}
+
+function normalizeFlightLevelText(value: string | null | undefined) {
+  const raw = value?.trim().toUpperCase() || '';
+  if (!raw) return '';
+  const digits = raw.startsWith('FL') ? raw.slice(2).trim() : raw;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return raw;
+  return parsed <= 600 ? `FL${parsed}` : `FL${Math.round(parsed / 100)}`;
+}
+
+function formatMinutesAsHHMM(totalMinutes: number | null | undefined) {
+  if (typeof totalMinutes !== 'number' || !Number.isFinite(totalMinutes) || totalMinutes <= 0) return '';
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = Math.round(totalMinutes % 60);
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function parseDurationToHHMM(value: string | number | null | undefined) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return formatMinutesAsHHMM(value > 24 * 60 ? Math.round(value / 60) : value);
+  }
+
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return '';
+
+  const colon = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (colon) return `${colon[1].padStart(2, '0')}:${colon[2]}`;
+
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric)) {
+    return formatMinutesAsHHMM(numeric > 24 * 60 ? Math.round(numeric / 60) : numeric);
+  }
+
+  const text = raw.match(/(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?/i);
+  if (text && (text[1] || text[2])) {
+    const hours = Number(text[1] ?? 0);
+    const minutes = Number(text[2] ?? 0);
+    return formatMinutesAsHHMM(hours * 60 + minutes);
+  }
+
+  return raw;
+}
+
+function parseSimbriefTimestamp(value: string | number | null | undefined) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1_000_000_000_000 ? value : value * 1000;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) {
+      return numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
+    }
+    const parsed = new Date(value).getTime();
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function extractSimbriefImportData(payload: unknown): SimbriefImportData | null {
+  const root = toRecord(payload);
+  const params = toRecord(root.params);
+  const general = toRecord(root.general);
+  const origin = toRecord(root.origin);
+  const destination = toRecord(root.destination);
+  const aircraft = toRecord(root.aircraft);
+  const records = collectNestedRecords(payload);
+
+  const departureIcao = normalizeIcao(
+    (typeof origin.icao_code === 'string' ? origin.icao_code : null) ||
+      (typeof params.orig === 'string' ? params.orig : null) ||
+      pickNestedString(records, ['orig', 'origin_icao', 'departure_icao', 'icao_code'])
+  );
+  const arrivalIcao = normalizeIcao(
+    (typeof destination.icao_code === 'string' ? destination.icao_code : null) ||
+      (typeof params.dest === 'string' ? params.dest : null) ||
+      pickNestedString(records, ['dest', 'destination_icao', 'arrival_icao', 'icao_code'])
+  );
+  const aircraftType = normalizeAircraftType(
+    (typeof aircraft.icaocode === 'string' ? aircraft.icaocode : null) ||
+      (typeof params.type === 'string' ? params.type : null) ||
+      pickNestedString(records, ['icaocode', 'aircraft_icao', 'aircraft_type', 'type'])
+  );
+  const registration =
+    (typeof aircraft.reg === 'string' && aircraft.reg.trim()) ||
+    (typeof aircraft.registration === 'string' && aircraft.registration.trim()) ||
+    (typeof params.reg === 'string' && params.reg.trim()) ||
+    pickNestedString(records, ['reg', 'registration', 'aircraft_registration']) ||
+    '';
+  const route =
+    (typeof general.route === 'string' && general.route.trim()) ||
+    (typeof params.route === 'string' && params.route.trim()) ||
+    pickNestedString(records, ['route', 'atc_route']) ||
+    '';
+  const flightLevel = normalizeFlightLevelText(
+    (typeof general.initial_altitude === 'string' ? general.initial_altitude : null) ||
+      (typeof params.altn === 'string' ? params.altn : null) ||
+      pickNestedString(records, ['initial_altitude', 'altitude', 'altn'])
+  );
+  const costIndex =
+    (typeof general.costindex === 'string' && general.costindex.trim()) ||
+    (typeof params.ci === 'string' && params.ci.trim()) ||
+    pickNestedString(records, ['costindex', 'ci']) ||
+    '';
+  const rawFlightNumber =
+    (typeof general.flight_number === 'string' && general.flight_number.trim()) ||
+    (typeof params.fltnum === 'string' && params.fltnum.trim()) ||
+    pickNestedString(records, ['flight_number', 'fltnum']) ||
+    '';
+  const callsign =
+    (typeof general.atc_callsign === 'string' && general.atc_callsign.trim()) ||
+    (typeof params.callsign === 'string' && params.callsign.trim()) ||
+    pickNestedString(records, ['atc_callsign', 'callsign']) ||
+      rawFlightNumber;
+  const operator =
+    pickNestedString([general, params], ['airline', 'icao_airline']) ||
+    callsign
+      .split('')
+      .filter((char) => char >= 'A' && char <= 'Z')
+      .slice(0, 3)
+      .join('') ||
+    rawFlightNumber
+      .split('')
+      .filter((char) => char >= 'A' && char <= 'Z')
+      .slice(0, 3)
+      .join('') ||
+    'UNK';
+  const flightNumber = normalizeFlightNumberWithOperator(rawFlightNumber, operator);
+  const estimatedTime =
+    parseDurationToHHMM(
+      (general.ete as string | number | undefined) ??
+        (general.est_time_enroute as string | number | undefined) ??
+        (params.ete as string | number | undefined) ??
+        pickNestedString(records, ['ete', 'est_time_enroute', 'flight_time', 'sched_time'])
+    ) || '';
+  const passengers = pickNestedNumber(records, ['pax_count', 'passengers', 'pax']) ?? 0;
+  const cargoKgValue = pickNestedNumber(records, ['cargo', 'cargo_kg', 'cargo_weight', 'payload_cargo']);
+  const cargoLbValue = pickNestedNumber(records, ['cargo_lb', 'cargo_lbs']);
+  const fuelKgValue = pickNestedNumber(records, ['fuel_plan', 'fuel_total', 'plan_ramp', 'block_fuel', 'fuel_kg']);
+  const fuelLbValue = pickNestedNumber(records, ['fuel_plan_lb', 'fuel_total_lb', 'plan_ramp_lb', 'block_fuel_lb']);
+  const cargoKg = cargoKgValue ?? (cargoLbValue != null ? Math.round(cargoLbValue * 0.453592) : 0);
+  const fuelKg = fuelKgValue ?? (fuelLbValue != null ? Math.round(fuelLbValue * 0.453592) : 0);
+
+  const generatedAtMs =
+    parseSimbriefTimestamp(
+      (params.time_generated as string | number | undefined) ??
+        (general.time_generated as string | number | undefined) ??
+        pickNestedString(records, ['time_generated', 'generated', 'created_at', 'fetch_time'])
+    ) ?? 0;
+
+  if (!departureIcao || !arrivalIcao || !aircraftType || !route || generatedAtMs <= 0) {
+    return null;
+  }
+
+  return {
+    generatedAtMs,
+    departureIcao,
+    arrivalIcao,
+    aircraftType,
+    registration,
+    route,
+    flightLevel: flightLevel || 'FL350',
+    costIndex: costIndex || '28',
+    flightNumber,
+    callsign,
+    operator,
+    estimatedTime,
+    passengers,
+    cargoKg,
+    fuelKg,
+  };
+}
+
+async function fetchLatestSimbriefOFP(username: string): Promise<SimbriefImportData | null> {
+  const target = username.trim();
+  if (!target) return null;
+  const url = `https://www.simbrief.com/api/xml.fetcher.php?username=${encodeURIComponent(target)}&json=1`;
+  const payload = await requestJsonFromUrl<unknown>(url);
+  return extractSimbriefImportData(payload);
+}
+
+function resolveSimbriefFlightOption(baseInfo: DispatchBaseInfo, imported: SimbriefImportData) {
+  const importedFlight = imported.flightNumber.trim().toUpperCase();
+  const importedCallsign = imported.callsign.trim().toUpperCase();
+  const importedOperator = imported.operator.trim().toUpperCase();
+
+  const exact = baseInfo.flightOptions.find((option) => {
+    const flightNumber = option.flightNumber.trim().toUpperCase();
+    const callsign = option.callsign.trim().toUpperCase();
+    return (
+      (importedFlight && flightNumber === importedFlight) ||
+      (importedCallsign && callsign === importedCallsign)
+    );
+  });
+  if (exact) {
+    return {
+      flight: exact,
+      tags: importedFlight ? [`simbrief: ${imported.flightNumber}`] : [],
+    };
+  }
+
+  const sameOperator = baseInfo.flightOptions.find((option) => option.operator.trim().toUpperCase() === importedOperator);
+  if (sameOperator) {
+    return {
+      flight: sameOperator,
+      tags: imported.flightNumber ? [`simbrief: ${imported.flightNumber}`] : [],
+    };
+  }
+
+  return {
+    flight: baseInfo.flightOptions[0],
+    tags: imported.flightNumber ? [`simbrief: ${imported.flightNumber}`] : [],
+  };
+}
+
+async function resolveSimbriefAircraft(
+  selectedFlight: DispatchFlightOption,
+  selectedAircraftType: string,
+  imported: SimbriefImportData
+) {
+  const fleetIds = Array.isArray(selectedFlight.fleetSourceIds)
+    ? selectedFlight.fleetSourceIds
+        .map((id) => (typeof id === 'number' ? id : Number(id)))
+        .filter((id) => Number.isFinite(id))
+    : [];
+  const aircraft = fleetIds.length > 0 ? await fetchAircraftByFlightFleet(fleetIds, selectedAircraftType) : [];
+  const importedReg = imported.registration.trim().toUpperCase();
+  const exact = importedReg
+    ? aircraft.find((item) => item.registration.trim().toUpperCase() === importedReg)
+    : null;
+  const chosen = exact ?? aircraft[0] ?? null;
+  return {
+    registration: chosen?.registration ?? imported.registration.trim() ?? '--',
+    aircraftName: chosen?.name ?? 'SimBrief aircraft',
+    typeTags:
+      normalizeAircraftType(imported.aircraftType) !== normalizeAircraftType(selectedAircraftType)
+        ? [`simbrief: ${imported.aircraftType}`]
+        : [],
+    registrationTags:
+      importedReg && chosen?.registration.trim().toUpperCase() !== importedReg
+        ? [`simbrief: ${imported.registration}`]
+        : [],
+  };
 }
 
 function eventTime(iso: string | null | undefined): number | null {
@@ -972,7 +1537,7 @@ function HomeHeader({
   stats,
 }: {
   quote: string;
-  stats: { label: string; value: string }[];
+  stats: { label: string; value: string; hint?: string; hintTone?: 'blue' | 'amber' | 'green' | 'cyan' | 'rose' }[];
 }) {
   return (
     <section className="rounded-[10px] bg-[#151515] px-5 py-5 shadow-[0_16px_32px_rgba(0,0,0,0.24),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
@@ -988,6 +1553,24 @@ function HomeHeader({
             <div key={item.label} className="min-w-[120px] rounded-[9px] bg-[#1a1a1a] px-3.5 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
               <div className="text-[10px] uppercase tracking-[0.23em] text-[#6b7280]">{item.label}</div>
               <div className="mt-2 text-[13px] font-medium text-[#e5e7eb]">{item.value}</div>
+              {item.hint ? (
+                <div
+                  className={cn(
+                    'mt-1 inline-flex items-center rounded-[8px] border px-2 py-0.5 text-[9px]',
+                    item.hintTone === 'rose'
+                      ? 'border-rose-200/22 bg-rose-200/10 text-rose-100/90'
+                      : item.hintTone === 'amber'
+                        ? 'border-amber-200/22 bg-amber-200/10 text-amber-100/90'
+                        : item.hintTone === 'green'
+                          ? 'border-emerald-200/22 bg-emerald-200/10 text-emerald-100/90'
+                          : item.hintTone === 'cyan'
+                            ? 'border-cyan-200/22 bg-cyan-200/10 text-cyan-100/90'
+                            : 'border-sky-200/20 bg-sky-200/8 text-sky-100/85'
+                  )}
+                >
+                  {item.hint}
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
@@ -1119,7 +1702,10 @@ function DispatchedFlightCard({
               {isExecuting ? (
                 <div className="codex-waiting-text text-[11px]">正在执行航班...</div>
               ) : showAutoWait ? (
-                <div className="codex-waiting-text text-[11px]">等待您泊入机位...</div>
+                <div className="max-w-[240px] text-right">
+                  <div className="codex-waiting-text text-[11px]">等待您泊入机位...</div>
+                  <div className="mt-1 text-[9px] leading-3 text-[#7f8794]">{statusHint}</div>
+                </div>
               ) : (
                 <div className="max-w-[220px] text-right text-[10px] leading-4 text-[#7d8693]">{statusHint}</div>
               )}
@@ -1154,7 +1740,12 @@ function DispatchPanel({
   queryError,
   onCloseQuery,
   onInputFocus,
-  onStartDispatch,
+  selectedAircraftType,
+  onSelectedAircraftTypeChange,
+  simbriefConfigured,
+  simbriefImporting,
+  onOpenSimbriefImport,
+  onOpenAutoGenerate,
 }: {
   departure: string;
   arrival: string;
@@ -1170,7 +1761,12 @@ function DispatchPanel({
   queryError: string | null;
   onCloseQuery: () => void;
   onInputFocus: () => void;
-  onStartDispatch: () => void;
+  selectedAircraftType: string;
+  onSelectedAircraftTypeChange: (value: string) => void;
+  simbriefConfigured: boolean;
+  simbriefImporting: boolean;
+  onOpenSimbriefImport: () => void;
+  onOpenAutoGenerate: () => void;
 }) {
   const panelRef = useRef<HTMLElement | null>(null);
   const queryCardRef = useRef<HTMLDivElement | null>(null);
@@ -1203,6 +1799,7 @@ function DispatchPanel({
     resultDepartureIcao.length === 4 &&
     currentAirportIcao.length === 4 &&
     resultDepartureIcao !== currentAirportIcao;
+  const hasSelectableAircraftType = selectedAircraftType.trim().length > 0;
 
   return (
     <section ref={panelRef} className="relative rounded-[10px] bg-[#161616] p-[18px] shadow-[0_16px_30px_rgba(0,0,0,0.24),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
@@ -1252,7 +1849,10 @@ function DispatchPanel({
         ) : null}
 
         {queryOpen && (queryResult || queryEmpty) ? (
-          <div className="codex-pop-in absolute left-0 right-0 top-[calc(100%+10px)] z-30 rounded-[10px] bg-[rgba(23,23,23,0.46)] p-4 backdrop-blur-2xl shadow-[0_20px_45px_rgba(0,0,0,0.2),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+          <div className="codex-pop-in codex-float-sheen absolute left-0 right-0 top-[calc(100%+10px)] z-30 rounded-[10px] border border-white/[0.14] bg-[linear-gradient(180deg,rgba(28,28,28,0.88),rgba(18,18,18,0.84))] p-4 backdrop-blur-xl shadow-[0_26px_60px_rgba(0,0,0,0.5),0_0_0_1px_rgba(255,255,255,0.04)]">
+            <div className="mb-2 inline-flex items-center rounded-[7px] border border-sky-300/20 bg-sky-300/[0.08] px-2 py-0.5 text-[9px] uppercase tracking-[0.16em] text-sky-100/80">
+              查询结果
+            </div>
             <div className="flex items-start justify-between gap-4">
               <div>
                 <div className="font-mono text-[12px] text-white">
@@ -1265,7 +1865,7 @@ function DispatchPanel({
                 ) : null}
                 <div className="mt-1 text-[10px] text-[#777777]">{queryEmpty ? '未查询到可用航线' : '基础航班信息已就绪'}</div>
               </div>
-              <button onClick={onCloseQuery} className="text-[10px] text-[#666666] transition-colors hover:text-white">
+              <button onClick={onCloseQuery} className="text-[10px] text-[#8b93a1] transition-colors hover:text-white">
                 收起
               </button>
             </div>
@@ -1286,13 +1886,26 @@ function DispatchPanel({
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {queryResult.aircraftTypes.length > 0 ? (
                         queryResult.aircraftTypes.map((type) => (
-                          <div key={type} className="rounded-[8px] border border-white/[0.14] bg-white/[0.06] px-2 py-1 text-[9px] text-white">
+                          <button
+                            key={type}
+                            type="button"
+                            onClick={() => onSelectedAircraftTypeChange(type)}
+                            className={cn(
+                              'rounded-[8px] border px-2 py-1 text-[9px] transition-colors',
+                              selectedAircraftType === type
+                                ? 'border-white/[0.16] bg-white/[0.08] text-white'
+                                : 'border-white/[0.08] bg-[#121212] text-[#8b93a1] hover:bg-white/[0.04] hover:text-white'
+                            )}
+                          >
                             {type}
-                          </div>
+                          </button>
                         ))
                       ) : (
                         <div className="text-[10px] text-[#6f6f6f]">暂未返回可用机型</div>
                       )}
+                    </div>
+                    <div className="mt-2 text-[10px] text-[#727b88]">
+                      {hasSelectableAircraftType ? `已选择 ${selectedAircraftType}` : '请先选择一个机型，再决定签派来源。'}
                     </div>
                   </div>
 
@@ -1320,9 +1933,42 @@ function DispatchPanel({
                   </div>
                 </div>
 
-                <div className="mt-3 flex justify-end">
-                  <button onClick={onStartDispatch} className="text-[10px] text-white transition-colors hover:text-[#d8d8d8]">
-                    立即签派
+                <div className="mt-3 flex items-center justify-end gap-4">
+                  <button
+                    type="button"
+                    onClick={() => void onOpenSimbriefImport()}
+                    disabled={!hasSelectableAircraftType || simbriefImporting}
+                    className={cn(
+                      'text-[10px] transition-colors',
+                      hasSelectableAircraftType && !simbriefImporting
+                        ? 'text-white hover:text-[#d8d8d8]'
+                        : 'cursor-not-allowed text-[#5d6470]'
+                    )}
+                    title={
+                      !hasSelectableAircraftType
+                        ? '请先选择机型'
+                        : simbriefImporting
+                          ? '正在从 SimBrief 获取最新签派单'
+                        : simbriefConfigured
+                          ? '将使用 SimBrief username 获取签派单'
+                          : '请先在设置中填写 SimBrief username'
+                    }
+                  >
+                    {simbriefImporting ? '正在获取 SimBrief 签派单...' : '从 SimBrief 获取签派单'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAutoGenerate}
+                    disabled={!hasSelectableAircraftType}
+                    className={cn(
+                      'text-[10px] transition-colors',
+                      hasSelectableAircraftType
+                        ? 'text-white hover:text-[#d8d8d8]'
+                        : 'cursor-not-allowed text-[#5d6470]'
+                    )}
+                    title={!hasSelectableAircraftType ? '请先选择机型' : '下一步会从推荐航路生成签派单'}
+                  >
+                    手动签派
                   </button>
                 </div>
               </>
@@ -1484,6 +2130,504 @@ function StepBadge({
   );
 }
 
+function SimbriefTag({ children }: { children: ReactNode }) {
+  return (
+    <span className="inline-flex w-fit items-center rounded-[7px] border border-sky-200/10 bg-sky-200/8 px-2 py-0.5 text-[9px] text-sky-100/80">
+      {children}
+    </span>
+  );
+}
+
+function EditableDispatchField({
+  label,
+  value,
+  suffix,
+  tags,
+  inputMode = 'text',
+  onChange,
+}: {
+  label: string;
+  value: string;
+  suffix?: string;
+  tags?: string[];
+  inputMode?: 'text' | 'numeric';
+  onChange: (value: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+
+  return (
+    <div className="group rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[10px] text-[#6b7280]">{label}</div>
+        <button
+          type="button"
+          onClick={() => setEditing((current) => !current)}
+          className="rounded-[6px] p-1 text-[#6f7784] opacity-0 transition group-hover:opacity-100 hover:bg-white/[0.05] hover:text-[#e5e7eb] focus:opacity-100"
+          aria-label={`编辑${label}`}
+        >
+          <Pencil className="h-3 w-3" />
+        </button>
+      </div>
+
+      {editing ? (
+        <input
+          value={value}
+          inputMode={inputMode === 'numeric' ? 'numeric' : undefined}
+          onChange={(event) => onChange(event.target.value)}
+          onBlur={() => setEditing(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur();
+          }}
+          autoFocus
+          className="mt-2 h-7 w-full rounded-[7px] bg-[#111111] px-2 font-mono text-[12px] text-[#e5e7eb] outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] focus:shadow-[inset_0_0_0_1px_rgba(229,231,235,0.16)]"
+        />
+      ) : (
+        <div className="mt-2 font-mono text-[13px] text-[#e5e7eb]">
+          {value || '--'}{suffix ? ` ${suffix}` : ''}
+        </div>
+      )}
+
+      {tags && tags.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {tags.map((tag) => <SimbriefTag key={tag}>{tag}</SimbriefTag>)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function EditableSelectField<T>({
+  label,
+  value,
+  options,
+  getKey,
+  getLabel,
+  getMeta,
+  tags,
+  loading,
+  emptyText = '暂无可选项',
+  onSelect,
+}: {
+  label: string;
+  value: string;
+  options: T[];
+  getKey: (option: T) => string;
+  getLabel: (option: T) => string;
+  getMeta?: (option: T) => string | null | undefined;
+  tags?: string[];
+  loading?: boolean;
+  emptyText?: string;
+  onSelect: (option: T) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [query, setQuery] = useState('');
+  const filteredOptions = useMemo(() => {
+    const keyword = query.trim().toUpperCase();
+    if (!keyword) return options;
+    return options.filter((option) => {
+      const labelText = getLabel(option).toUpperCase();
+      const metaText = getMeta?.(option)?.toUpperCase() ?? '';
+      return labelText.includes(keyword) || metaText.includes(keyword);
+    });
+  }, [getLabel, getMeta, options, query]);
+
+  return (
+    <div className="group relative rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[10px] text-[#6b7280]">{label}</div>
+        <button
+          type="button"
+          onClick={() => {
+            setEditing((current) => !current);
+            setQuery('');
+          }}
+          className="rounded-[6px] p-1 text-[#6f7784] opacity-0 transition group-hover:opacity-100 hover:bg-white/[0.05] hover:text-[#e5e7eb] focus:opacity-100"
+          aria-label={`选择${label}`}
+        >
+          <Pencil className="h-3 w-3" />
+        </button>
+      </div>
+
+      <div className="mt-2 font-mono text-[13px] text-[#e5e7eb]">{value || '--'}</div>
+
+      {tags && tags.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {tags.map((tag) => <SimbriefTag key={tag}>{tag}</SimbriefTag>)}
+        </div>
+      ) : null}
+
+      {editing ? (
+        <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[10px] border border-white/[0.08] bg-[rgba(18,18,18,0.88)] p-2 shadow-[0_18px_44px_rgba(0,0,0,0.38)] backdrop-blur-xl">
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={`搜索${label}`}
+            autoFocus
+            className="h-7 w-full rounded-[7px] bg-[#0f0f0f] px-2 text-[10px] text-[#e5e7eb] outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] placeholder:text-[#525864]"
+          />
+          <div className="mt-2 max-h-[220px] overflow-y-auto">
+            {loading ? (
+              <div className="px-2 py-5 text-center text-[10px] text-[#7d8591]">正在加载...</div>
+            ) : filteredOptions.length === 0 ? (
+              <div className="px-2 py-5 text-center text-[10px] text-[#7d8591]">{emptyText}</div>
+            ) : (
+              filteredOptions.map((option) => (
+                <button
+                  key={getKey(option)}
+                  type="button"
+                  onClick={() => {
+                    onSelect(option);
+                    setEditing(false);
+                    setQuery('');
+                  }}
+                  className="flex w-full items-center justify-between gap-3 rounded-[8px] px-2 py-2 text-left hover:bg-white/[0.05]"
+                >
+                  <span className="font-mono text-[10px] text-[#e5e7eb]">{getLabel(option)}</span>
+                  {getMeta?.(option) ? <span className="truncate text-[9px] text-[#7d8591]">{getMeta(option)}</span> : null}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SimbriefDispatchSheet({
+  sheet,
+  creating,
+  onBack,
+  onConfirm,
+}: {
+  sheet: SimbriefDispatchSheetState;
+  creating: boolean;
+  onBack: () => void;
+  onConfirm: (sheet: SimbriefDispatchSheetState) => void;
+}) {
+  const { baseInfo, imported } = sheet;
+  const estimatedTime = imported.estimatedTime || baseInfo.estimatedTime;
+  const [draft, setDraft] = useState(sheet);
+  const [aircraftOptions, setAircraftOptions] = useState<AircraftLookupItem[]>([]);
+  const [aircraftLoading, setAircraftLoading] = useState(false);
+  const [aircraftError, setAircraftError] = useState<string | null>(null);
+  const [metarLoading, setMetarLoading] = useState(false);
+  const [metarError, setMetarError] = useState<string | null>(null);
+  const [depMetar, setDepMetar] = useState<string | null>(null);
+  const [arrMetar, setArrMetar] = useState<string | null>(null);
+  const passengerWeightKg = draft.passengers * 84;
+  const payloadKg = passengerWeightKg + draft.cargoKg;
+  const simbriefGeneratedLabel = new Date(imported.generatedAtMs).toLocaleString('zh-CN');
+  const aircraftTypeOptions = draft.selectedFlight.aircraftTypes.length > 0 ? draft.selectedFlight.aircraftTypes : baseInfo.aircraftTypes;
+  const depMetarHighlights = useMemo(() => extractMetarHighlights(depMetar), [depMetar]);
+  const arrMetarHighlights = useMemo(() => extractMetarHighlights(arrMetar), [arrMetar]);
+  const updateDraft = <K extends keyof SimbriefDispatchSheetState>(key: K, value: SimbriefDispatchSheetState[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+  };
+  const updateNumber = (key: 'passengers' | 'cargoKg' | 'fuelKg', value: string) => {
+    const parsed = Number(value);
+    updateDraft(key, Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0);
+  };
+
+  useEffect(() => {
+    const sourceFleetIds = Array.isArray(draft.selectedFlight.fleetSourceIds)
+      ? draft.selectedFlight.fleetSourceIds
+          .map((id) => (typeof id === 'number' ? id : Number(id)))
+          .filter((id) => Number.isFinite(id))
+      : [];
+
+    if (sourceFleetIds.length === 0 || !draft.selectedAircraftType) {
+      setAircraftOptions([]);
+      setAircraftError('当前航班未返回可用机队');
+      return;
+    }
+
+    let cancelled = false;
+    setAircraftLoading(true);
+    setAircraftError(null);
+
+    fetchAircraftByFlightFleet(sourceFleetIds, draft.selectedAircraftType)
+      .then((list) => {
+        if (cancelled) return;
+        setAircraftOptions(list);
+        if (list.length === 0) {
+          setAircraftError('当前机型下没有可用飞机');
+          return;
+        }
+        setDraft((current) => {
+          if (list.some((aircraft) => aircraft.registration === current.selectedRegistration)) return current;
+          return {
+            ...current,
+            selectedRegistration: list[0].registration,
+          };
+        });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setAircraftOptions([]);
+        setAircraftError(error instanceof Error ? error.message : '查询飞机失败');
+      })
+      .finally(() => {
+        if (!cancelled) setAircraftLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.selectedAircraftType, draft.selectedFlight]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setMetarLoading(true);
+    setMetarError(null);
+
+    Promise.all([fetchMetarByIcao(baseInfo.departureIcao), fetchMetarByIcao(baseInfo.arrivalIcao)])
+      .then(([dep, arr]) => {
+        if (cancelled) return;
+        setDepMetar(dep);
+        setArrMetar(arr);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setMetarError(error instanceof Error ? error.message : 'METAR 查询失败');
+        setDepMetar(null);
+        setArrMetar(null);
+      })
+      .finally(() => {
+        if (!cancelled) setMetarLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [baseInfo.arrivalIcao, baseInfo.departureIcao]);
+
+  const selectFlight = (flight: DispatchFlightOption) => {
+    const nextTypes = flight.aircraftTypes.length > 0 ? flight.aircraftTypes : baseInfo.aircraftTypes;
+    setDraft((current) => ({
+      ...current,
+      selectedFlight: flight,
+      callsign: flight.callsign,
+      selectedAircraftType: nextTypes.includes(current.selectedAircraftType)
+        ? current.selectedAircraftType
+        : nextTypes[0] ?? current.selectedAircraftType,
+      selectedRegistration: '',
+    }));
+  };
+
+  return (
+    <div className="h-full bg-[var(--app-bg)] p-5 md:p-6">
+      <div className="codex-fade-in flex h-full min-h-0 flex-col gap-4">
+        <section className="rounded-[10px] bg-[#151515] px-5 py-4 shadow-[0_16px_32px_rgba(0,0,0,0.24),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-[10px] uppercase tracking-[0.26em] text-[#6b7280]">SimBrief Dispatch</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <h1 className="font-mono text-[18px] text-[#e5e7eb]">{draft.selectedFlight.flightNumber}</h1>
+                {imported.flightNumber ? <SimbriefTag>simbrief: {imported.flightNumber}</SimbriefTag> : null}
+                <span className="rounded-[7px] border border-emerald-300/10 bg-emerald-300/8 px-2 py-1 text-[9px] text-emerald-200/85">
+                  {draft.selectedFlight.operator}
+                </span>
+              </div>
+              <p className="mt-2 text-[12px] text-[#8b93a1]">
+                {baseInfo.departureIcao} <span className="text-[#5f6672]">→</span> {baseInfo.arrivalIcao} · SimBrief generated {simbriefGeneratedLabel}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 rounded-[10px] bg-white/[0.035] p-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+              <button
+                type="button"
+                onClick={onBack}
+                className="rounded-[8px] border border-white/[0.1] bg-[#1d1d1d] px-3.5 py-1.5 text-[11px] text-[#c7cdd6] shadow-[0_6px_14px_rgba(0,0,0,0.18)] transition-colors hover:border-white/[0.16] hover:bg-[#252525] hover:text-white"
+              >
+                返回
+              </button>
+              <button
+                type="button"
+                onClick={() => onConfirm(draft)}
+                disabled={creating}
+                className="rounded-[8px] border border-emerald-200/25 bg-[#d8e6dc] px-3.5 py-1.5 text-[11px] font-medium text-[#0b1610] shadow-[0_8px_18px_rgba(0,0,0,0.24),0_0_18px_rgba(167,243,208,0.08)] transition-colors hover:bg-[#eef7f0] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {creating ? '创建中...' : '确认签派'}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.55fr)]">
+          <div className="flex min-h-0 flex-col gap-4">
+            <section className="rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+              <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Flight</p>
+              <div className="mt-4 grid gap-3 md:grid-cols-5">
+                <div className="rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+                  <div className="text-[10px] text-[#6b7280]">航线</div>
+                  <div className="mt-2 font-mono text-[13px] text-[#e5e7eb]">{baseInfo.departureIcao} → {baseInfo.arrivalIcao}</div>
+                </div>
+                <EditableSelectField
+                  label="航班号"
+                  value={draft.selectedFlight.flightNumber}
+                  options={baseInfo.flightOptions}
+                  getKey={(option) => option.id}
+                  getLabel={(option) => option.flightNumber}
+                  getMeta={(option) => `${option.operator} / ${option.callsign}`}
+                  tags={draft.flightTags}
+                  onSelect={selectFlight}
+                />
+                <EditableSelectField
+                  label="机型"
+                  value={draft.selectedAircraftType}
+                  options={aircraftTypeOptions}
+                  getKey={(option) => option}
+                  getLabel={(option) => option}
+                  tags={draft.aircraftTypeTags}
+                  onSelect={(type) => {
+                    updateDraft('selectedAircraftType', type);
+                    updateDraft('selectedRegistration', '');
+                  }}
+                />
+                <EditableSelectField
+                  label="注册号"
+                  value={draft.selectedRegistration}
+                  options={aircraftOptions}
+                  getKey={(option) => option.registration}
+                  getLabel={(option) => option.registration}
+                  getMeta={(option) => option.name}
+                  tags={draft.aircraftRegistrationTags}
+                  loading={aircraftLoading}
+                  emptyText={aircraftError ?? '当前条件下没有可用飞机'}
+                  onSelect={(aircraft) => updateDraft('selectedRegistration', aircraft.registration)}
+                />
+                <div className="rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+                  <div className="text-[10px] text-[#6b7280]">预计飞行时间</div>
+                  <div className="mt-2 font-mono text-[13px] text-[#e5e7eb]">{estimatedTime || '--:--'}</div>
+                </div>
+              </div>
+            </section>
+
+            <section className="min-h-0 flex-1 rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+              <div className="mb-3 flex items-center justify-between">
+                <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Route Map</p>
+                <span className="font-mono text-[10px] text-[#8b93a1]">{baseInfo.distanceNm.toLocaleString('zh-CN')} nm</span>
+              </div>
+              <SimbriefRouteMap
+                departureIcao={baseInfo.departureIcao}
+                arrivalIcao={baseInfo.arrivalIcao}
+                routeText={imported.route}
+                distanceNm={baseInfo.distanceNm}
+              />
+            </section>
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-4">
+            <section className="rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+              <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Weather</p>
+              {metarLoading ? (
+                <div className="mt-3 text-[11px] text-[#8b93a1]">正在获取 METAR...</div>
+              ) : (
+                <div className="mt-3 space-y-3 font-mono text-[11px] leading-5 text-[#d4dae5]">
+                  <div>
+                    <div className="text-[9px] text-[#6b7280]">{baseInfo.departureIcao}</div>
+                    <div>{depMetar ?? `${baseInfo.departureIcao} METAR unavailable`}</div>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      {depMetarHighlights.length > 0 ? (
+                        depMetarHighlights.map((item) => (
+                          <div
+                            key={`${baseInfo.departureIcao}-${item.label}`}
+                            className="rounded-[7px] bg-white/[0.04] px-2 py-1.5 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+                          >
+                            <div className="text-[9px] text-[#6b7280]">{item.label}</div>
+                            <div className="mt-0.5 text-[10px] text-[#dbe2ee]">{item.value}</div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="col-span-2 rounded-[7px] bg-white/[0.03] px-2 py-1.5 text-[10px] text-[#6b7280] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+                          暂无可解析天气摘要
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-[#6b7280]">{baseInfo.arrivalIcao}</div>
+                    <div>{arrMetar ?? `${baseInfo.arrivalIcao} METAR unavailable`}</div>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      {arrMetarHighlights.length > 0 ? (
+                        arrMetarHighlights.map((item) => (
+                          <div
+                            key={`${baseInfo.arrivalIcao}-${item.label}`}
+                            className="rounded-[7px] bg-white/[0.04] px-2 py-1.5 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+                          >
+                            <div className="text-[9px] text-[#6b7280]">{item.label}</div>
+                            <div className="mt-0.5 text-[10px] text-[#dbe2ee]">{item.value}</div>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="col-span-2 rounded-[7px] bg-white/[0.03] px-2 py-1.5 text-[10px] text-[#6b7280] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+                          暂无可解析天气摘要
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {metarError ? <div className="text-[10px] text-rose-200/90">{metarError}</div> : null}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+              <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Plan</p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <EditableDispatchField
+                  label="巡航高度"
+                  value={draft.flightLevel}
+                  onChange={(value) => updateDraft('flightLevel', value.trim().toUpperCase())}
+                />
+                <EditableDispatchField
+                  label="Cost Index"
+                  value={draft.costIndex}
+                  inputMode="numeric"
+                  onChange={(value) => updateDraft('costIndex', value.replace(/\D/g, ''))}
+                />
+              </div>
+            </section>
+
+            <section className="rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+              <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Load</p>
+              <div className="mt-3 grid gap-2">
+                <EditableDispatchField
+                  label="乘客"
+                  value={String(draft.passengers || '')}
+                  suffix="pax"
+                  inputMode="numeric"
+                  onChange={(value) => updateNumber('passengers', value)}
+                />
+                <EditableDispatchField
+                  label="货物"
+                  value={String(draft.cargoKg || '')}
+                  suffix="kg"
+                  inputMode="numeric"
+                  onChange={(value) => updateNumber('cargoKg', value)}
+                />
+                <EditableDispatchField
+                  label="燃油"
+                  value={String(draft.fuelKg || '')}
+                  suffix="kg"
+                  inputMode="numeric"
+                  onChange={(value) => updateNumber('fuelKg', value)}
+                />
+                <div className="rounded-[8px] bg-[#1b1b1b] px-3 py-2 text-[11px] text-[#9ca3af] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+                  <div className="flex items-center justify-between">
+                    <span>签派载荷</span>
+                    <span className="font-mono text-[#e5e7eb]">{payloadKg.toLocaleString('zh-CN')} kg</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DispatchFlow({
   data,
   onExit,
@@ -1496,16 +2640,20 @@ function DispatchFlow({
   const [step, setStep] = useState(1);
   const [summaryProgress, setSummaryProgress] = useState(0);
   const [flightPage, setFlightPage] = useState(0);
-  const [selectedFlightId, setSelectedFlightId] = useState(data.flightOptions[0]?.id ?? '');
-  const [selectedAircraftType, setSelectedAircraftType] = useState(data.flightOptions[0]?.aircraftTypes[0] ?? data.baseInfo.aircraftTypes[0] ?? '');
+  const [selectedFlightId, setSelectedFlightId] = useState(data.initialSelectedFlightId ?? data.flightOptions[0]?.id ?? '');
+  const [selectedAircraftType, setSelectedAircraftType] = useState(() => {
+    const preferred = data.initialAircraftType?.trim().toUpperCase() ?? '';
+    if (preferred && data.baseInfo.aircraftTypes.includes(preferred)) return preferred;
+    return data.flightOptions[0]?.aircraftTypes[0] ?? data.baseInfo.aircraftTypes[0] ?? '';
+  });
   const [selectedRegistration, setSelectedRegistration] = useState('');
   const [aircraftQuery, setAircraftQuery] = useState('');
   const [aircraftBySelection, setAircraftBySelection] = useState<Record<string, AircraftLookupItem[]>>({});
   const [aircraftLoading, setAircraftLoading] = useState(false);
   const [aircraftError, setAircraftError] = useState<string | null>(null);
-  const [costIndex, setCostIndex] = useState('28');
-  const [flightLevel, setFlightLevel] = useState('FL350');
-  const [route, setRoute] = useState(`${data.baseInfo.departureIcao} DCT WPT1 WPT2 WPT3 ${data.baseInfo.arrivalIcao}`);
+  const [costIndex, setCostIndex] = useState(data.initialCostIndex?.trim() || '28');
+  const [flightLevel, setFlightLevel] = useState(data.initialFlightLevel?.trim() || 'FL350');
+  const [route, setRoute] = useState(data.initialRoute?.trim() || `${data.baseInfo.departureIcao} DCT WPT1 WPT2 WPT3 ${data.baseInfo.arrivalIcao}`);
   const [passengerCount, setPassengerCount] = useState('186');
   const [bagPassengerCount, setBagPassengerCount] = useState('132');
   const [network, setNetwork] = useState<NetworkMode>('Offline');
@@ -2024,6 +3172,414 @@ function FlowField({
   );
 }
 
+type LeafletModule = typeof import('leaflet');
+
+const SIMBRIEF_WEATHER_MAX_SUPPORTED_ZOOM = 6;
+const SIMBRIEF_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
+
+function simbriefLeafletZoomToMapTilerZoom(leafletZoom: number) {
+  return leafletZoom - 1;
+}
+
+function SimbriefRouteMap({
+  departureIcao,
+  arrivalIcao,
+  routeText,
+  distanceNm,
+}: {
+  departureIcao: string;
+  arrivalIcao: string;
+  routeText: string;
+  distanceNm: number;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapTilerContainerRef = useRef<HTMLDivElement | null>(null);
+  const leafletRef = useRef<LeafletModule | null>(null);
+  const mapRef = useRef<import('leaflet').Map | null>(null);
+  const layerGroupRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const weatherLayerRef = useRef<import('leaflet').TileLayer | null>(null);
+  const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
+  const [mapReadyTick, setMapReadyTick] = useState(0);
+  const [mapZoom, setMapZoom] = useState(4);
+  const [weatherEnabled, setWeatherEnabled] = useState(true);
+  const [weatherOpacity, setWeatherOpacity] = useState(0.45);
+  const [weatherTileUrl, setWeatherTileUrl] = useState<string | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [weatherBlockedFromZoom, setWeatherBlockedFromZoom] = useState<number | null>(null);
+  const [windEnabled, setWindEnabled] = useState(false);
+  const [windOpacity, setWindOpacity] = useState(68);
+  const [windLoading, setWindLoading] = useState(false);
+  const [windError, setWindError] = useState<string | null>(null);
+  const [routeCoords, setRouteCoords] = useState<{
+    dep: { lat: number; lon: number } | null;
+    arr: { lat: number; lon: number } | null;
+  }>({ dep: null, arr: null });
+
+  useEffect(() => {
+    let disposed = false;
+    const init = async () => {
+      const L = await import('leaflet');
+      if (disposed || !containerRef.current || mapRef.current) return;
+      leafletRef.current = L;
+      const map = L.map(containerRef.current, {
+        zoomControl: false,
+        attributionControl: false,
+      });
+      const weatherPane = map.createPane('simbrief-weather-pane');
+      weatherPane.style.zIndex = '340';
+      weatherPane.style.pointerEvents = 'none';
+
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
+        maxZoom: 18,
+        subdomains: ['a', 'b', 'c'],
+      }).addTo(map);
+      layerGroupRef.current = L.layerGroup().addTo(map);
+      map.setView([35, 105], 4);
+      mapRef.current = map;
+      setMapZoom(map.getZoom());
+      setMapReadyTick((value) => value + 1);
+      map.on('zoomend', () => setMapZoom(map.getZoom()));
+    };
+    void init();
+    return () => {
+      disposed = true;
+      mapRef.current?.remove();
+      mapRef.current = null;
+      layerGroupRef.current = null;
+      weatherLayerRef.current = null;
+      mapTilerRef.current?.map.remove();
+      mapTilerRef.current = null;
+      leafletRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const dep = normalizeIcao(departureIcao);
+      const arr = normalizeIcao(arrivalIcao);
+      if (dep.length !== 4 || arr.length !== 4) {
+        setRouteCoords({ dep: null, arr: null });
+        return;
+      }
+      const [depResult, arrResult] = await Promise.all([fetchAirportByCode(dep), fetchAirportByCode(arr)]);
+      if (cancelled) return;
+      const depPoint =
+        depResult.kind === 'ok' && typeof depResult.airport.latitude === 'number' && typeof depResult.airport.longitude === 'number'
+          ? { lat: depResult.airport.latitude, lon: depResult.airport.longitude }
+          : null;
+      const arrPoint =
+        arrResult.kind === 'ok' && typeof arrResult.airport.latitude === 'number' && typeof arrResult.airport.longitude === 'number'
+          ? { lat: arrResult.airport.latitude, lon: arrResult.airport.longitude }
+          : null;
+      setRouteCoords({ dep: depPoint, arr: arrPoint });
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [arrivalIcao, departureIcao]);
+
+  useEffect(() => {
+    if (!weatherEnabled) return;
+    let cancelled = false;
+    const loadWeatherFrame = async () => {
+      setWeatherLoading(true);
+      try {
+        const response = await fetch('https://api.rainviewer.com/public/weather-maps.json', {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = (await response.json()) as unknown;
+        if (cancelled) return;
+        const resolved = resolveRainViewerLatestTile(payload);
+        setWeatherTileUrl(resolved.url);
+        setWeatherError(resolved.url ? null : '当前无可用雷达帧');
+        setWeatherBlockedFromZoom(null);
+      } catch (error) {
+        if (cancelled) return;
+        setWeatherTileUrl(null);
+        setWeatherError(error instanceof Error ? error.message : '天气图层暂不可用');
+      } finally {
+        if (!cancelled) setWeatherLoading(false);
+      }
+    };
+    void loadWeatherFrame();
+    const timer = window.setInterval(loadWeatherFrame, 5 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [weatherEnabled]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+    if (weatherLayerRef.current) {
+      weatherLayerRef.current.remove();
+      weatherLayerRef.current = null;
+    }
+    if (!weatherEnabled || !weatherTileUrl || mapZoom > (weatherBlockedFromZoom != null ? Math.min(SIMBRIEF_WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1) : SIMBRIEF_WEATHER_MAX_SUPPORTED_ZOOM)) {
+      return;
+    }
+    const layer = L.tileLayer(weatherTileUrl, {
+      pane: 'simbrief-weather-pane',
+      opacity: weatherOpacity,
+      tileSize: 256,
+      maxNativeZoom: SIMBRIEF_WEATHER_MAX_SUPPORTED_ZOOM,
+      maxZoom: SIMBRIEF_WEATHER_MAX_SUPPORTED_ZOOM,
+      updateWhenIdle: true,
+      crossOrigin: true,
+    });
+    layer.on('tileerror', () => {
+      const currentZoom = map.getZoom();
+      setWeatherBlockedFromZoom((prev) => (prev == null ? currentZoom : Math.min(prev, currentZoom)));
+    });
+    layer.addTo(map);
+    weatherLayerRef.current = layer;
+  }, [weatherBlockedFromZoom, weatherEnabled, weatherOpacity, weatherTileUrl, mapZoom]);
+
+  useEffect(() => {
+    if (!windEnabled) {
+      mapTilerRef.current?.windLayer?.animate(0);
+      setWindLoading(false);
+      setWindError(null);
+      return;
+    }
+    const map = mapRef.current;
+    const container = mapTilerContainerRef.current;
+    if (!map || !container) return;
+    let cancelled = false;
+
+    const initWind = async () => {
+      if (!SIMBRIEF_MAPTILER_KEY) {
+        setWindLoading(false);
+        setWindError('未配置 MapTiler Key（VITE_MAPTILER_KEY）');
+        return;
+      }
+      setWindLoading(true);
+      setWindError(null);
+      try {
+        const [maptilersdk, maptilerweather] = await Promise.all([import('@maptiler/sdk'), import('@maptiler/weather')]);
+        if (cancelled) return;
+        maptilersdk.config.apiKey = SIMBRIEF_MAPTILER_KEY;
+        if (!mapTilerRef.current) {
+          const center = map.getCenter();
+          const mtMap = new maptilersdk.Map({
+            container,
+            style: `https://api.maptiler.com/maps/dataviz-dark/style.json?key=${SIMBRIEF_MAPTILER_KEY}`,
+            center: [center.lng, center.lat],
+            zoom: simbriefLeafletZoomToMapTilerZoom(map.getZoom()),
+            projection: 'mercator',
+            pitch: 0,
+            bearing: 0,
+            interactive: false,
+            fadeDuration: 0,
+          });
+          const windLayer = new maptilerweather.WindLayer({
+            opacity: windOpacity / 100,
+            color: [201, 230, 255, 204],
+            fastColor: [126, 245, 255, 235],
+            density: 1.8,
+            size: 1.35,
+            speed: 0.0012,
+            fadeFactor: 0.08,
+          });
+          const addLayer = () => {
+            if (cancelled) return;
+            try {
+              const style = mtMap.getStyle?.();
+              const layers = Array.isArray(style?.layers) ? style.layers : [];
+              for (const layer of layers) {
+                const id = typeof layer?.id === 'string' ? layer.id : '';
+                if (!id) continue;
+                try {
+                  mtMap.setLayoutProperty(id, 'visibility', 'none');
+                } catch {
+                  // noop
+                }
+              }
+              mtMap.addLayer(windLayer);
+              windLayer.animate(1);
+              mapTilerRef.current = { map: mtMap, windLayer };
+              setWindLoading(false);
+            } catch (error) {
+              setWindLoading(false);
+              setWindError(error instanceof Error ? error.message : '风图层加载失败');
+            }
+          };
+          if (mtMap.loaded()) addLayer();
+          else mtMap.once('load', addLayer);
+        } else {
+          mapTilerRef.current.windLayer?.setOpacity(windOpacity / 100);
+          mapTilerRef.current.windLayer?.animate(1);
+          setWindLoading(false);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setWindLoading(false);
+        setWindError(error instanceof Error ? error.message : '风图层初始化失败');
+      }
+    };
+    void initWind();
+    return () => {
+      cancelled = true;
+    };
+  }, [windEnabled, windOpacity, mapReadyTick]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const mapTiler = mapTilerRef.current;
+    if (!map || !mapTiler || !windEnabled) return;
+    let rafId: number | null = null;
+    const syncView = () => {
+      if (rafId != null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const center = map.getCenter();
+        mapTiler.map.jumpTo({
+          center: [center.lng, center.lat],
+          zoom: simbriefLeafletZoomToMapTilerZoom(map.getZoom()),
+        });
+      });
+    };
+    map.on('move', syncView);
+    map.on('zoom', syncView);
+    map.on('moveend', syncView);
+    map.on('zoomend', syncView);
+    syncView();
+    return () => {
+      if (rafId != null) window.cancelAnimationFrame(rafId);
+      map.off('move', syncView);
+      map.off('zoom', syncView);
+      map.off('moveend', syncView);
+      map.off('zoomend', syncView);
+    };
+  }, [windEnabled, mapReadyTick]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const layers = layerGroupRef.current;
+    const L = leafletRef.current;
+    if (!map || !layers || !L) return;
+    layers.clearLayers();
+    const dep = routeCoords.dep;
+    const arr = routeCoords.arr;
+    if (!dep || !arr) {
+      map.setView([35, 105], 4);
+      return;
+    }
+    const line = L.polyline(
+      [
+        [dep.lat, dep.lon],
+        [arr.lat, arr.lon],
+      ],
+      { color: '#39d0ff', weight: 2.2, opacity: 0.9 }
+    ).addTo(layers);
+    L.circleMarker([dep.lat, dep.lon], {
+      radius: 4,
+      color: '#38bdf8',
+      fillColor: '#38bdf8',
+      fillOpacity: 0.95,
+      weight: 1,
+    }).addTo(layers);
+    L.circleMarker([arr.lat, arr.lon], {
+      radius: 4,
+      color: '#f472b6',
+      fillColor: '#f472b6',
+      fillOpacity: 0.95,
+      weight: 1,
+    }).addTo(layers);
+    map.fitBounds(line.getBounds(), { padding: [24, 24], maxZoom: 8 });
+  }, [routeCoords, mapReadyTick]);
+
+  return (
+    <div className="relative h-[300px] overflow-hidden rounded-[9px] bg-[#101010] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+      <div ref={containerRef} className="h-full w-full" />
+      <div
+        ref={mapTilerContainerRef}
+        className={cn(
+          'maptiler-wind-overlay pointer-events-none absolute inset-0 z-[520] transition-opacity duration-150 ease-out',
+          windEnabled ? 'opacity-100' : 'opacity-0'
+        )}
+        style={{ opacity: windEnabled && !windError ? windOpacity / 100 : 0 }}
+      />
+      <div className="absolute right-3 top-3 z-[1200] flex items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/58 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
+        <button
+          type="button"
+          onClick={() => setWeatherEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            weatherEnabled
+              ? 'border-sky-300/25 bg-sky-300/12 text-sky-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <Radio className="h-3 w-3" />
+          {weatherEnabled ? '降水 ON' : '降水 OFF'}
+        </button>
+        {weatherEnabled ? (
+          <input
+            type="range"
+            min={20}
+            max={85}
+            value={Math.round(weatherOpacity * 100)}
+            onChange={(event) => setWeatherOpacity(Number(event.target.value) / 100)}
+            className="h-3 w-16 accent-sky-300"
+            title="天气图层透明度"
+          />
+        ) : null}
+        <span className="h-3.5 w-px bg-white/[0.14]" />
+        <button
+          type="button"
+          onClick={() => setWindEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            windEnabled
+              ? 'border-teal-300/25 bg-teal-300/12 text-teal-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <Radio className="h-3 w-3" />
+          {windEnabled ? '高空风 ON' : '高空风 OFF'}
+        </button>
+        {windEnabled ? (
+          <input
+            type="range"
+            min={20}
+            max={80}
+            value={windOpacity}
+            onChange={(event) => setWindOpacity(Number(event.target.value))}
+            className="h-3 w-14 accent-teal-300"
+            title="高空风图层透明度"
+          />
+        ) : null}
+      </div>
+      {(weatherEnabled && (weatherLoading || weatherError)) || (windEnabled && (windLoading || windError)) ? (
+        <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] border border-white/[0.08] bg-black/55 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
+          {windEnabled && (windLoading || windError)
+            ? windLoading
+              ? 'Wind: loading...'
+              : `Wind: ${windError ?? '--'}`
+            : weatherLoading
+              ? 'Weather: 更新中...'
+              : weatherError
+                ? `Weather: ${weatherError}`
+                : '--'}
+        </div>
+      ) : null}
+      <div className="pointer-events-none absolute bottom-2 left-3 rounded-[8px] bg-black/50 px-3 py-2 backdrop-blur-sm">
+        <div className="text-[9px] uppercase tracking-[0.18em] text-[#7d8591]">Filed Route</div>
+        <div className="mt-1 max-w-[720px] font-mono text-[11px] leading-5 text-[#e5e7eb]">{routeText || '--'}</div>
+      </div>
+      <div className="pointer-events-none absolute bottom-2 right-3 text-[10px] text-white/55">{distanceNm.toLocaleString('zh-CN')} nm</div>
+    </div>
+  );
+}
+
 function MapPanel({ route }: { route: RouteSuggestion }) {
   return (
     <Panel title="航司飞行地图" eyebrow="Map">
@@ -2281,6 +3837,7 @@ export function HomePage() {
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
+  const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
   const { status, aircraftData } = useSimConnectStore();
   const { isTracking, startFlight } = useFlightStore();
   const {
@@ -2299,7 +3856,9 @@ export function HomePage() {
   const [queryPending, setQueryPending] = useState(false);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [flowState, setFlowState] = useState<DispatchFlowState | null>(null);
+  const [simbriefSheet, setSimbriefSheet] = useState<SimbriefDispatchSheetState | null>(null);
   const [lookupBaseInfo, setLookupBaseInfo] = useState<DispatchBaseInfo | null>(null);
+  const [querySelectedAircraftType, setQuerySelectedAircraftType] = useState('');
   const [activeRoute, setActiveRoute] = useState<RouteSuggestion>(ROUTE_SUGGESTIONS[0]);
   const [calendarPopover, setCalendarPopover] = useState<CalendarPopover | null>(null);
   const [selectedNotice, setSelectedNotice] = useState<AirlineNotice | null>(null);
@@ -2313,12 +3872,18 @@ export function HomePage() {
   const [resolvedPilotAirport, setResolvedPilotAirport] = useState<string | null>(null);
   const [resolvedRankName, setResolvedRankName] = useState<string | null>(null);
   const [pirepStats, setPirepStats] = useState<PirepStatsPayload | null>(null);
+  const [pilotFlightPercentile, setPilotFlightPercentile] = useState<number | null>(null);
   const [flightHistory, setFlightHistory] = useState<FlightRecord[]>([]);
   const [lastFlightTimestampMs, setLastFlightTimestampMs] = useState<number | null>(null);
   const [dispatchDepartureCoords, setDispatchDepartureCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [dispatchCoordStatus, setDispatchCoordStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [dispatchCoordErrorHint, setDispatchCoordErrorHint] = useState<string | null>(null);
   const [flyNowGuardHint, setFlyNowGuardHint] = useState<string | null>(null);
+  const [dispatchIntentNotice, setDispatchIntentNotice] = useState<{ title: string; body: string } | null>(null);
+  const [simbriefImporting, setSimbriefImporting] = useState(false);
+  const [simbriefConfirming, setSimbriefConfirming] = useState(false);
+  const [simconnectGraceConnected, setSimconnectGraceConnected] = useState(false);
+  const [showAutoWaitStable, setShowAutoWaitStable] = useState(false);
   const autoStartInFlightRef = useRef(false);
   //const [backendApiBaseUrl, setBackendApiBaseUrl] = useState('');
   //const [airportLookupDebug, setAirportLookupDebug] = useState('');
@@ -2338,20 +3903,59 @@ export function HomePage() {
     const totalFlightSeconds = toNumberOrFallback(pirepStats?.total_flight_seconds, 0);
     const totalDistanceNm = toNumberOrFallback(pirepStats?.total_distance_nm, 0);
     const totalDistanceKm = Math.round(totalDistanceNm * 1.852);
+    const earthLaps = totalDistanceKm / 40075;
+    const earthLapsRounded = Math.round(earthLaps);
     const avgLandingRateRaw = pirepStats?.average_landing_rate;
     const avgLandingRate =
       avgLandingRateRaw == null || avgLandingRateRaw === ''
         ? null
         : Math.round(toNumberOrFallback(avgLandingRateRaw, 0));
     const landingRateText = totalFlights > 0 && avgLandingRate !== null ? `${avgLandingRate} fpm` : '--';
+    const flightDays = Math.floor(totalFlightSeconds / (24 * 3600));
+    const flightHours = Math.floor((totalFlightSeconds % (24 * 3600)) / 3600);
+    let landingRateHint = '--';
+    let landingRateHintTone: 'blue' | 'amber' | 'green' | 'cyan' | 'rose' = 'blue';
+    if (totalFlights > 0 && avgLandingRate !== null) {
+      if (avgLandingRate <= -500) {
+        landingRateHint = '有待改善';
+        landingRateHintTone = 'rose';
+      } else if (avgLandingRate <= -300) {
+        landingRateHint = '不错';
+        landingRateHintTone = 'blue';
+      } else if (avgLandingRate <= -200) {
+        landingRateHint = '优秀';
+        landingRateHintTone = 'green';
+      } else if (avgLandingRate <= -100) {
+        landingRateHint = '完美';
+        landingRateHintTone = 'cyan';
+      } else {
+        landingRateHint = '不错';
+        landingRateHintTone = 'blue';
+      }
+    }
 
     return [
-      { label: '已执飞航班', value: `${totalFlights} 班` },
-      { label: '飞行时长', value: formatDurationFromSeconds(totalFlightSeconds) },
-      { label: '飞行距离', value: `${totalDistanceKm.toLocaleString('zh-CN')} km` },
-      { label: '平均落地率', value: landingRateText },
+      {
+        label: '已执飞航班',
+        value: `${totalFlights} 班`,
+        hint: pilotFlightPercentile == null ? '超越 --% 飞行员' : `超越 ${pilotFlightPercentile}% 飞行员`,
+        hintTone: 'blue' as const,
+      },
+      {
+        label: '飞行时长',
+        value: formatDurationFromSeconds(totalFlightSeconds),
+        hint: `${flightDays}天${flightHours}小时`,
+        hintTone: 'blue' as const,
+      },
+      {
+        label: '飞行距离',
+        value: `${totalDistanceKm.toLocaleString('zh-CN')} km`,
+        hint: `绕地球${earthLapsRounded}圈`,
+        hintTone: 'blue' as const,
+      },
+      { label: '平均接地率', value: landingRateText, hint: landingRateHint, hintTone: landingRateHintTone },
     ];
-  }, [pirepStats]);
+  }, [pirepStats, pilotFlightPercentile]);
 
   useEffect(() => {
     if (!token) {
@@ -2401,6 +4005,93 @@ export function HomePage() {
       cancelled = true;
     };
   }, [token]);
+
+  useEffect(() => {
+    if (!token) {
+      setPilotFlightPercentile(null);
+      return;
+    }
+
+    const airlineId = pilot?.airline_id;
+    const pilotRankId = pilot?.rank_id;
+    if (!airlineId || pilotRankId == null) {
+      setPilotFlightPercentile(null);
+      return;
+    }
+
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const response = await apiRequest<{ data?: RankApiRecord[] }>(
+          `/api/ranks?airlineId=${encodeURIComponent(String(airlineId))}&limit=200`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const ranks = Array.isArray(response?.data) ? response.data : [];
+        if (ranks.length === 0) {
+          if (!cancelled) setPilotFlightPercentile(null);
+          return;
+        }
+
+        const currentRankNumeric = toNumberOrFallback(pilotRankId, Number.NaN);
+        const target = ranks.find((rank) => {
+          const sourceRankId = toNumberOrFallback(rank.source_rank_id, Number.NaN);
+          const localRankId = toNumberOrFallback(rank.id, Number.NaN);
+          return sourceRankId === currentRankNumeric || localRankId === currentRankNumeric;
+        });
+        if (!target) {
+          if (!cancelled) setPilotFlightPercentile(null);
+          return;
+        }
+
+        const targetLevel = toNumberOrFallback(target.level, Number.NaN);
+        if (!Number.isFinite(targetLevel)) {
+          if (!cancelled) setPilotFlightPercentile(null);
+          return;
+        }
+
+        const pilotCountOfRank = (rank: RankApiRecord) =>
+          Math.max(0, toNumberOrFallback(rank.regular_pilots_count, 0)) +
+          Math.max(0, toNumberOrFallback(rank.honorary_pilots_count, 0));
+
+        const totalPilots = ranks.reduce((sum, rank) => sum + pilotCountOfRank(rank), 0);
+        let percentile: number;
+        if (totalPilots > 0) {
+          const surpassedPilots = ranks
+            .filter((rank) => toNumberOrFallback(rank.level, Number.NaN) < targetLevel)
+            .reduce((sum, rank) => sum + pilotCountOfRank(rank), 0);
+          percentile = Math.max(0, Math.min(100, Math.round((surpassedPilots / totalPilots) * 100)));
+        } else {
+          // Fallback when rank population stats are not synced yet:
+          // estimate percentile by rank level ordering to avoid showing "--%".
+          const uniqueLevels = Array.from(
+            new Set(
+              ranks
+                .map((rank) => toNumberOrFallback(rank.level, Number.NaN))
+                .filter((value) => Number.isFinite(value))
+            )
+          ).sort((a, b) => a - b);
+          if (uniqueLevels.length === 0) {
+            if (!cancelled) setPilotFlightPercentile(null);
+            return;
+          }
+          const surpassedLevels = uniqueLevels.filter((level) => level < targetLevel).length;
+          percentile = Math.max(0, Math.min(100, Math.round((surpassedLevels / uniqueLevels.length) * 100)));
+        }
+
+        if (!cancelled) setPilotFlightPercentile(percentile);
+      } catch {
+        if (!cancelled) setPilotFlightPercentile(null);
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [pilot?.airline_id, pilot?.rank_id, token]);
 
   useEffect(() => {
     if (!token) {
@@ -2558,6 +4249,19 @@ export function HomePage() {
   }, [status]);
 
   useEffect(() => {
+    if (status === 'connected') {
+      setSimconnectGraceConnected(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSimconnectGraceConnected(false);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  const simconnectReady = status === 'connected' || simconnectGraceConnected;
+
+  useEffect(() => {
     const departureIcao = normalizeIcao(dispatchedFlight?.departureIcao);
     if (!departureIcao || departureIcao.length !== 4 || departureIcao === '----') {
       setDispatchDepartureCoords(null);
@@ -2606,21 +4310,25 @@ export function HomePage() {
   }, [aircraftData?.latitude, aircraftData?.longitude, dispatchedFlight?.departureIcao]);
 
   const flyNowState = useMemo(() => {
-    if (flyNowGuardHint) return { canFly: false, hint: flyNowGuardHint };
-    if (!dispatchedFlight) return { canFly: false, hint: '先创建一个签派航班。' };
-    if (isTracking) return { canFly: false, hint: '当前已有飞行正在记录中。' };
-    if (status !== 'connected') return { canFly: false, hint: 'SimConnect 未连接，暂时不能立即执飞。' };
-    if (!aircraftData) return { canFly: false, hint: '正在等待游戏数据，确认飞机状态后才可立即执飞。' };
-    if (dispatchCoordStatus === 'loading') return { canFly: false, hint: '正在校验起飞机场坐标，请稍候。' };
+    if (flyNowGuardHint) return { canFly: false, hint: flyNowGuardHint, reason: 'guard' as const };
+    if (!dispatchedFlight) return { canFly: false, hint: '先创建一个签派航班。', reason: 'no_dispatch' as const };
+    if (isTracking) return { canFly: false, hint: '当前已有飞行正在记录中。', reason: 'tracking' as const };
+    if (!simconnectReady) return { canFly: false, hint: 'SimConnect 未连接，暂时不能立即执飞。', reason: 'simconnect' as const };
+    if (!aircraftData) return { canFly: false, hint: '正在等待游戏数据，确认飞机状态后才可立即执飞。', reason: 'no_data' as const };
+    if (dispatchCoordStatus === 'loading') return { canFly: false, hint: '正在校验起飞机场坐标，请稍候。', reason: 'coord_loading' as const };
     if (dispatchCoordStatus !== 'ready' || !dispatchDepartureCoords) {
       const fallbackIcao = normalizeIcao(dispatchedFlight.departureIcao) || '----';
-      return { canFly: false, hint: dispatchCoordErrorHint || `${fallbackIcao} 机场坐标不可用，暂时不能立即执飞。` };
+      return {
+        canFly: false,
+        hint: dispatchCoordErrorHint || `${fallbackIcao} 机场坐标不可用，暂时不能立即执飞。`,
+        reason: 'coord_unavailable' as const,
+      };
     }
 
     const currentLat = aircraftData.latitude;
     const currentLon = aircraftData.longitude;
     if (!Number.isFinite(currentLat) || !Number.isFinite(currentLon)) {
-      return { canFly: false, hint: '未获取到游戏坐标，暂时不能立即执飞。' };
+      return { canFly: false, hint: '未获取到游戏坐标，暂时不能立即执飞。', reason: 'no_position' as const };
     }
 
     const distanceKm = distanceKmBetween(currentLat, currentLon, dispatchDepartureCoords.lat, dispatchDepartureCoords.lon);
@@ -2628,14 +4336,49 @@ export function HomePage() {
       return {
         canFly: false,
         hint: `当前位置距离签派起飞机场约 ${distanceKm.toFixed(1)} km，需在 8 km 范围内。`,
+        reason: 'out_of_range' as const,
       };
     }
 
-    if (aircraftData.ground_speed > 1) return { canFly: false, hint: '飞机正在移动，不能从当前状态立即执飞。' };
-    if (aircraftData.radio_altitude > 50) return { canFly: false, hint: '无线电高度高于 50 ft，不能从空中状态开始执飞。' };
-    if (aircraftData.engines_running > 0) return { canFly: false, hint: '发动机已运转，请回到冷舱或静止状态后再开始。' };
-    return { canFly: true, hint: '飞机状态正常，可以立即进入 ACARS 执飞。' };
-  }, [aircraftData, dispatchCoordErrorHint, dispatchCoordStatus, dispatchDepartureCoords, dispatchedFlight, flyNowGuardHint, isTracking, status]);
+    if (aircraftData.ground_speed > 1.8) {
+      return { canFly: false, hint: '飞机正在移动，不能从当前状态立即执飞。', reason: 'moving' as const };
+    }
+    if (aircraftData.radio_altitude > 50) {
+      return { canFly: false, hint: '无线电高度高于 50 ft，不能从空中状态开始执飞。', reason: 'airborne' as const };
+    }
+    if (aircraftData.engines_running > 0) {
+      return { canFly: false, hint: '发动机已运转，请回到冷舱或静止状态后再开始。', reason: 'engines_on' as const };
+    }
+    return { canFly: true, hint: '飞机状态正常，可以立即进入 ACARS 执飞。', reason: 'ready' as const };
+  }, [
+    aircraftData,
+    dispatchCoordErrorHint,
+    dispatchCoordStatus,
+    dispatchDepartureCoords,
+    dispatchedFlight,
+    flyNowGuardHint,
+    isTracking,
+    simconnectReady,
+  ]);
+
+  const shouldShowAutoWait = useMemo(() => {
+    if (!dispatchedFlight || isTracking || flyNowState.canFly || !simconnectReady) return false;
+    return (
+      flyNowState.reason === 'no_data' ||
+      flyNowState.reason === 'moving' ||
+      flyNowState.reason === 'airborne' ||
+      flyNowState.reason === 'engines_on'
+    );
+  }, [dispatchedFlight, flyNowState.canFly, flyNowState.reason, isTracking, simconnectReady]);
+
+  useEffect(() => {
+    if (showAutoWaitStable === shouldShowAutoWait) return;
+    const timer = window.setTimeout(
+      () => setShowAutoWaitStable(shouldShowAutoWait),
+      shouldShowAutoWait ? 220 : 480,
+    );
+    return () => window.clearTimeout(timer);
+  }, [shouldShowAutoWait, showAutoWaitStable]);
 
   const handleUseSuggestion = (route: RouteSuggestion) => {
     setHasPrefilledDeparture(true);
@@ -2830,10 +4573,23 @@ export function HomePage() {
       setQueryOpen(false);
       setQueryEmpty(false);
       setLookupBaseInfo(null);
+      setQuerySelectedAircraftType('');
       setQueryPending(false);
       setQueryError(null);
     }
   }, [arrival, departure]);
+
+  useEffect(() => {
+    if (!lookupBaseInfo) {
+      setQuerySelectedAircraftType('');
+      return;
+    }
+
+    setQuerySelectedAircraftType((current) => {
+      if (current && lookupBaseInfo.aircraftTypes.includes(current)) return current;
+      return lookupBaseInfo.aircraftTypes[0] ?? '';
+    });
+  }, [lookupBaseInfo]);
 
   const handleBeginDispatchFlow = () => {
     if (!lookupBaseInfo) return;
@@ -2841,7 +4597,130 @@ export function HomePage() {
     setFlowState({
       baseInfo: lookupBaseInfo,
       flightOptions: lookupBaseInfo.flightOptions,
+      initialAircraftType: querySelectedAircraftType || lookupBaseInfo.aircraftTypes[0] || '',
     });
+  };
+
+  const handleOpenSimbriefImport = async () => {
+    if (!querySelectedAircraftType) return;
+    if (!lookupBaseInfo) return;
+
+    if (!simbriefUsername.trim()) {
+      setDispatchIntentNotice({
+        title: '需要先配置 SimBrief',
+        body: '请先前往设置页填写你的 SimBrief Username，之后才能从 SimBrief 获取签派单。',
+      });
+      return;
+    }
+
+    setSimbriefImporting(true);
+    try {
+      const imported = await fetchLatestSimbriefOFP(simbriefUsername);
+      if (!imported) {
+        setDispatchIntentNotice({
+          title: '未找到可用签派单',
+          body: '没有从 SimBrief 返回可解析的最新签派单，请确认该账号最近确实生成过 OFP。',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      if (now - imported.generatedAtMs > 24 * 60 * 60 * 1000) {
+        setDispatchIntentNotice({
+          title: '签派单已过期',
+          body: '最近一份 SimBrief OFP 已超过 24 小时，暂时不能直接导入。',
+        });
+        return;
+      }
+
+      if (imported.departureIcao !== departure || imported.arrivalIcao !== arrival) {
+        setDispatchIntentNotice({
+          title: '航线不匹配',
+          body: `SimBrief 最近一份签派单是 ${imported.departureIcao} → ${imported.arrivalIcao}，与当前输入的 ${departure} → ${arrival} 不一致。`,
+        });
+        return;
+      }
+
+      const { flight: matchedFlight, tags: flightTags } = resolveSimbriefFlightOption(lookupBaseInfo, imported);
+      if (!matchedFlight) {
+        setDispatchIntentNotice({
+          title: '没有可用航班',
+          body: '当前航线数据库没有可用于生成签派单的航班。',
+        });
+        return;
+      }
+      const aircraftChoice = await resolveSimbriefAircraft(matchedFlight, querySelectedAircraftType, imported);
+      setQueryOpen(false);
+      setSimbriefSheet({
+        baseInfo: lookupBaseInfo,
+        imported,
+        selectedFlight: matchedFlight,
+        selectedAircraftType: querySelectedAircraftType,
+        selectedRegistration: aircraftChoice.registration,
+        aircraftName: aircraftChoice.aircraftName,
+        aircraftTypeTags: aircraftChoice.typeTags,
+        aircraftRegistrationTags: aircraftChoice.registrationTags,
+        flightTags,
+        callsign: matchedFlight.callsign,
+        flightLevel: imported.flightLevel,
+        costIndex: imported.costIndex,
+        passengers: imported.passengers,
+        cargoKg: imported.cargoKg,
+        fuelKg: imported.fuelKg,
+      });
+    } catch (error) {
+      setDispatchIntentNotice({
+        title: 'SimBrief 导入失败',
+        body: error instanceof Error ? error.message : '暂时无法获取 SimBrief 签派单。',
+      });
+    } finally {
+      setSimbriefImporting(false);
+    }
+  };
+
+  const handleOpenAutoGenerate = () => {
+    if (!querySelectedAircraftType) return;
+    handleBeginDispatchFlow();
+  };
+
+  const handleConfirmSimbriefSheet = async (sheet: SimbriefDispatchSheetState) => {
+    const imported = sheet.imported;
+    const payloadKg = sheet.passengers * 84 + sheet.cargoKg;
+
+    setSimbriefConfirming(true);
+    try {
+      await handleFlowCreate({
+        id: `${sheet.baseInfo.departureIcao}-${sheet.baseInfo.arrivalIcao}-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        departureIcao: sheet.baseInfo.departureIcao,
+        arrivalIcao: sheet.baseInfo.arrivalIcao,
+        operators: sheet.baseInfo.operators,
+        estimatedTime: imported.estimatedTime || sheet.baseInfo.estimatedTime,
+        distanceNm: sheet.baseInfo.distanceNm,
+        aircraftTypes: sheet.baseInfo.aircraftTypes,
+        selectedFlight: {
+          ...sheet.selectedFlight,
+          callsign: sheet.callsign || sheet.selectedFlight.callsign,
+        },
+        selectedAircraftType: sheet.selectedAircraftType,
+        selectedRegistration: sheet.selectedRegistration,
+        costIndex: Number(sheet.costIndex) || 0,
+        flightLevel: sheet.flightLevel,
+        route: imported.route,
+        passengerCount: sheet.passengers || 0,
+        bagPassengerCount: 0,
+        payloadKg,
+        network: 'Offline',
+      });
+      setSimbriefSheet(null);
+    } catch (error) {
+      setDispatchIntentNotice({
+        title: '创建签派失败',
+        body: error instanceof Error ? error.message : '暂时无法创建签派。',
+      });
+    } finally {
+      setSimbriefConfirming(false);
+    }
   };
 
   const handleFlowCreate = async (flight: DispatchedFlight) => {
@@ -2938,7 +4817,7 @@ export function HomePage() {
         activateAcars();
         navigate('/acars');
       } catch (error) {
-        const message = error instanceof Error ? error.message : '未知错误';
+        const message = formatUnknownError(error);
         setFlyNowGuardHint(`自动进入执飞失败：${message}`);
       } finally {
         setDispatchBusy(false);
@@ -2946,6 +4825,25 @@ export function HomePage() {
       }
     })();
   }, [activateAcars, dispatchBusy, dispatchedFlight, flyNowState.canFly, isTracking, navigate, startFlight]);
+
+  if (simbriefSheet) {
+    return (
+      <>
+        <SimbriefDispatchSheet
+          sheet={simbriefSheet}
+          creating={simbriefConfirming}
+          onBack={() => setSimbriefSheet(null)}
+          onConfirm={(sheet) => void handleConfirmSimbriefSheet(sheet)}
+        />
+        <SimpleNoticeModal
+          open={Boolean(dispatchIntentNotice)}
+          title={dispatchIntentNotice?.title ?? ''}
+          body={dispatchIntentNotice?.body ?? ''}
+          onClose={() => setDispatchIntentNotice(null)}
+        />
+      </>
+    );
+  }
 
   if (flowState) {
     return (
@@ -2967,7 +4865,7 @@ export function HomePage() {
             dispatch={dispatchedFlight}
             simconnectLabel={simconnectLabel}
             statusHint={dispatchBusy ? '正在初始化执飞会话...' : flyNowState.hint}
-            showAutoWait={Boolean(dispatchedFlight) && status === 'connected' && !isTracking && !flyNowState.canFly}
+            showAutoWait={showAutoWaitStable}
             isExecuting={isTracking}
             onDelete={handleDeleteDispatch}
           />
@@ -2987,7 +4885,12 @@ export function HomePage() {
             queryError={queryError}
             onCloseQuery={() => setQueryOpen(false)}
             onInputFocus={handleDispatchInputFocus}
-            onStartDispatch={handleBeginDispatchFlow}
+            selectedAircraftType={querySelectedAircraftType}
+            onSelectedAircraftTypeChange={setQuerySelectedAircraftType}
+            simbriefConfigured={simbriefUsername.trim().length > 0}
+            simbriefImporting={simbriefImporting}
+            onOpenSimbriefImport={handleOpenSimbriefImport}
+            onOpenAutoGenerate={handleOpenAutoGenerate}
           />
 
           <MapPanel route={activeRoute} />
@@ -3062,6 +4965,12 @@ export function HomePage() {
         title={selectedNotice?.title ?? ''}
         body={selectedNotice ? `${selectedNotice.publishedAt} · ${selectedNotice.tag}\n\n${selectedNotice.body}` : ''}
         onClose={() => setSelectedNotice(null)}
+      />
+      <SimpleNoticeModal
+        open={Boolean(dispatchIntentNotice)}
+        title={dispatchIntentNotice?.title ?? ''}
+        body={dispatchIntentNotice?.body ?? ''}
+        onClose={() => setDispatchIntentNotice(null)}
       />
       <AirportSetupModal
         open={manualAirportModalOpen}

@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
+import { useNavigate } from 'react-router-dom';
 import {
   checkClientUpdate,
   startClientUpdateDownload,
   type ClientUpdateCheckResponse,
 } from '@/lib/client-updater';
 import { useAuthStore } from '@/stores/auth';
+import { useDispatchStore } from '@/stores/dispatch';
+import { useFlightStore } from '@/stores/flight';
 import { usePreferencesStore, type TimeDisplayMode } from '@/stores/preferences';
+import { useSimConnectStore } from '@/stores/simconnect';
 
 type UpdateCheckState = {
   checking: boolean;
@@ -18,9 +22,16 @@ type UpdateCheckState = {
 };
 
 export function SettingsPage() {
+  const navigate = useNavigate();
   const logout = useAuthStore((state) => state.logout);
+  const pilotUsername = useAuthStore((state) => state.pilot?.username ?? '');
+  const simconnectStatus = useSimConnectStore((state) => state.status);
+  const { isTracking, startFlight } = useFlightStore();
+  const { dispatchedFlight, currentAirportIcao, activateAcars } = useDispatchStore();
   const timeDisplayMode = usePreferencesStore((state) => state.timeDisplayMode);
   const setTimeDisplayMode = usePreferencesStore((state) => state.setTimeDisplayMode);
+  const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
+  const setSimbriefUsername = usePreferencesStore((state) => state.setSimbriefUsername);
   const [updateState, setUpdateState] = useState<UpdateCheckState>({
     checking: false,
     installing: false,
@@ -29,6 +40,17 @@ export function SettingsPage() {
     appVersion: '--',
     result: null,
   });
+  const [simbriefInput, setSimbriefInput] = useState(simbriefUsername);
+  const [simbriefSaved, setSimbriefSaved] = useState(false);
+  const [debugMessage, setDebugMessage] = useState<string | null>(null);
+  const [debugStarting, setDebugStarting] = useState(false);
+
+  const isDebugPilot = pilotUsername.trim().toUpperCase() === 'CCA0002';
+
+  useEffect(() => {
+    setSimbriefInput(simbriefUsername);
+    setSimbriefSaved(false);
+  }, [simbriefUsername]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,6 +156,60 @@ export function SettingsPage() {
     ).toLocaleString('zh-CN')}.`;
   }, [updateState.result]);
 
+  const handleSaveSimbrief = () => {
+    setSimbriefUsername(simbriefInput);
+    setSimbriefSaved(true);
+  };
+
+  const simbriefDirty = simbriefInput.trim() !== simbriefUsername.trim();
+
+  const parseFlightLevelToFeet = (flightLevelText: string | null | undefined) => {
+    const normalized = (flightLevelText || '').trim().toUpperCase();
+    if (!normalized) return 35000;
+    const digits = normalized.startsWith('FL') ? normalized.slice(2).trim() : normalized;
+    const parsed = Number.parseInt(digits, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 35000;
+    return parsed <= 600 ? parsed * 100 : parsed;
+  };
+
+  const handleDebugBypassStart = async () => {
+    setDebugMessage(null);
+    if (simconnectStatus !== 'connected') {
+      setDebugMessage('SimConnect 当前未在线，无法使用 Debug 直通执飞。');
+      return;
+    }
+    if (debugStarting) return;
+
+    const departureIcao = dispatchedFlight?.departureIcao || currentAirportIcao || 'ZZZZ';
+    const arrivalIcao = dispatchedFlight?.arrivalIcao || departureIcao || 'ZZZZ';
+    const flightNumber = dispatchedFlight?.selectedFlight.flightNumber || 'DEBUG0001';
+    const plannedCruiseAltitude = parseFlightLevelToFeet(dispatchedFlight?.flightLevel);
+
+    setDebugStarting(true);
+    try {
+      if (!isTracking) {
+        await startFlight({
+          flightNumber,
+          departureIcao,
+          arrivalIcao,
+          plannedCruiseAltitude,
+        });
+      }
+      try {
+        localStorage.setItem('ciallo_debug_mock_replay', '1');
+      } catch {
+        // ignore storage failures
+      }
+      activateAcars();
+      navigate('/acars');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setDebugMessage(`Debug 执飞启动失败：${message}`);
+    } finally {
+      setDebugStarting(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-4xl bg-[var(--app-bg)] p-10">
       <div className="mb-10">
@@ -148,6 +224,48 @@ export function SettingsPage() {
           <div className="flex items-center gap-2">
             {renderModeButton('local', 'Local')}
             {renderModeButton('utc', 'UTC')}
+          </div>
+        </div>
+      </div>
+
+      <div className="mb-4 rounded-[10px] bg-[#161616] px-10 py-8 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+        <div className="flex flex-col gap-4">
+          <div>
+            <p className="text-[12px] text-[#8b93a1]">SimBrief</p>
+            <p className="mt-1 text-[12px] text-[#69707d]">Configure the username used for future dispatch import and route generation.</p>
+          </div>
+
+          <label className="block rounded-[10px] bg-[#111214] px-4 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+            <span className="block text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">SimBrief Username</span>
+            <input
+              type="text"
+              value={simbriefInput}
+              onChange={(event) => {
+                setSimbriefInput(event.target.value);
+                setSimbriefSaved(false);
+              }}
+              placeholder={pilotUsername || 'Username'}
+              className="mt-1 h-7 w-full border-0 bg-transparent p-0 text-[13px] text-[#e5e7eb] outline-none placeholder:text-[#525864]"
+            />
+          </label>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSaveSimbrief}
+              disabled={!simbriefDirty}
+              className="w-fit rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-4 py-2 text-[12px] text-[#e5e7eb] transition-colors hover:bg-[#252525] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              保存 SimBrief Username
+            </button>
+
+            <div className="text-[12px] text-[#8b93a1]">
+              {simbriefSaved
+                ? '已保存，将用于后续的 SimBrief 签派获取。'
+                : simbriefUsername.trim()
+                  ? `当前已保存：${simbriefUsername}`
+                  : '当前尚未设置。'}
+            </div>
           </div>
         </div>
       </div>
@@ -215,6 +333,37 @@ export function SettingsPage() {
           ) : null}
         </div>
       </div>
+
+      {isDebugPilot ? (
+        <div className="mb-4 rounded-[10px] bg-[#161616] px-10 py-8 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+          <div className="flex flex-col gap-4">
+            <div>
+              <p className="text-[12px] text-[#8b93a1]">Debug</p>
+              <p className="mt-1 text-[12px] text-[#69707d]">
+                仅 CCA0002 可见。SimConnect ONLINE 时可直接进入 ACARS 执飞，跳过主页前置条件判断。
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handleDebugBypassStart()}
+                disabled={debugStarting || simconnectStatus !== 'connected'}
+                className="w-fit rounded-[6px] border border-sky-300/30 bg-sky-300/10 px-4 py-2 text-[12px] text-sky-100 transition-colors hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {debugStarting ? '启动中...' : 'Debug 直通执飞'}
+              </button>
+              <span className="text-[12px] text-[#8b93a1]">
+                SimConnect: {simconnectStatus === 'connected' ? 'ONLINE' : simconnectStatus.toUpperCase()}
+              </span>
+            </div>
+            {debugMessage ? (
+              <div className="rounded-[8px] border border-rose-300/20 bg-rose-300/10 px-3 py-2 text-[12px] text-rose-100">
+                {debugMessage}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <div className="rounded-[10px] bg-[#161616] px-10 py-10 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
         <div className="flex flex-col gap-4">
