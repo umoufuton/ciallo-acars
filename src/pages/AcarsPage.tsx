@@ -1,6 +1,6 @@
 ﻿import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useCallback } from 'react';
-import { ChevronDown, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiRequest, ApiError } from '@/lib/api';
 import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
@@ -243,12 +243,12 @@ function TerminalPanel({
             {collapsed ? (
               <span className="flex items-center gap-1">
                 <ChevronUp className="h-3 w-3" />
-                灞曞紑
+                展开
               </span>
             ) : (
               <span className="flex items-center gap-1">
                 <ChevronDown className="h-3 w-3" />
-                鏀惰捣
+                收起
               </span>
             )}
           </button>
@@ -317,7 +317,7 @@ function TerminalPanel({
             </div>
           ) : (
             <div className="flex h-full items-center justify-center rounded-[8px] border border-white/[0.08] bg-white/[0.03] text-[11px] text-[#8f98a6]">
-              鏆傛棤鏃ュ織
+              暂无日志
             </div>
           )}
         </div>
@@ -432,8 +432,115 @@ type RainViewerPayload = {
   };
 };
 
+type AirportMapApiRecord = {
+  icao_code?: string | null;
+  iata_code?: string | null;
+  name?: string | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+  is_base?: boolean | null;
+};
+
+type AirportMapApiResponse = {
+  data?: AirportMapApiRecord[] | null;
+};
+
+type AirportMapPoint = {
+  icao: string;
+  iata: string | null;
+  name: string | null;
+  latitude: number;
+  longitude: number;
+  isBase: boolean;
+};
+
 const WEATHER_MAX_SUPPORTED_ZOOM = 6;
 const ACARS_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
+const AIRPORT_LAYER_QUERIES = ['', 'ZB', 'ZG', 'ZH', 'ZJ', 'ZL', 'ZP', 'ZS', 'ZU', 'ZW', 'ZY', 'VH', 'VM', 'RC'];
+const AIRPORT_LAYER_ASIA_QUERIES = [
+  'RJ',
+  'RK',
+  'RO',
+  'RP',
+  'VT',
+  'VV',
+  'VD',
+  'VL',
+  'VM',
+  'VG',
+  'VE',
+  'VI',
+  'VO',
+  'VC',
+  'VN',
+  'VQ',
+  'VR',
+  'WS',
+  'WM',
+  'WB',
+  'WA',
+  'WI',
+  'WAD',
+  'WAH',
+];
+const AIRPORT_LAYER_GLOBAL_REGION_QUERIES = {
+  northAmerica: ['K', 'CY', 'CZ', 'PA', 'PF', 'PH', 'M', 'T'],
+  southAmerica: ['SA', 'SB', 'SC', 'SE', 'SG', 'SK', 'SL', 'SM', 'SP', 'SU', 'SV', 'SY'],
+  europe: ['EG', 'EI', 'EB', 'EH', 'ED', 'LF', 'LE', 'LI', 'LS', 'LO', 'LK', 'EP', 'ES', 'EN', 'EF', 'LZ', 'LH', 'LR', 'LB', 'LY', 'LQ', 'LD', 'LG', 'LT'],
+  africaMiddleEast: ['DA', 'DB', 'DF', 'DG', 'DI', 'DN', 'DR', 'DT', 'FA', 'FB', 'FC', 'FD', 'FE', 'FG', 'FH', 'FQ', 'FS', 'FT', 'FV', 'FW', 'FY', 'HA', 'HB', 'HC', 'HE', 'HH', 'HK', 'HL', 'HR', 'HS', 'HT', 'HU', 'OI', 'OJ', 'OK', 'OL', 'OM', 'OO', 'OR', 'OS', 'OT', 'OY'],
+  oceania: ['Y', 'NZ', 'N', 'AG', 'AN', 'AY', 'BG'],
+};
+
+function airportLayerGridSizeForZoom(zoom: number) {
+  if (zoom <= 3) return 118;
+  if (zoom <= 4) return 92;
+  if (zoom <= 5) return 70;
+  if (zoom <= 6) return 52;
+  if (zoom <= 7) return 36;
+  return 0;
+}
+
+function airportLayerMaxCountForZoom(zoom: number) {
+  if (zoom <= 3) return 90;
+  if (zoom <= 4) return 150;
+  if (zoom <= 5) return 260;
+  if (zoom <= 6) return 420;
+  return 900;
+}
+
+function mergeAirportMapPoints(current: AirportMapPoint[], incoming: AirportMapPoint[]) {
+  const byIcao = new Map<string, AirportMapPoint>();
+  for (const airport of current) byIcao.set(airport.icao, airport);
+  for (const airport of incoming) byIcao.set(airport.icao, airport);
+  return Array.from(byIcao.values());
+}
+
+function airportLayerQueriesForView(center: { lat: number; lng: number }) {
+  const lat = center.lat;
+  const lng = ((((center.lng + 180) % 360) + 360) % 360) - 180;
+  const queries = new Set<string>();
+
+  if (lng >= 70 && lng <= 150 && lat >= -12 && lat <= 58) {
+    for (const query of [...AIRPORT_LAYER_QUERIES, ...AIRPORT_LAYER_ASIA_QUERIES]) queries.add(query);
+  }
+  if (lng >= -170 && lng <= -45 && lat >= 5 && lat <= 75) {
+    for (const query of AIRPORT_LAYER_GLOBAL_REGION_QUERIES.northAmerica) queries.add(query);
+  }
+  if (lng >= -90 && lng <= -30 && lat >= -60 && lat <= 15) {
+    for (const query of AIRPORT_LAYER_GLOBAL_REGION_QUERIES.southAmerica) queries.add(query);
+  }
+  if (lng >= -25 && lng <= 45 && lat >= 34 && lat <= 72) {
+    for (const query of AIRPORT_LAYER_GLOBAL_REGION_QUERIES.europe) queries.add(query);
+  }
+  if (lng >= -25 && lng <= 65 && lat >= -38 && lat <= 38) {
+    for (const query of AIRPORT_LAYER_GLOBAL_REGION_QUERIES.africaMiddleEast) queries.add(query);
+  }
+  if ((lng >= 95 || lng <= -150) && lat >= -55 && lat <= 10) {
+    for (const query of AIRPORT_LAYER_GLOBAL_REGION_QUERIES.oceania) queries.add(query);
+  }
+
+  return Array.from(queries);
+}
 
 function acarsLeafletZoomToMapTilerZoom(leafletZoom: number) {
   return leafletZoom - 1;
@@ -541,6 +648,7 @@ function TrackMap({
   const layerGroupRef = useRef<import('leaflet').LayerGroup | null>(null);
   const weatherLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
+  const airportLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const [followTrack, setFollowTrack] = useState(true);
@@ -550,18 +658,32 @@ function TrackMap({
   const [, setWeatherFrameTime] = useState<number | null>(null);
   const [, setWeatherLoading] = useState(false);
   const [, setWeatherError] = useState<string | null>(null);
+  const [windRequested, setWindRequested] = useState(false);
   const [windEnabled, setWindEnabled] = useState(false);
   const [windOpacity, setWindOpacity] = useState(50);
   const [, setWindLoading] = useState(false);
   const [windError, setWindError] = useState<string | null>(null);
+  const [windLayerVisible, setWindLayerVisible] = useState(false);
+  const [windLayerReadyTick, setWindLayerReadyTick] = useState(0);
+  const [windPriming, setWindPriming] = useState(false);
   const [labelsEnabled, setLabelsEnabled] = useState(false);
   const [labelsOpacity, setLabelsOpacity] = useState(0.7);
   const [, setLabelsError] = useState<string | null>(null);
+  const [airportLayerEnabled, setAirportLayerEnabled] = useState(true);
+  const [airportPoints, setAirportPoints] = useState<AirportMapPoint[]>([]);
+  const [, setAirportLayerError] = useState<string | null>(null);
+  const [airportViewportTick, setAirportViewportTick] = useState(0);
   const [mapZoom, setMapZoom] = useState(4);
   const [weatherBlockedFromZoom, setWeatherBlockedFromZoom] = useState<number | null>(null);
   const followTrackRef = useRef(true);
+  const windRequestedRef = useRef(false);
+  const windWarmupDoneRef = useRef(false);
+  const windPrimeRunningRef = useRef(false);
+  const windPrimeTimersRef = useRef<number[]>([]);
+  const airportQueryLoadedRef = useRef(new Set<string>());
+  const airportQueryLoadingRef = useRef(false);
   const trackPoints = useMemo(() => normalizeTrackPoints(points), [points]);
-  const validPointCount = trackPoints.length;
+  const windControlActive = windRequested;
   const shellClass = className
     ? cn('relative overflow-hidden', className)
     : 'relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]';
@@ -579,6 +701,49 @@ function TrackMap({
       maxZoom: 9,
     });
   }, [followTrack, trackPoints]);
+
+  const syncMapTilerToLeaflet = useCallback((mapTiler = mapTilerRef.current) => {
+    const map = mapRef.current;
+    if (!map || !mapTiler) return;
+    const center = map.getCenter();
+    mapTiler.map.resize?.();
+    mapTiler.map.jumpTo({
+      center: [center.lng, center.lat],
+      zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
+    });
+    mapTiler.map.triggerRepaint?.();
+  }, []);
+
+  const clearWindPrimeTimers = useCallback(() => {
+    for (const timer of windPrimeTimersRef.current) window.clearTimeout(timer);
+    windPrimeTimersRef.current = [];
+    windPrimeRunningRef.current = false;
+  }, []);
+
+  const handleWindToggle = useCallback(() => {
+    clearWindPrimeTimers();
+    if (windRequested) {
+      setWindRequested(false);
+      setWindPriming(false);
+      setWindEnabled(false);
+      return;
+    }
+    setWindRequested(true);
+    if (windWarmupDoneRef.current) {
+      setWindEnabled(true);
+      return;
+    }
+    setWindPriming(true);
+    setWindEnabled(true);
+  }, [clearWindPrimeTimers, windRequested]);
+
+  useEffect(() => {
+    return () => clearWindPrimeTimers();
+  }, [clearWindPrimeTimers]);
+
+  useEffect(() => {
+    windRequestedRef.current = windRequested;
+  }, [windRequested]);
 
   const activateFollowTrack = useCallback(() => {
     followTrackRef.current = true;
@@ -614,6 +779,8 @@ function TrackMap({
       const labelsPane = map.createPane('labels-overlay');
       labelsPane.style.zIndex = '430';
       labelsPane.style.pointerEvents = 'none';
+      const airportPane = map.createPane('airport-overlay');
+      airportPane.style.zIndex = '560';
 
       L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
         maxZoom: 18,
@@ -638,6 +805,10 @@ function TrackMap({
       setMapZoom(map.getZoom());
       map.on('zoomend', () => {
         setMapZoom(map.getZoom());
+        setAirportViewportTick((value) => value + 1);
+      });
+      map.on('moveend', () => {
+        setAirportViewportTick((value) => value + 1);
       });
       map.on('remove', () => {
         mapContainer.removeEventListener('pointerdown', disableFollowTrack);
@@ -653,6 +824,7 @@ function TrackMap({
       layerGroupRef.current = null;
       weatherLayerRef.current = null;
       labelsLayerRef.current = null;
+      airportLayerRef.current = null;
       mapTilerRef.current?.map.remove();
       mapTilerRef.current = null;
       leafletRef.current = null;
@@ -676,13 +848,13 @@ function TrackMap({
         const resolved = resolveRainViewerLatestTile(payload);
         setWeatherTileUrl(resolved.url);
         setWeatherFrameTime(resolved.frameTime);
-        setWeatherError(resolved.url ? null : '褰撳墠鏃犲彲鐢ㄩ浄杈惧抚');
+        setWeatherError(resolved.url ? null : '当前无可用雷达帧');
         setWeatherBlockedFromZoom(null);
       } catch {
         if (cancelled) return;
         setWeatherTileUrl(null);
         setWeatherFrameTime(null);
-        setWeatherError('澶╂皵鍥惧眰鏆備笉鍙敤');
+        setWeatherError('天气图层暂不可用');
       } finally {
         if (!cancelled) setWeatherLoading(false);
       }
@@ -752,7 +924,7 @@ function TrackMap({
       crossOrigin: true,
     });
     layer.on('tileerror', () => {
-      setLabelsError('鍩庡競鏍囨敞鍥惧眰鍔犺浇澶辫触');
+      setLabelsError('地图文本加载失败');
     });
     layer.on('load', () => {
       setLabelsError(null);
@@ -762,8 +934,113 @@ function TrackMap({
   }, [labelsEnabled, labelsOpacity, mapReadyTick]);
 
   useEffect(() => {
+    if (!airportLayerEnabled || airportPoints.length > 0) return;
+    let cancelled = false;
+
+    const loadAirports = async () => {
+      try {
+        const batches = await Promise.allSettled(AIRPORT_LAYER_QUERIES.map((query) => fetchAirportMapRecords(query)));
+        if (cancelled) return;
+        const records = batches.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
+        for (const query of AIRPORT_LAYER_QUERIES) airportQueryLoadedRef.current.add(query);
+        setAirportPoints(normalizeAirportMapRecords(records));
+        setAirportLayerError(null);
+      } catch (error) {
+        if (cancelled) return;
+        setAirportPoints([]);
+        setAirportLayerError(error instanceof Error ? error.message : '机场图层暂不可用');
+      }
+    };
+
+    void loadAirports();
+    return () => {
+      cancelled = true;
+    };
+  }, [airportLayerEnabled, airportPoints.length]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!airportLayerEnabled || !L || !map || airportQueryLoadingRef.current) return;
+
+    const visibleCount = pickVisibleAirportPoints(airportPoints, map, L, map.getZoom()).length;
+    if (visibleCount >= 8) return;
+
+    const nextQueries = airportLayerQueriesForView(map.getCenter()).filter((query) => !airportQueryLoadedRef.current.has(query));
+    if (nextQueries.length === 0) return;
+
+    let cancelled = false;
+    airportQueryLoadingRef.current = true;
+
+    const loadVisibleAreaAirports = async () => {
+      try {
+        const batches = await Promise.allSettled(nextQueries.map((query) => fetchAirportMapRecords(query)));
+        if (cancelled) return;
+        for (const query of nextQueries) airportQueryLoadedRef.current.add(query);
+        const records = batches.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
+        const nextPoints = normalizeAirportMapRecords(records);
+        setAirportPoints((current) => mergeAirportMapPoints(current, nextPoints));
+        setAirportLayerError(null);
+      } catch (error) {
+        if (!cancelled) setAirportLayerError(error instanceof Error ? error.message : '机场图层暂不可用');
+      } finally {
+        if (!cancelled) airportQueryLoadingRef.current = false;
+      }
+    };
+
+    void loadVisibleAreaAirports();
+    return () => {
+      cancelled = true;
+      airportQueryLoadingRef.current = false;
+    };
+  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick, mapZoom]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+
+    airportLayerRef.current?.remove();
+    airportLayerRef.current = null;
+
+    if (!airportLayerEnabled || airportPoints.length === 0) return;
+
+    const group = L.layerGroup();
+    const visibleAirports = pickVisibleAirportPoints(airportPoints, map, L, map.getZoom());
+    for (const airport of visibleAirports) {
+      const marker = L.marker([airport.latitude, airport.longitude], {
+        pane: 'airport-overlay',
+        icon: createAirportChartIcon(L, airport),
+        keyboard: false,
+        title: airport.icao,
+      });
+      const title = airport.name ? escapeHtml(airport.name) : 'Airport';
+      const subtitle = airport.iata ? `${escapeHtml(airport.icao)} / ${escapeHtml(airport.iata)}` : escapeHtml(airport.icao);
+      marker.bindTooltip(
+        `<div class="airport-tooltip-grid"><b>${subtitle}</b><span>${title}</span></div>`,
+        {
+          className: 'airport-chart-tooltip',
+          direction: 'top',
+          offset: [0, -8],
+          opacity: 1,
+        }
+      );
+      marker.addTo(group);
+    }
+    group.addTo(map);
+    airportLayerRef.current = group;
+
+    return () => {
+      group.remove();
+      if (airportLayerRef.current === group) airportLayerRef.current = null;
+    };
+  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick, mapZoom]);
+
+  useEffect(() => {
     if (!windEnabled) {
       mapTilerRef.current?.windLayer?.animate(0);
+      mapTilerRef.current?.windLayer?.setOpacity?.(0);
+      setWindLayerVisible(false);
       setWindLoading(false);
       setWindError(null);
       return;
@@ -822,9 +1099,19 @@ function TrackMap({
                 }
               }
               mtMap.addLayer(windLayer);
+              const mapTiler = { map: mtMap, windLayer };
+              mapTilerRef.current = mapTiler;
+              syncMapTilerToLeaflet(mapTiler);
+              windLayer.setOpacity?.(windOpacity / 100);
               windLayer.animate(1);
-              mapTilerRef.current = { map: mtMap, windLayer };
-              setWindLoading(false);
+              window.requestAnimationFrame(() => {
+                if (cancelled) return;
+                syncMapTilerToLeaflet(mapTiler);
+                windLayer.animate(1);
+                setWindLayerVisible(true);
+                setWindLayerReadyTick((value) => value + 1);
+                setWindLoading(false);
+              });
             } catch (error) {
               setWindLoading(false);
               setWindError(error instanceof Error ? error.message : '风图层加载失败');
@@ -833,8 +1120,10 @@ function TrackMap({
           if (mtMap.loaded()) addLayer();
           else mtMap.once('load', addLayer);
         } else {
+          syncMapTilerToLeaflet(mapTilerRef.current);
           mapTilerRef.current.windLayer?.setOpacity(windOpacity / 100);
           mapTilerRef.current.windLayer?.animate(1);
+          setWindLayerVisible(true);
           setWindLoading(false);
         }
       } catch (error) {
@@ -847,7 +1136,51 @@ function TrackMap({
     return () => {
       cancelled = true;
     };
-  }, [windEnabled, windOpacity, mapReadyTick]);
+  }, [windEnabled, windOpacity, mapReadyTick, syncMapTilerToLeaflet]);
+
+  useEffect(() => {
+    if (!windEnabled || !windLayerVisible || !windPriming || windWarmupDoneRef.current || windPrimeRunningRef.current) return;
+    windPrimeRunningRef.current = true;
+    const offTimer = window.setTimeout(() => {
+      mapTilerRef.current?.windLayer?.animate(0);
+      mapTilerRef.current?.windLayer?.setOpacity?.(0);
+      setWindLayerVisible(false);
+      setWindEnabled(false);
+    }, 120);
+    const onTimer = window.setTimeout(() => {
+      setWindEnabled(true);
+      syncMapTilerToLeaflet();
+    }, 360);
+    const doneTimer = window.setTimeout(() => {
+      windWarmupDoneRef.current = true;
+      windPrimeRunningRef.current = false;
+      setWindPriming(false);
+      setWindLayerReadyTick((value) => value + 1);
+      windPrimeTimersRef.current = [];
+      if (windRequestedRef.current) {
+        syncMapTilerToLeaflet();
+        mapTilerRef.current?.windLayer?.setOpacity?.(windOpacity / 100);
+        mapTilerRef.current?.windLayer?.animate(1);
+        setWindLayerVisible(true);
+        return;
+      }
+      mapTilerRef.current?.windLayer?.animate(0);
+      mapTilerRef.current?.windLayer?.setOpacity?.(0);
+      setWindLayerVisible(false);
+      setWindEnabled(false);
+    }, 760);
+    windPrimeTimersRef.current = [offTimer, onTimer, doneTimer];
+  }, [syncMapTilerToLeaflet, windEnabled, windLayerVisible, windOpacity, windPriming]);
+
+  useEffect(() => {
+    if (!mapReadyTick || windWarmupDoneRef.current || windPrimeRunningRef.current || windRequestedRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!mapRef.current || !mapTilerContainerRef.current || windWarmupDoneRef.current || windRequestedRef.current) return;
+      setWindPriming(true);
+      setWindEnabled(true);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [mapReadyTick]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -858,11 +1191,7 @@ function TrackMap({
       if (rafId != null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        const center = map.getCenter();
-        mapTiler.map.jumpTo({
-          center: [center.lng, center.lat],
-          zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
-        });
+        syncMapTilerToLeaflet(mapTiler);
       });
     };
     map.on('move', syncView);
@@ -877,7 +1206,7 @@ function TrackMap({
       map.off('moveend', syncView);
       map.off('zoomend', syncView);
     };
-  }, [windEnabled, mapReadyTick]);
+  }, [windEnabled, mapReadyTick, windLayerReadyTick, syncMapTilerToLeaflet]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -989,13 +1318,10 @@ function TrackMap({
         ref={mapTilerContainerRef}
         className={cn(
           'maptiler-wind-overlay pointer-events-none absolute inset-0 z-[520] transition-opacity duration-150 ease-out',
-          windEnabled ? 'opacity-100' : 'opacity-0'
+          windControlActive ? 'opacity-100' : 'opacity-0'
         )}
-        style={{ opacity: windEnabled && !windError ? windOpacity / 100 : 0 }}
+        style={{ opacity: windEnabled && windLayerVisible && !windPriming && !windError ? windOpacity / 100 : 0 }}
       />
-      <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] bg-black/45 px-2 py-1 font-mono text-[10px] text-[#c9d0db] backdrop-blur-sm">
-        TRACK {validPointCount}/{points.length} PTS
-      </div>
       <div className="absolute right-3 top-3 z-[1200] flex max-w-[calc(100%-6rem)] items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
         <button
           type="button"
@@ -1027,18 +1353,18 @@ function TrackMap({
         <span className="h-3.5 w-px bg-white/[0.14]" />
         <button
           type="button"
-          onClick={() => setWindEnabled((value) => !value)}
+          onClick={handleWindToggle}
           className={cn(
             'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
-            windEnabled
+            windControlActive
               ? 'border-teal-300/25 bg-teal-300/12 text-teal-100'
               : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
           )}
         >
           <Wind className="h-3 w-3" />
-          {windEnabled ? '高空风 ON' : '高空风 OFF'}
+          {windControlActive ? '高空风 ON' : '高空风 OFF'}
         </button>
-        {windEnabled ? (
+        {windControlActive ? (
           <>
             <input
               type="range"
@@ -1052,6 +1378,20 @@ function TrackMap({
             <span className="font-mono text-[9px] text-[#9eb3cb]">{Math.round(windOpacity)}%</span>
           </>
         ) : null}
+        <span className="h-3.5 w-px bg-white/[0.14]" />
+        <button
+          type="button"
+          onClick={() => setAirportLayerEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            airportLayerEnabled
+              ? 'border-amber-200/25 bg-amber-200/10 text-amber-100'
+              : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+        >
+          <Radio className="h-3 w-3" />
+          {airportLayerEnabled ? '机场 ON' : '机场 OFF'}
+        </button>
         <span className="h-3.5 w-px bg-white/[0.14]" />
         <button
           type="button"
@@ -1524,6 +1864,97 @@ function parseMetarVisibility(token: string | undefined): string | null {
   return null;
 }
 
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function normalizeAirportMapRecords(records: AirportMapApiRecord[] | null | undefined): AirportMapPoint[] {
+  if (!Array.isArray(records)) return [];
+  const airports: AirportMapPoint[] = [];
+  const seen = new Set<string>();
+
+  for (const record of records) {
+    const icao = typeof record.icao_code === 'string' ? record.icao_code.trim().toUpperCase() : '';
+    if (icao.length !== 4 || seen.has(icao)) continue;
+    const latitude = toNumeric(record.latitude);
+    const longitude = toNumeric(record.longitude);
+    if (latitude == null || longitude == null) continue;
+    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
+    seen.add(icao);
+    airports.push({
+      icao,
+      iata: typeof record.iata_code === 'string' && record.iata_code.trim() ? record.iata_code.trim().toUpperCase() : null,
+      name: typeof record.name === 'string' && record.name.trim() ? record.name.trim() : null,
+      latitude,
+      longitude,
+      isBase: record.is_base === true,
+    });
+  }
+
+  return airports;
+}
+
+function createAirportChartIcon(L: LeafletModule, airport: AirportMapPoint) {
+  return L.divIcon({
+    className: 'airport-chart-marker-shell',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+    html: `<span class="airport-chart-marker${airport.isBase ? ' is-base' : ''}" aria-hidden="true"><span class="airport-chart-marker-runway"></span></span>`,
+  });
+}
+
+function airportDisplayPriority(airport: AirportMapPoint) {
+  let score = airport.isBase ? 120 : 0;
+  if (airport.iata) score += 18;
+  if (airport.name) score += 8;
+  if (airport.icao.startsWith('Z')) score += 3;
+  return score;
+}
+
+function pickVisibleAirportPoints(
+  airports: AirportMapPoint[],
+  map: import('leaflet').Map,
+  L: LeafletModule,
+  zoom: number
+) {
+  const bounds = map.getBounds().pad(0.12);
+  const inView = airports.filter((airport) => bounds.contains(L.latLng(airport.latitude, airport.longitude)));
+  const maxCount = airportLayerMaxCountForZoom(zoom);
+  const gridSize = airportLayerGridSizeForZoom(zoom);
+
+  if (gridSize <= 0) {
+    return inView.sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left)).slice(0, maxCount);
+  }
+
+  const cells = new Map<string, AirportMapPoint>();
+  for (const airport of inView) {
+    const point = map.latLngToContainerPoint([airport.latitude, airport.longitude]);
+    const key = `${Math.floor(point.x / gridSize)}:${Math.floor(point.y / gridSize)}`;
+    const current = cells.get(key);
+    if (!current || airportDisplayPriority(airport) > airportDisplayPriority(current)) {
+      cells.set(key, airport);
+    }
+  }
+
+  return Array.from(cells.values())
+    .sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left))
+    .slice(0, maxCount);
+}
+
+async function fetchAirportMapRecords(query: string): Promise<AirportMapApiRecord[]> {
+  const params = new URLSearchParams({ limit: '200' });
+  if (query) params.set('q', query);
+  const response = await apiRequest<AirportMapApiResponse>(`/api/airports?${params.toString()}`, {
+    method: 'GET',
+  });
+  return Array.isArray(response.data) ? response.data : [];
+}
+
 function parseMetarClouds(tokens: string[]) {
   const labels: Record<string, string> = {
     FEW: '少云',
@@ -1792,6 +2223,7 @@ function JourneyProgressPanel({
   remainingDistanceNm,
   remainingSeconds,
   telemetry,
+  className,
 }: {
   departureIcao: string;
   arrivalIcao: string;
@@ -1805,6 +2237,7 @@ function JourneyProgressPanel({
     heading: string;
     verticalSpeed: string;
   };
+  className?: string;
 }) {
   const safeProgress = progress == null ? 0 : Math.min(1, Math.max(0, progress));
   const progressLabel = progress == null ? '--' : `${Math.round(safeProgress * 100)}%`;
@@ -1812,7 +2245,7 @@ function JourneyProgressPanel({
   const markerLeft = `${visualProgress * 100}%`;
 
   return (
-    <section className="pointer-events-auto codex-pop-in w-full max-w-[920px] px-1.5 py-1">
+    <section className={cn('pointer-events-auto codex-pop-in w-full px-1.5 py-1', className ?? 'max-w-[920px]')}>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
@@ -2116,6 +2549,7 @@ export function AcarsPage() {
   const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
   const [trackFocusAction, setTrackFocusAction] = useState<(() => void) | null>(null);
   const [trackFollowing, setTrackFollowing] = useState(true);
+  const [leftHudCollapsed, setLeftHudCollapsed] = useState(false);
   const [arrivalAirportPosition, setArrivalAirportPosition] = useState<AirportPosition | null>(null);
   const [airportMetars, setAirportMetars] = useState<AirportMetarState>({
     departure: null,
@@ -2616,9 +3050,38 @@ export function AcarsPage() {
           className="h-full min-h-0 rounded-[12px] border-0 shadow-none"
         />
         <div className="pointer-events-none absolute inset-0 z-[1250] p-3 md:p-4">
-          <div className="grid h-full min-h-0 gap-2.5 xl:grid-cols-[310px_minmax(0,1fr)]">
-        <div className="pointer-events-auto min-h-0 overflow-hidden rounded-[12px] bg-transparent">
-          <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+          <div
+            className="relative grid h-full min-h-0 transition-[grid-template-columns,column-gap] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            style={{
+              gridTemplateColumns: leftHudCollapsed ? '0px minmax(0,1fr)' : '310px minmax(0,1fr)',
+              columnGap: leftHudCollapsed ? '0px' : '0.625rem',
+            }}
+          >
+        <div
+          className="relative min-h-0 overflow-visible rounded-[12px] bg-transparent"
+        >
+          <div
+            className="group relative h-full min-h-0 overflow-visible rounded-[12px] bg-transparent will-change-transform"
+            style={{
+              width: 310,
+              opacity: leftHudCollapsed ? 0 : 1,
+              filter: leftHudCollapsed ? 'blur(1px)' : 'blur(0px)',
+              pointerEvents: leftHudCollapsed ? 'none' : 'auto',
+              transform: leftHudCollapsed ? 'translate3d(-328px,0,0)' : 'translate3d(0,0,0)',
+              transition:
+                'transform 520ms cubic-bezier(0.22,1,0.36,1), opacity 260ms ease-out, filter 520ms cubic-bezier(0.22,1,0.36,1)',
+            }}
+          >
+          <button
+            type="button"
+            onClick={() => setLeftHudCollapsed(true)}
+            className="pointer-events-auto absolute -right-3 top-1/2 z-[1300] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] opacity-0 shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[opacity,transform,background-color] duration-200 ease-out hover:bg-white/[0.08] group-hover:translate-x-0.5 group-hover:opacity-100 focus-visible:opacity-100"
+            title="收起左侧信息"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <div className="h-full min-h-0 overflow-hidden rounded-[12px]">
+            <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
           <DataPanel
             title="Flight"
             action={
@@ -2717,8 +3180,22 @@ export function AcarsPage() {
           </DataPanel>
           </div>
         </div>
+        </div>
+        </div>
+        {leftHudCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setLeftHudCollapsed(false)}
+            className="pointer-events-auto absolute left-0 top-1/2 z-[1300] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[transform,background-color,box-shadow] duration-200 ease-out hover:translate-x-0.5 hover:bg-white/[0.08] hover:shadow-[0_12px_28px_rgba(0,0,0,0.42)]"
+            title="展开左侧信息"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
 
-        <div className="pointer-events-none flex h-full min-h-0 flex-col items-end justify-end gap-2.5">
+        <div
+          className="pointer-events-none flex h-full min-h-0 flex-col items-end justify-end gap-2.5"
+        >
           {acarsState === 'waiting' ? (
             <div className="pointer-events-auto h-[240px] w-full max-w-[540px]">
               <WaitingState />
@@ -2747,13 +3224,20 @@ export function AcarsPage() {
                 remainingDistanceNm={journeyProgress.remainingDistanceNm}
                 remainingSeconds={journeyProgress.remainingSeconds}
                 telemetry={telemetry}
+                className={cn(
+                  'transition-[max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  leftHudCollapsed ? 'max-w-[2000px]' : 'max-w-[920px]'
+                )}
               />
               <TerminalPanel
                 events={displayedEvents}
                 animatedKey={animatedKey}
                 useUtcTime={useUtcTime}
                 onToggleUtcTime={() => setTimeDisplayMode(useUtcTime ? 'local' : 'utc')}
-                className="pointer-events-auto h-[40%] min-h-[300px] w-full max-w-[920px] border border-white/[0.08] bg-[rgba(12,12,12,0.54)] shadow-[0_16px_36px_rgba(0,0,0,0.38),inset_0_0_0_1px_rgba(255,255,255,0.08)] backdrop-blur-xl"
+                className={cn(
+                  'pointer-events-auto h-[40%] min-h-[300px] w-full border border-white/[0.08] bg-[rgba(12,12,12,0.54)] shadow-[0_16px_36px_rgba(0,0,0,0.38),inset_0_0_0_1px_rgba(255,255,255,0.08)] backdrop-blur-xl transition-[max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  leftHudCollapsed ? 'max-w-[2000px]' : 'max-w-[920px]'
+                )}
               />
             </>
           )}

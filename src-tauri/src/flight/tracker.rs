@@ -12,6 +12,12 @@ use crate::models::{
 use super::phase_detector::PhaseDetector;
 
 const POSITION_REPORT_INTERVAL_SECS: i64 = 10;
+const POSITION_REPORT_HEARTBEAT_SECS: i64 = 120;
+const POSITION_REPORT_MIN_MOVE_METERS: f64 = 8.0;
+const POSITION_REPORT_IDLE_GS_KTS: f64 = 1.0;
+const POSITION_REPORT_ALTITUDE_DELTA_FT: f64 = 20.0;
+const POSITION_REPORT_HEADING_DELTA_DEG: f64 = 2.0;
+const POSITION_REPORT_FUEL_DELTA_LBS: f64 = 25.0;
 const ENGINE_RUNNING_THRESHOLD: f64 = 10.0;
 const BOUNCE_WINDOW_SECS: i64 = 10;
 const SIM_RATE_CHANGE_EPSILON: f64 = 0.01;
@@ -579,7 +585,7 @@ impl FlightTracker {
             .map(|t| (now - t).num_seconds() >= POSITION_REPORT_INTERVAL_SECS)
             .unwrap_or(true);
 
-        if should_report {
+        if should_report && self.should_keep_position_report(data, now) {
             self.flight.position_reports.push(PositionReport {
                 timestamp: now,
                 phase: self.flight.phase,
@@ -610,6 +616,35 @@ impl FlightTracker {
 
     pub fn record_event(&mut self, event: FlightEvent) {
         self.flight.events.push(event);
+    }
+
+    fn should_keep_position_report(&self, data: &AircraftData, now: DateTime<Utc>) -> bool {
+        let Some(last) = self.flight.position_reports.last() else {
+            return true;
+        };
+
+        if (now - last.timestamp).num_seconds() >= POSITION_REPORT_HEARTBEAT_SECS {
+            return true;
+        }
+
+        if last.phase != self.flight.phase || last.on_ground != data.on_ground {
+            return true;
+        }
+
+        let moved_m = haversine_m(last.latitude, last.longitude, data.latitude, data.longitude);
+        if moved_m >= POSITION_REPORT_MIN_MOVE_METERS {
+            return true;
+        }
+
+        if data.ground_speed >= POSITION_REPORT_IDLE_GS_KTS || last.ground_speed >= POSITION_REPORT_IDLE_GS_KTS {
+            return true;
+        }
+
+        let altitude_changed = (data.altitude - last.altitude).abs() >= POSITION_REPORT_ALTITUDE_DELTA_FT;
+        let heading_changed = heading_delta_deg(data.heading, last.heading) >= POSITION_REPORT_HEADING_DELTA_DEG;
+        let fuel_changed = (data.fuel_on_board - last.fuel_on_board).abs() >= POSITION_REPORT_FUEL_DELTA_LBS;
+
+        altitude_changed || heading_changed || fuel_changed
     }
 
     pub fn handle_pause_state(&mut self, pause_flags: u32) -> Option<FlightEvent> {
@@ -672,6 +707,11 @@ fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let a = (dlat / 2.0).sin().powi(2)
         + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
     2.0 * R * a.sqrt().asin()
+}
+
+fn heading_delta_deg(a: f64, b: f64) -> f64 {
+    let diff = (a - b).rem_euclid(360.0).abs();
+    diff.min(360.0 - diff)
 }
 
 fn phase_change_description(from: FlightPhase, to: FlightPhase) -> String {

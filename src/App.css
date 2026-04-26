@@ -310,6 +310,92 @@ button {
   font-weight: 500;
 }
 
+.airport-chart-marker-shell {
+  border: 0;
+  background: transparent;
+}
+
+.airport-chart-marker {
+  position: relative;
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(214, 226, 238, 0.72);
+  border-radius: 999px;
+  background: rgba(7, 10, 13, 0.42);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.38),
+    0 0 14px rgba(164, 203, 230, 0.16);
+}
+
+.airport-chart-marker::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 999px;
+  background: rgba(228, 238, 247, 0.8);
+  box-shadow: 0 0 8px rgba(228, 238, 247, 0.42);
+}
+
+.airport-chart-marker.is-base {
+  border-color: rgba(251, 191, 36, 0.78);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 0 16px rgba(251, 191, 36, 0.24);
+}
+
+.airport-chart-marker.is-base::after {
+  background: rgba(251, 218, 132, 0.88);
+  box-shadow: 0 0 9px rgba(251, 191, 36, 0.48);
+}
+
+.airport-chart-marker-runway {
+  position: absolute;
+  left: 8px;
+  top: 2px;
+  z-index: 1;
+  width: 1.5px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(232, 241, 250, 0.82);
+  transform: rotate(42deg);
+  transform-origin: center;
+}
+
+.leaflet-tooltip.airport-chart-tooltip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(12, 14, 18, 0.7);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(10px) saturate(1.12);
+  -webkit-backdrop-filter: blur(10px) saturate(1.12);
+  color: #e8edf8;
+  padding: 6px 8px;
+}
+
+.leaflet-tooltip.airport-chart-tooltip::before {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+.airport-tooltip-grid {
+  display: grid;
+  gap: 2px;
+  min-width: 126px;
+  font-size: 10px;
+  line-height: 1.28;
+}
+
+.airport-tooltip-grid b {
+  color: #eef4fb;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.airport-tooltip-grid span {
+  color: #a8b2c0;
+}
+
 @media (max-width: 2560px), (max-height: 1600px) {
   body {
     -webkit-font-smoothing: antialiased;
