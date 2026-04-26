@@ -1,4 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback } from 'react';
 import { ChevronDown, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiRequest, ApiError } from '@/lib/api';
@@ -368,41 +369,22 @@ function DataPanel({
   );
 }
 
-function WeatherMetarBlock({ label, icao, metar }: { label: string; icao: string; metar: string | null }) {
-  const highlights = extractMetarHighlights(metar);
-
-  return (
-    <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</span>
-        <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
-      </div>
-      <div className="break-words font-mono text-[9px] leading-4 text-[#cbd5e1]">
-        {metar ?? 'METAR unavailable'}
-      </div>
-      {highlights.length > 0 ? (
-        <div className="mt-2 grid grid-cols-2 gap-1.5">
-          {highlights.slice(0, 4).map((item) => (
-            <div key={`${label}-${item.label}`} className="rounded-[7px] bg-white/[0.035] px-2 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
-              <div className="text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">{item.label}</div>
-              <div className="mt-0.5 truncate text-[9px] text-[#d9e2ef]" title={item.value}>{item.value}</div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function WeatherPanel({
   departureIcao,
   arrivalIcao,
   metar,
+  departureRunway,
+  arrivalRunway,
 }: {
   departureIcao: string;
   arrivalIcao: string;
   metar: AirportMetarState;
+  departureRunway?: string;
+  arrivalRunway?: string;
 }) {
+  const departureHighlights = extractWeatherSummary(metar.departure, departureRunway);
+  const arrivalHighlights = extractWeatherSummary(metar.arrival, arrivalRunway);
+
   return (
     <DataPanel
       title="Weather"
@@ -418,8 +400,8 @@ function WeatherPanel({
       className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
     >
       <div className="space-y-2">
-        <WeatherMetarBlock label="Departure" icao={departureIcao} metar={metar.departure} />
-        <WeatherMetarBlock label="Arrival" icao={arrivalIcao} metar={metar.arrival} />
+        <WeatherSummaryBlock label="Departure" icao={departureIcao} items={departureHighlights} />
+        <WeatherSummaryBlock label="Arrival" icao={arrivalIcao} items={arrivalHighlights} />
         {metar.error ? <div className="text-[9px] leading-3 text-rose-200/80">{metar.error}</div> : null}
         <div className="text-[8px] leading-3 text-[#687284]">METAR 每 5 分钟自动更新一次。</div>
       </div>
@@ -538,7 +520,9 @@ function TrackMap({
   simconnectStatus = 'disconnected',
   simconnectError = null,
   showAbortButton = false,
+  showFollowButton = true,
   onAbortFlight,
+  onFollowTrackStateChange,
 }: {
   points: PositionReport[];
   useUtcTime: boolean;
@@ -546,7 +530,9 @@ function TrackMap({
   simconnectStatus?: ConnectionStatus;
   simconnectError?: string | null;
   showAbortButton?: boolean;
+  showFollowButton?: boolean;
   onAbortFlight?: () => void;
+  onFollowTrackStateChange?: (controller: { focus: () => void; following: boolean }) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapTilerContainerRef = useRef<HTMLDivElement | null>(null);
@@ -561,16 +547,16 @@ function TrackMap({
   const [weatherEnabled, setWeatherEnabled] = useState(true);
   const [weatherOpacity, setWeatherOpacity] = useState(0.48);
   const [weatherTileUrl, setWeatherTileUrl] = useState<string | null>(null);
-  const [weatherFrameTime, setWeatherFrameTime] = useState<number | null>(null);
-  const [weatherLoading, setWeatherLoading] = useState(false);
-  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [, setWeatherFrameTime] = useState<number | null>(null);
+  const [, setWeatherLoading] = useState(false);
+  const [, setWeatherError] = useState<string | null>(null);
   const [windEnabled, setWindEnabled] = useState(false);
   const [windOpacity, setWindOpacity] = useState(50);
-  const [windLoading, setWindLoading] = useState(false);
+  const [, setWindLoading] = useState(false);
   const [windError, setWindError] = useState<string | null>(null);
   const [labelsEnabled, setLabelsEnabled] = useState(false);
   const [labelsOpacity, setLabelsOpacity] = useState(0.7);
-  const [labelsError, setLabelsError] = useState<string | null>(null);
+  const [, setLabelsError] = useState<string | null>(null);
   const [mapZoom, setMapZoom] = useState(4);
   const [weatherBlockedFromZoom, setWeatherBlockedFromZoom] = useState<number | null>(null);
   const followTrackRef = useRef(true);
@@ -579,7 +565,7 @@ function TrackMap({
   const shellClass = className
     ? cn('relative overflow-hidden', className)
     : 'relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]';
-  const focusCurrentTrack = () => {
+  const focusCurrentTrack = useCallback(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
     if (!map || !L) return;
@@ -592,7 +578,20 @@ function TrackMap({
       padding: [26, 26],
       maxZoom: 9,
     });
-  };
+  }, [followTrack, trackPoints]);
+
+  const activateFollowTrack = useCallback(() => {
+    followTrackRef.current = true;
+    setFollowTrack(true);
+    focusCurrentTrack();
+  }, [focusCurrentTrack]);
+
+  useEffect(() => {
+    onFollowTrackStateChange?.({
+      focus: activateFollowTrack,
+      following: followTrack,
+    });
+  }, [activateFollowTrack, followTrack, onFollowTrackStateChange]);
 
 
   useEffect(() => {
@@ -997,7 +996,7 @@ function TrackMap({
       <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] bg-black/45 px-2 py-1 font-mono text-[10px] text-[#c9d0db] backdrop-blur-sm">
         TRACK {validPointCount}/{points.length} PTS
       </div>
-      <div className="absolute right-14 top-3 z-[1200] flex max-w-[calc(100%-7rem)] items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
+      <div className="absolute right-3 top-3 z-[1200] flex max-w-[calc(100%-6rem)] items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
         <button
           type="button"
           onClick={() => setWeatherEnabled((value) => !value)}
@@ -1082,7 +1081,7 @@ function TrackMap({
           </>
         ) : null}
       </div>
-      <div className="pointer-events-none absolute right-14 top-[3.85rem] z-[1200] flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#cbd5e1] backdrop-blur-sm">
+      <div className="pointer-events-none absolute right-3 top-[3.85rem] z-[1200] flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#cbd5e1] backdrop-blur-sm">
         <span
           className={cn(
             'h-1.5 w-1.5 rounded-full',
@@ -1099,49 +1098,21 @@ function TrackMap({
         </span>
         {simconnectError ? <span className="max-w-[220px] truncate text-rose-200/80">{simconnectError}</span> : null}
       </div>
-      {weatherEnabled && (weatherLoading || weatherError || weatherFrameTime) ? (
-        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
-          {mapZoom >
-          (weatherBlockedFromZoom != null
-            ? Math.min(WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1)
-            : WEATHER_MAX_SUPPORTED_ZOOM)
-            ? `Weather: 当前缩放级别过高（>${weatherBlockedFromZoom != null ? Math.min(WEATHER_MAX_SUPPORTED_ZOOM, weatherBlockedFromZoom - 1) : WEATHER_MAX_SUPPORTED_ZOOM}），已临时隐藏`
-            : weatherLoading
-            ? 'Weather: 更新中...'
-            : weatherError
-              ? `Weather: ${weatherError}`
-              : weatherFrameTime
-                ? `Weather: ${new Date(weatherFrameTime).toLocaleTimeString('zh-CN', { hour12: false })}`
-                : 'Weather: --'}
-        </div>
+      {showFollowButton ? (
+        <button
+          type="button"
+          onClick={activateFollowTrack}
+          className={cn(
+            'absolute right-3 top-3 z-[1200] rounded-[8px] border px-2 py-1 backdrop-blur-sm transition-colors',
+            followTrack
+              ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
+              : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
+          )}
+          title={followTrack ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
+        >
+          <LocateFixed className="h-3.5 w-3.5" />
+        </button>
       ) : null}
-      {windEnabled && (windLoading || windError) ? (
-        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
-          {windLoading ? 'Wind: loading...' : `Wind: ${windError ?? '--'}`}
-        </div>
-      ) : null}
-      {labelsEnabled && labelsError ? (
-        <div className="pointer-events-none absolute right-14 top-[9.8rem] z-[1200] rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#9fb4ca] backdrop-blur-sm">
-          Labels: {labelsError}
-        </div>
-      ) : null}
-      <button
-        type="button"
-        onClick={() => {
-          followTrackRef.current = true;
-          setFollowTrack(true);
-          focusCurrentTrack();
-        }}
-        className={cn(
-          'absolute right-3 top-3 z-[1200] rounded-[8px] border px-2 py-1 backdrop-blur-sm transition-colors',
-          followTrack
-            ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
-            : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
-        )}
-        title={followTrack ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
-      >
-        <LocateFixed className="h-3.5 w-3.5" />
-      </button>
       {showAbortButton ? (
         <button
           type="button"
@@ -1474,6 +1445,25 @@ type MetarHighlight = {
   value: string;
 };
 
+function WeatherSummaryBlock({ label, icao, items }: { label: string; icao: string; items: MetarHighlight[] }) {
+  return (
+    <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</span>
+        <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {items.map((item) => (
+          <div key={`${label}-${item.label}`} className="rounded-[7px] bg-white/[0.035] px-2 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+            <div className="text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">{item.label}</div>
+            <div className="mt-0.5 truncate text-[9px] text-[#d9e2ef]" title={item.value}>{item.value}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 type AirportMetarState = {
   departure: string | null;
   arrival: string | null;
@@ -1604,10 +1594,21 @@ function extractMetarHighlights(rawMetar: string | null): MetarHighlight[] {
 
   if (wind) items.push({ label: '风', value: wind });
   if (visibility) items.push({ label: '能见度', value: visibility });
-  if (clouds) items.push({ label: '浜戦噺', value: clouds });
+  if (clouds) items.push({ label: '云量', value: clouds });
   if (weather) items.push({ label: '天气', value: weather });
   if (qnh) items.push({ label: '修压', value: qnh });
   return items;
+}
+
+function extractWeatherSummary(rawMetar: string | null, runway?: string): MetarHighlight[] {
+  const base = extractMetarHighlights(rawMetar);
+  const pick = (label: string, fallback: string) => base.find((item) => item.label === label)?.value || fallback;
+  return [
+    { label: '风', value: pick('风', '--') },
+    { label: '修压', value: pick('修压', '--') },
+    { label: '天气', value: pick('天气', '--') },
+    { label: '跑道', value: runway?.trim() ? runway.trim().toUpperCase() : '--' },
+  ];
 }
 
 type AirportLookupApiResponse = {
@@ -2113,6 +2114,8 @@ export function AcarsPage() {
   const [autoUploadCountdown, setAutoUploadCountdown] = useState(60);
   const [autoUploadCancelled, setAutoUploadCancelled] = useState(false);
   const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
+  const [trackFocusAction, setTrackFocusAction] = useState<(() => void) | null>(null);
+  const [trackFollowing, setTrackFollowing] = useState(true);
   const [arrivalAirportPosition, setArrivalAirportPosition] = useState<AirportPosition | null>(null);
   const [airportMetars, setAirportMetars] = useState<AirportMetarState>({
     departure: null,
@@ -2134,6 +2137,11 @@ export function AcarsPage() {
 
   const acarsState: 'empty' | 'waiting' | 'live' =
     !hasDispatchContext && !hasActiveSession ? 'empty' : debugReplayEnabled ? 'live' : !aircraftData ? 'waiting' : 'live';
+
+  const handleTrackFocusStateChange = useCallback((controller: { focus: () => void; following: boolean }) => {
+    setTrackFocusAction(() => controller.focus);
+    setTrackFollowing(controller.following);
+  }, []);
 
   useEffect(() => {
     const shouldLoad =
@@ -2492,6 +2500,7 @@ export function AcarsPage() {
     setUploadedPirepId(null);
     setAutoUploadCancelled(false);
     setAutoUploadCountdown(60);
+    navigate('/');
   };
 
   useEffect(() => {
@@ -2602,18 +2611,14 @@ export function AcarsPage() {
           useUtcTime={useUtcTime}
           simconnectStatus={status}
           simconnectError={error}
+          showFollowButton={false}
+          onFollowTrackStateChange={handleTrackFocusStateChange}
           className="h-full min-h-0 rounded-[12px] border-0 shadow-none"
         />
         <div className="pointer-events-none absolute inset-0 z-[1250] p-3 md:p-4">
           <div className="grid h-full min-h-0 gap-2.5 xl:grid-cols-[310px_minmax(0,1fr)]">
         <div className="pointer-events-auto min-h-0 overflow-hidden rounded-[12px] bg-transparent">
           <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-          <WeatherPanel
-            departureIcao={departureIcao}
-            arrivalIcao={arrivalIcao}
-            metar={airportMetars}
-          />
-
           <DataPanel
             title="Flight"
             action={
@@ -2662,6 +2667,14 @@ export function AcarsPage() {
               ) : null}
             </div>
           </DataPanel>
+
+          <WeatherPanel
+            departureIcao={departureIcao}
+            arrivalIcao={arrivalIcao}
+            metar={airportMetars}
+            departureRunway={dispatchedFlight?.departureRunway}
+            arrivalRunway={dispatchedFlight?.arrivalRunway}
+          />
 
           <DataPanel
             title="Dispatch Info"
@@ -2712,6 +2725,21 @@ export function AcarsPage() {
             </div>
           ) : (
             <>
+              {trackFocusAction ? (
+                <button
+                  type="button"
+                  onClick={trackFocusAction}
+                  className={cn(
+                    'pointer-events-auto mr-1 inline-flex self-end rounded-[8px] border px-2 py-1 text-[10px] backdrop-blur-sm transition-colors',
+                    trackFollowing
+                      ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
+                      : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
+                  )}
+                  title={trackFollowing ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
+                >
+                  <LocateFixed className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
               <JourneyProgressPanel
                 departureIcao={departureIcao}
                 arrivalIcao={arrivalIcao}

@@ -176,6 +176,8 @@ type SimbriefImportData = {
   generatedAtMs: number;
   departureIcao: string;
   arrivalIcao: string;
+  departureRunway: string;
+  arrivalRunway: string;
   aircraftType: string;
   registration: string;
   route: string;
@@ -396,6 +398,14 @@ function toDispatchedFlightFromApi(record: DispatchApiRecord): DispatchedFlight 
     createdAt: record.created_at || new Date().toISOString(),
     departureIcao,
     arrivalIcao,
+    departureRunway:
+      (typeof payloadForm.departureRunway === 'string' && payloadForm.departureRunway.trim()) ||
+      (typeof payload.departureRunway === 'string' && payload.departureRunway.trim()) ||
+      '',
+    arrivalRunway:
+      (typeof payloadForm.arrivalRunway === 'string' && payloadForm.arrivalRunway.trim()) ||
+      (typeof payload.arrivalRunway === 'string' && payload.arrivalRunway.trim()) ||
+      '',
     operators: operators.length > 0 ? operators : [operatorCode],
     estimatedTime:
       (typeof payloadForm.estimatedTime === 'string' && payloadForm.estimatedTime.trim()) ||
@@ -923,10 +933,70 @@ function parseSimbriefTimestamp(value: string | number | null | undefined) {
   return null;
 }
 
+function resolveSimbriefEstimatedTime(times: Record<string, unknown>, general: Record<string, unknown>, params: Record<string, unknown>, records: Array<Record<string, unknown>>) {
+  const directDuration =
+    parseDurationToHHMM(
+      (times.est_time_enroute as string | number | undefined) ??
+        (times.time_enroute as string | number | undefined) ??
+        (times.sched_time as string | number | undefined) ??
+        (times.block as string | number | undefined) ??
+        (times.est_block as string | number | undefined) ??
+        (general.est_time_enroute as string | number | undefined) ??
+        (general.time_enroute as string | number | undefined) ??
+        (general.sched_time as string | number | undefined) ??
+        (params.steh as string | number | undefined) ??
+        pickNestedString(records, [
+          'est_time_enroute',
+          'time_enroute',
+          'sched_time',
+          'block',
+          'est_block',
+          'block_time',
+          'flight_time',
+        ])
+    ) || '';
+
+  if (directDuration) return directDuration;
+
+  const scheduledOut =
+    parseSimbriefTimestamp(
+      (times.sched_out as string | number | undefined) ??
+        (times.sched_off as string | number | undefined) ??
+        (times.departure_time as string | number | undefined) ??
+        pickNestedString(records, ['sched_out', 'sched_off', 'departure_time', 'sched_dep'])
+    ) ?? null;
+  const scheduledIn =
+    parseSimbriefTimestamp(
+      (times.sched_in as string | number | undefined) ??
+        (times.sched_on as string | number | undefined) ??
+        (times.arrival_time as string | number | undefined) ??
+        pickNestedString(records, ['sched_in', 'sched_on', 'arrival_time', 'sched_arr'])
+    ) ?? null;
+
+  if (scheduledOut != null && scheduledIn != null && scheduledIn > scheduledOut) {
+    return formatMinutesAsHHMM(Math.round((scheduledIn - scheduledOut) / 60000)) || '';
+  }
+
+  const steh = Number.parseInt(typeof params.steh === 'string' ? params.steh : String(params.steh ?? ''), 10);
+  const stem = Number.parseInt(typeof params.stem === 'string' ? params.stem : String(params.stem ?? ''), 10);
+  if (Number.isFinite(steh) || Number.isFinite(stem)) {
+    return formatMinutesAsHHMM((Number.isFinite(steh) ? steh : 0) * 60 + (Number.isFinite(stem) ? stem : 0)) || '';
+  }
+
+  return '';
+}
+
+function normalizeRunwayText(value: string | null | undefined) {
+  const raw = value?.trim().toUpperCase() || '';
+  if (!raw) return '';
+  return raw.replace(/^RWY\s*/i, '').replace(/^RUNWAY\s*/i, '');
+}
+
 function extractSimbriefImportData(payload: unknown): SimbriefImportData | null {
   const root = toRecord(payload);
   const params = toRecord(root.params);
   const general = toRecord(root.general);
+  const times = toRecord(root.times);
   const origin = toRecord(root.origin);
   const destination = toRecord(root.destination);
   const aircraft = toRecord(root.aircraft);
@@ -941,6 +1011,20 @@ function extractSimbriefImportData(payload: unknown): SimbriefImportData | null 
     (typeof destination.icao_code === 'string' ? destination.icao_code : null) ||
       (typeof params.dest === 'string' ? params.dest : null) ||
       pickNestedString(records, ['dest', 'destination_icao', 'arrival_icao', 'icao_code'])
+  );
+  const departureRunway = normalizeRunwayText(
+    (typeof origin.plan_rwy === 'string' ? origin.plan_rwy : null) ||
+      (typeof origin.orig_rwy === 'string' ? origin.orig_rwy : null) ||
+      (typeof params.origrwy === 'string' ? params.origrwy : null) ||
+      (typeof params.orig_rwy === 'string' ? params.orig_rwy : null) ||
+      pickNestedString(records, ['plan_rwy', 'orig_rwy', 'origrwy', 'departure_runway'])
+  );
+  const arrivalRunway = normalizeRunwayText(
+    (typeof destination.plan_rwy === 'string' ? destination.plan_rwy : null) ||
+      (typeof destination.dest_rwy === 'string' ? destination.dest_rwy : null) ||
+      (typeof params.destrwy === 'string' ? params.destrwy : null) ||
+      (typeof params.dest_rwy === 'string' ? params.dest_rwy : null) ||
+      pickNestedString(records, ['dest_rwy', 'destrwy', 'arrival_runway'])
   );
   const aircraftType = normalizeAircraftType(
     (typeof aircraft.icaocode === 'string' ? aircraft.icaocode : null) ||
@@ -992,13 +1076,7 @@ function extractSimbriefImportData(payload: unknown): SimbriefImportData | null 
       .join('') ||
     'UNK';
   const flightNumber = normalizeFlightNumberWithOperator(rawFlightNumber, operator);
-  const estimatedTime =
-    parseDurationToHHMM(
-      (general.ete as string | number | undefined) ??
-        (general.est_time_enroute as string | number | undefined) ??
-        (params.ete as string | number | undefined) ??
-        pickNestedString(records, ['ete', 'est_time_enroute', 'flight_time', 'sched_time'])
-    ) || '';
+  const estimatedTime = resolveSimbriefEstimatedTime(times, general, params, records);
   const passengers = pickNestedNumber(records, ['pax_count', 'passengers', 'pax']) ?? 0;
   const cargoKgValue = pickNestedNumber(records, ['cargo', 'cargo_kg', 'cargo_weight', 'payload_cargo']);
   const cargoLbValue = pickNestedNumber(records, ['cargo_lb', 'cargo_lbs']);
@@ -1022,6 +1100,8 @@ function extractSimbriefImportData(payload: unknown): SimbriefImportData | null 
     generatedAtMs,
     departureIcao,
     arrivalIcao,
+    departureRunway,
+    arrivalRunway,
     aircraftType,
     registration,
     route,
@@ -4694,6 +4774,8 @@ export function HomePage() {
         createdAt: new Date().toISOString(),
         departureIcao: sheet.baseInfo.departureIcao,
         arrivalIcao: sheet.baseInfo.arrivalIcao,
+        departureRunway: imported.departureRunway,
+        arrivalRunway: imported.arrivalRunway,
         operators: sheet.baseInfo.operators,
         estimatedTime: imported.estimatedTime || sheet.baseInfo.estimatedTime,
         distanceNm: sheet.baseInfo.distanceNm,
@@ -4734,9 +4816,9 @@ export function HomePage() {
     const response = await apiRequest<DispatchCreateApi>('/api/dispatch/current', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
-      body: {
-        departure_icao: flight.departureIcao,
-        arrival_icao: flight.arrivalIcao,
+        body: {
+          departure_icao: flight.departureIcao,
+          arrival_icao: flight.arrivalIcao,
         flight_number: flight.selectedFlight.flightNumber,
         callsign: flight.selectedFlight.callsign,
         operator_code: flight.selectedFlight.operator,
@@ -4744,6 +4826,8 @@ export function HomePage() {
         aircraft_type: flight.selectedAircraftType,
         registration: flight.selectedRegistration,
         form: {
+          departureRunway: flight.departureRunway || '',
+          arrivalRunway: flight.arrivalRunway || '',
           operators: flight.operators,
           estimatedTime: flight.estimatedTime,
           distanceNm: flight.distanceNm,

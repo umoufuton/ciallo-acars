@@ -32,6 +32,8 @@ export interface DispatchedFlight {
   createdAt: string;
   departureIcao: string;
   arrivalIcao: string;
+  departureRunway?: string;
+  arrivalRunway?: string;
   operators: string[];
   estimatedTime: string;
   distanceNm: number;
