@@ -588,3 +588,17 @@ html[data-resolution-tier='hd'] [class*='text-[14px]'] {
 .maptiler-wind-overlay canvas {
   pointer-events: none !important;
 }
+
+.acars-leaflet-overlay,
+.acars-leaflet-overlay.leaflet-container,
+.acars-leaflet-overlay .leaflet-pane,
+.acars-leaflet-overlay .leaflet-map-pane,
+.acars-leaflet-overlay .leaflet-tile-pane,
+.acars-leaflet-overlay .leaflet-overlay-pane,
+.acars-leaflet-overlay .leaflet-shadow-pane,
+.acars-leaflet-overlay .leaflet-marker-pane,
+.acars-leaflet-overlay .leaflet-control-container,
+.acars-leaflet-overlay canvas,
+.acars-leaflet-overlay svg {
+  background: transparent !important;
+}
