@@ -17,30 +17,91 @@ import type { PublicPilot } from '@/types/auth';
 import type { ConnectionStatus } from '@/types/aircraft';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
+const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
 const PHASE_LABELS: Record<string, string> = {
   Preflight: '飞行前',
+  PREFLIGHT: '飞行前',
   PushingBack: '推出',
+  PUSHING_BACK: '推出',
   TaxiingOut: '滑出',
+  TAXIING_OUT: '滑出',
   TakingOff: '起飞',
+  TAKING_OFF: '起飞',
   Climbing: '爬升',
+  CLIMBING: '爬升',
   Cruising: '巡航',
+  CRUISING: '巡航',
   Descending: '下降',
+  DESCENDING: '下降',
   Approaching: '进近',
+  APPROACHING: '进近',
   TaxiingIn: '滑入',
+  TAXIING_IN: '滑入',
   Arriving: '到达',
+  ARRIVING: '到达',
 };
+
+function isArrivingPhase(phase: string | null | undefined) {
+  return phase === 'Arriving' || phase === 'ARRIVING' || phase === 'ARRIVED';
+}
+
+function readAcarsSummaryState(flightId: string | null | undefined) {
+  if (!flightId) return null;
+  try {
+    const raw = sessionStorage.getItem(ACARS_SUMMARY_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { flightId?: string; deadlineAt?: number; cancelled?: boolean };
+    if (parsed.flightId !== flightId) return null;
+    return {
+      deadlineAt: typeof parsed.deadlineAt === 'number' ? parsed.deadlineAt : null,
+      cancelled: parsed.cancelled === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAcarsSummaryState(flightId: string | null | undefined, state: { deadlineAt: number | null; cancelled: boolean }) {
+  if (!flightId) return;
+  try {
+    sessionStorage.setItem(
+      ACARS_SUMMARY_STATE_KEY,
+      JSON.stringify({
+        flightId,
+        deadlineAt: state.deadlineAt,
+        cancelled: state.cancelled,
+      })
+    );
+  } catch {
+    // ignore session storage failures
+  }
+}
+
+function clearAcarsSummaryState() {
+  try {
+    sessionStorage.removeItem(ACARS_SUMMARY_STATE_KEY);
+  } catch {
+    // ignore session storage failures
+  }
+}
 
 function phaseTone(phase: string) {
   switch (phase) {
     case 'Cruising':
+    case 'CRUISING':
       return 'border-emerald-300/10 bg-emerald-300/8 text-emerald-200/85';
     case 'Descending':
     case 'Approaching':
+    case 'DESCENDING':
+    case 'APPROACHING':
       return 'border-amber-200/10 bg-amber-200/8 text-amber-100/80';
     case 'TakingOff':
     case 'Climbing':
+    case 'TAKING_OFF':
+    case 'CLIMBING':
       return 'border-sky-200/10 bg-sky-200/8 text-sky-100/80';
     case 'Arriving':
+    case 'ARRIVING':
       return 'border-white/[0.05] bg-white/[0.05] text-[#d9dde4]';
     default:
       return 'border-white/[0.05] bg-white/[0.03] text-[#aab2be]';
@@ -217,7 +278,6 @@ function TerminalPanel({
   const autoUploadCancelled = false;
   const uploadingPirep = false;
   const autoUploadCountdown = 0;
-  const setAutoUploadCancelled = (_value: boolean) => {};
 
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = 0;
@@ -291,7 +351,7 @@ function TerminalPanel({
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button
-              onClick={() => setAutoUploadCancelled(true)}
+              onClick={() => {}}
               className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8cfd9] hover:bg-white/[0.06]"
             >
               暂不上传
@@ -2539,14 +2599,17 @@ export function AcarsPage() {
   const pilot = useAuthStore((state) => state.pilot);
   const timeDisplayMode = usePreferencesStore((state) => state.timeDisplayMode);
   const setTimeDisplayMode = usePreferencesStore((state) => state.setTimeDisplayMode);
+  const initialSummaryState = readAcarsSummaryState(flightData?.id);
   const [animatedKey, setAnimatedKey] = useState<string | null>(null);
-  const [showSummary, setShowSummary] = useState(false);
+  const [showSummary, setShowSummary] = useState(() => Boolean(flightData && !isTracking));
   const [uploadingPirep, setUploadingPirep] = useState(false);
   const [uploadMessage, setUploadMessage] = useState('');
   const [uploadSuccessModalOpen, setUploadSuccessModalOpen] = useState(false);
   const [uploadedPirepId, setUploadedPirepId] = useState<string | null>(null);
-  const [autoUploadCountdown, setAutoUploadCountdown] = useState(60);
-  const [autoUploadCancelled, setAutoUploadCancelled] = useState(false);
+  const [autoUploadCountdown, setAutoUploadCountdown] = useState(() =>
+    initialSummaryState?.deadlineAt ? Math.max(0, Math.ceil((initialSummaryState.deadlineAt - Date.now()) / 1000)) : 60
+  );
+  const [autoUploadCancelled, setAutoUploadCancelled] = useState(() => initialSummaryState?.cancelled ?? false);
   const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
   const [trackFocusAction, setTrackFocusAction] = useState<(() => void) | null>(null);
   const [trackFollowing, setTrackFollowing] = useState(true);
@@ -2560,6 +2623,7 @@ export function AcarsPage() {
     error: null,
   });
   const [debugMockSession, setDebugMockSession] = useState<DebugMockReplaySession | null>(null);
+  const [debugArrivingHold, setDebugArrivingHold] = useState(false);
   const previousEventCount = useRef(0);
   const autoStopInFlightRef = useRef(false);
   const useUtcTime = timeDisplayMode === 'utc';
@@ -2639,7 +2703,7 @@ export function AcarsPage() {
 
   const phase = displayedFlightData?.phase ?? 'Preflight';
   const telemetry = useMemo(() => {
-    const phaseLabel = phase === 'Arriving' ? 'ARRIVED' : (PHASE_LABELS[phase] ?? phase);
+    const phaseLabel = isArrivingPhase(phase) ? 'ARRIVED' : (PHASE_LABELS[phase] ?? phase);
     const latestPoint = displayedFlightData?.position_reports?.length
       ? displayedFlightData.position_reports[displayedFlightData.position_reports.length - 1]
       : null;
@@ -2774,19 +2838,26 @@ export function AcarsPage() {
 
   useEffect(() => {
     if (debugReplayEnabled) return;
-    if (!isTracking || !flightData || !aircraftData) return;
+    if (!isTracking || !flightData) return;
     if (autoStopInFlightRef.current) return;
 
-    const phaseReached = phase === 'Arriving' || phase === 'ARRIVED';
-    const gsReady = aircraftData.ground_speed <= 0.5;
-    const enginesReady = aircraftData.engines_running === 0;
-    if (!phaseReached || !gsReady || !enginesReady) return;
+    // The backend only enters Arriving after the aircraft is stopped on stand
+    // with engines shut down, so trust that terminal phase even if the live
+    // SimConnect snapshot is briefly stale or unavailable.
+    const phaseReached = isArrivingPhase(flightData.phase) || isArrivingPhase(phase);
+    if (!phaseReached) return;
+    if (debugArrivingHold) {
+      const timer = window.setTimeout(() => setDebugArrivingHold(false), 2000);
+      return () => window.clearTimeout(timer);
+    }
 
     autoStopInFlightRef.current = true;
     void (async () => {
       try {
         const stoppedData = await stopFlight();
         if (stoppedData) {
+          const deadlineAt = Date.now() + 60_000;
+          writeAcarsSummaryState(stoppedData.id, { deadlineAt, cancelled: false });
           setShowSummary(true);
           setAutoUploadCountdown(60);
           setAutoUploadCancelled(false);
@@ -2795,7 +2866,7 @@ export function AcarsPage() {
         autoStopInFlightRef.current = false;
       }
     })();
-  }, [aircraftData, debugReplayEnabled, flightData, isTracking, phase, stopFlight]);
+  }, [debugArrivingHold, debugReplayEnabled, flightData, isTracking, phase, stopFlight]);
 
   const handleUploadPirep = async () => {
     if (!flightData) {
@@ -2843,6 +2914,7 @@ export function AcarsPage() {
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
+      clearAcarsSummaryState();
       clearDispatch();
       if (response.current_airport_icao) {
         setCurrentAirportIcao(response.current_airport_icao);
@@ -2891,6 +2963,7 @@ export function AcarsPage() {
 
   const handleCloseUploadSuccessModal = () => {
     setUploadSuccessModalOpen(false);
+    clearAcarsSummaryState();
     clearSession();
     if (uploadedPirepId) {
       try {
@@ -2928,6 +3001,7 @@ export function AcarsPage() {
     }
     clearSession();
     clearDispatch();
+    clearAcarsSummaryState();
     setShowSummary(false);
     setUploadMessage('');
     if (!authToken) setUploadMessage('');
@@ -2938,10 +3012,28 @@ export function AcarsPage() {
     navigate('/');
   };
 
+  const handleDebugArriving = () => {
+    if (debugReplayEnabled || !isTracking || !flightData) return;
+    if (autoStopInFlightRef.current) return;
+    setUploadMessage('');
+    setDebugArrivingHold(true);
+    void (async () => {
+      try {
+        await invoke('debug_force_arriving');
+        await refreshStatus();
+      } catch (error) {
+        setDebugArrivingHold(false);
+        const detail = error instanceof Error ? error.message : String(error);
+        setUploadMessage(`DEBUG ARRIVING 失败：${detail}`);
+      }
+    })();
+  };
+
   useEffect(() => {
     if (!uploadSuccessModalOpen) return;
     const timer = window.setTimeout(() => {
       setUploadSuccessModalOpen(false);
+      clearAcarsSummaryState();
       clearSession();
       if (uploadedPirepId) {
         try {
@@ -2958,10 +3050,22 @@ export function AcarsPage() {
   const summaryVisible = !!flightData && !isTracking && showSummary;
 
   useEffect(() => {
-    if (!summaryVisible) return;
-    setAutoUploadCountdown(60);
-    setAutoUploadCancelled(false);
-  }, [summaryVisible]);
+    if (!flightData || isTracking || showSummary) return;
+    setShowSummary(true);
+    const stored = readAcarsSummaryState(flightData.id);
+    if (stored?.cancelled) {
+      setAutoUploadCancelled(true);
+      return;
+    }
+    if (stored?.deadlineAt) {
+      setAutoUploadCountdown(Math.max(0, Math.ceil((stored.deadlineAt - Date.now()) / 1000)));
+    }
+  }, [flightData, isTracking, showSummary]);
+
+  const handleCancelAutoUpload = () => {
+    setAutoUploadCancelled(true);
+    writeAcarsSummaryState(flightData?.id, { deadlineAt: null, cancelled: true });
+  };
 
   useEffect(() => {
     if (!summaryVisible || autoUploadCancelled || uploadingPirep || uploadSuccessModalOpen) return;
@@ -3023,7 +3127,7 @@ export function AcarsPage() {
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button
-              onClick={() => setAutoUploadCancelled(true)}
+              onClick={handleCancelAutoUpload}
               className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8cfd9] hover:bg-white/[0.06]"
             >
               暂不上传
@@ -3087,13 +3191,24 @@ export function AcarsPage() {
             title="Flight"
             action={
               displayedTracking || Boolean(displayedFlightData) ? (
-                <button
-                  type="button"
-                  onClick={() => setTerminateConfirmOpen(true)}
-                  className="pointer-events-auto rounded-[7px] border border-rose-300/25 bg-rose-300/12 px-2 py-0.5 text-[10px] text-rose-100 transition-colors hover:bg-rose-300/18"
-                >
-                  终止本次航班
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {isTracking && !debugReplayEnabled ? (
+                    <button
+                      type="button"
+                      onClick={handleDebugArriving}
+                      className="pointer-events-auto rounded-[7px] border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[10px] text-cyan-100 transition-colors hover:bg-cyan-300/16"
+                    >
+                      DEBUG ARRIVING
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setTerminateConfirmOpen(true)}
+                    className="pointer-events-auto rounded-[7px] border border-rose-300/25 bg-rose-300/12 px-2 py-0.5 text-[10px] text-rose-100 transition-colors hover:bg-rose-300/18"
+                  >
+                    终止本次航班
+                  </button>
+                </div>
               ) : null
             }
             className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"

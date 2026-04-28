@@ -6,13 +6,18 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use flight::tracker::FlightTracker;
+use models::flight_event::{EventKind, EventPayload, FlightEvent};
+use models::flight_phase::FlightPhase;
 use models::flight::NetworkType;
 use ::simconnect::SimConnector;
 use reqwest::Method;
 use reqwest::Response;
+use tauri::{Emitter, Manager};
 
 const DEFAULT_BACKEND_API_BASE_URL: &str = "https://api.virtualcca.org/api";
 
@@ -169,6 +174,66 @@ struct AircraftSearchRecord {
 struct ApiProxyResponse {
     status: u16,
     body: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BinaryProbeResponse {
+    status: u16,
+    content_type: Option<String>,
+    content_length: Option<u64>,
+    first_bytes_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PreferencesStorePayload {
+    #[serde(default)]
+    time_mode_by_user: BTreeMap<String, String>,
+    #[serde(default)]
+    simbrief_username_by_user: BTreeMap<String, String>,
+}
+
+fn preferences_store_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let mut path = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("Failed to resolve app data directory: {err}"))?;
+    path.push("preferences.json");
+    Ok(path)
+}
+
+#[tauri::command]
+fn load_preferences_store(
+    app_handle: tauri::AppHandle,
+) -> Result<Option<PreferencesStorePayload>, String> {
+    let path = preferences_store_path(&app_handle)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let raw = fs::read_to_string(&path)
+        .map_err(|err| format!("Failed to read preferences store: {err}"))?;
+    let payload = serde_json::from_str::<PreferencesStorePayload>(&raw)
+        .map_err(|err| format!("Failed to parse preferences store: {err}"))?;
+    Ok(Some(payload))
+}
+
+#[tauri::command]
+fn save_preferences_store(
+    app_handle: tauri::AppHandle,
+    payload: PreferencesStorePayload,
+) -> Result<(), String> {
+    let path = preferences_store_path(&app_handle)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Failed to create preferences directory: {err}"))?;
+    }
+
+    let raw = serde_json::to_string_pretty(&payload)
+        .map_err(|err| format!("Failed to serialize preferences store: {err}"))?;
+    fs::write(path, raw).map_err(|err| format!("Failed to write preferences store: {err}"))?;
+    Ok(())
 }
 
 fn format_reqwest_error(err: &reqwest::Error) -> String {
@@ -387,6 +452,32 @@ fn stop_flight(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, S
 fn get_flight_status(state: tauri::State<'_, AppState>) -> Option<serde_json::Value> {
     let tracker = state.flight_tracker.lock();
     tracker.as_ref().and_then(|t| serde_json::to_value(&t.flight).ok())
+}
+
+#[tauri::command]
+fn debug_force_arriving(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let mut tracker = state.flight_tracker.lock();
+    let tracker = tracker.as_mut().ok_or_else(|| "No flight in progress".to_string())?;
+    let from = tracker.flight.phase;
+    let to = FlightPhase::Arriving;
+    let now = chrono::Utc::now();
+
+    tracker.flight.phase = to;
+    tracker.flight.actual_in = Some(now);
+
+    let event = FlightEvent::new(
+        EventKind::PhaseChange,
+        "Engines shut down; aircraft on stand.",
+        now,
+        EventPayload::PhaseChange { from, to },
+    );
+    tracker.flight.events.push(event.clone());
+    let _ = app_handle.emit("flight-event", &event);
+
+    serde_json::to_value(&tracker.flight).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -757,6 +848,88 @@ async fn api_request(
     Ok(ApiProxyResponse { status, body })
 }
 
+#[tauri::command]
+async fn probe_binary_url(
+    method: String,
+    url: String,
+    headers: Option<BTreeMap<String, String>>,
+) -> Result<BinaryProbeResponse, String> {
+    let method = Method::from_bytes(method.trim().as_bytes())
+        .map_err(|err| format!("Invalid HTTP method: {err}"))?;
+
+    async fn send_once(
+        client: &reqwest::Client,
+        method: &Method,
+        url: &str,
+        headers: &Option<BTreeMap<String, String>>,
+    ) -> Result<Response, reqwest::Error> {
+        let mut request = client.request(method.clone(), url);
+
+        if let Some(headers_map) = headers {
+            for (key, value) in headers_map {
+                request = request.header(key, value);
+            }
+        }
+
+        request.send().await
+    }
+
+    let default_client = reqwest::Client::builder()
+        .build()
+        .map_err(|err| format!("Failed to create HTTP client: {err}"))?;
+
+    let response = match send_once(&default_client, &method, &url, &headers).await {
+        Ok(response) => response,
+        Err(primary_error) => {
+            let insecure_client = reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|builder_error| {
+                    format!(
+                        "Binary probe failed: {primary_error}; fallback client build failed: {builder_error}"
+                    )
+                })?;
+
+            send_once(&insecure_client, &method, &url, &headers)
+                .await
+                .map_err(|fallback_error| {
+                    format!(
+                        "Binary probe failed: {}; fallback request failed: {}; method={}; url={url}",
+                        format_reqwest_error(&primary_error),
+                        format_reqwest_error(&fallback_error),
+                        method
+                    )
+                })?
+        }
+    };
+
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let content_length = response.content_length();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("Failed to read binary response body: {err}"))?;
+
+    let first_bytes_hex = bytes
+        .iter()
+        .take(16)
+        .map(|value| format!("{value:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    Ok(BinaryProbeResponse {
+        status,
+        content_type,
+        content_length,
+        first_bytes_hex,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState {
@@ -777,6 +950,7 @@ pub fn run() {
             start_flight,
             stop_flight,
             get_flight_status,
+            debug_force_arriving,
             lookup_airport,
             lookup_airport_by_location_id,
             lookup_route_base_info,
@@ -784,6 +958,9 @@ pub fn run() {
             lookup_aircraft_by_fleet_sources,
             get_backend_api_base_url,
             api_request,
+            probe_binary_url,
+            load_preferences_store,
+            save_preferences_store,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
