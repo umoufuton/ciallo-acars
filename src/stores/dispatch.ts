@@ -29,6 +29,33 @@ export interface DispatchBaseInfo {
 export interface DispatchedFlight {
   id: string;
   dispatchId?: number;
+  localOnly?: boolean;
+  localDepartureAirport?: {
+    icao: string;
+    iata: string | null;
+    name: string;
+    latitude: number | null;
+    longitude: number | null;
+    category: string | null;
+    countryName: string | null;
+    isBase: boolean;
+  };
+  localArrivalAirport?: {
+    icao: string;
+    iata: string | null;
+    name: string;
+    latitude: number | null;
+    longitude: number | null;
+    category: string | null;
+    countryName: string | null;
+    isBase: boolean;
+  };
+  localPlannedDepartureTime?: string;
+  localPlannedArrivalTime?: string;
+  localZfwKg?: number;
+  localFuelKg?: number;
+  localTakeoffWeightKg?: number;
+  accountAircraftId?: number;
   createdAt: string;
   departureIcao: string;
   arrivalIcao: string;
