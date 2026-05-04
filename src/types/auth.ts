@@ -22,6 +22,50 @@ export type PublicPilot = {
   last_login_at: string | null;
 };
 
+export type AccountContext = {
+  id: number;
+  username: string;
+  email: string | null;
+  email_verified_at: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AirlineContext = {
+  id: number;
+  code: string;
+  name: string;
+  api_base_url: string | null;
+  jwks_url: string | null;
+  status: string;
+  capabilities: unknown;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AirlineMembershipContext = {
+  id: number;
+  account_id: number;
+  airline_id: number;
+  legacy_pilot_id: number | null;
+  airline_pilot_id: string | null;
+  callsign: string | null;
+  rank_id: number | null;
+  honorary_rank_id: number | null;
+  prefer_honorary_rank: boolean;
+  hub_id: number | null;
+  location_id: number | null;
+  current_airport_icao: string | null;
+  status: string;
+  profile_payload: unknown | null;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+  airline: AirlineContext | null;
+};
+
 export type PrecheckResponse = {
   exists: boolean;
   hasPassword: boolean;
@@ -34,6 +78,8 @@ export type LoginResponse = {
   token: string;
   expiresInSeconds: number;
   pilot: PublicPilot;
+  account?: AccountContext;
+  memberships?: AirlineMembershipContext[];
 };
 
 export type RegisterResponse = LoginResponse;
@@ -57,6 +103,8 @@ export type ExternalOauthPollResponse =
 
 export type AuthMeResponse = {
   pilot: PublicPilot;
+  account?: AccountContext;
+  memberships?: AirlineMembershipContext[];
 };
 
 export type SendEmailVerificationCodeResponse = {

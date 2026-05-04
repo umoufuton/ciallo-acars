@@ -8,6 +8,16 @@ import { usePreferencesStore } from '@/stores/preferences';
 import type { FlightEvent, PositionReport } from '@/stores/flight';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
+const REPORT_PANEL_CLASS = 'rounded-[6px] border border-[#2A2B2B] bg-[#161616] p-3 shadow-none';
+const REPORT_CELL_CLASS = 'rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5';
+const REPORT_LABEL_CLASS = 'text-[9px] uppercase tracking-[0.16em] text-[#888888]';
+const REPORT_SECTION_LABEL_CLASS = 'text-[10px] uppercase tracking-[0.2em] text-[#888888]';
+const REPORT_VALUE_CLASS = 'font-mono text-[#FEFEFE]';
+const LIST_PANEL_CLASS = 'overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none';
+const LIST_INPUT_CLASS =
+  'h-9 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2.5 text-[11px] text-[#FEFEFE] outline-none transition-colors duration-150 ease-out placeholder:text-[#888888]/55 focus:border-[#FF6363]/70';
+const LIST_BUTTON_CLASS =
+  'inline-flex items-center justify-center rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2.5 py-1 text-[11px] text-[#FEFEFE]/85 transition-colors duration-150 ease-out hover:border-[#444] hover:bg-[#1C1C1C] disabled:cursor-not-allowed disabled:opacity-50';
 
 type LeafletModule = typeof import('leaflet');
 
@@ -202,9 +212,9 @@ function statusTone(status: string | null | undefined): string {
     return 'border-emerald-300/10 bg-emerald-300/8 text-emerald-200/85';
   }
   if (normalized.includes('REJECTED') || normalized.includes('FAILED')) {
-    return 'border-rose-300/10 bg-rose-300/8 text-rose-200/85';
+    return 'border-[#FF6363]/20 bg-[#FF6363]/10 text-rose-200/85';
   }
-  return 'border-white/[0.08] bg-white/[0.03] text-[#aeb6c2]';
+  return 'border-[#2A2B2B] bg-[#0A0A0A] text-[#FEFEFE]/70';
 }
 
 function altitudeColor(altitude: number, minAltitude: number, maxAltitude: number): string {
@@ -455,7 +465,7 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
   }, [mapReadyTick, trackPoints, useUtcTime]);
 
   return (
-    <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+    <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
       <div ref={containerRef} className="h-full w-full" />
       <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] bg-black/45 px-2 py-1 font-mono text-[10px] text-[#c9d0db] backdrop-blur-sm">
         TRACK {trackPoints.length} PTS
@@ -557,11 +567,11 @@ function ReadonlyFlightReport(props: {
     <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
       <div className="flex min-h-0 flex-col gap-3">
         {trackState.loading ? (
-          <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-            <div className="flex h-full items-center justify-center text-[12px] text-[#8b93a1]">Loading track...</div>
+          <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
+            <div className="flex h-full items-center justify-center text-[12px] text-[#888888]">Loading track...</div>
           </section>
         ) : trackState.error ? (
-          <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+          <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
             <div className="flex h-full items-center justify-center px-4 text-center text-[12px] text-rose-200/85">
               {trackState.error}
             </div>
@@ -570,48 +580,56 @@ function ReadonlyFlightReport(props: {
           <TrackMap points={trackPoints ?? []} useUtcTime={useUtcTime} />
         )}
 
-        <section className="h-[44%] min-h-[250px] rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+        <section className={`h-[44%] min-h-[250px] ${REPORT_PANEL_CLASS}`}>
           <div className="mb-2">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Flight Profile</div>
-            <div className="text-[11px] text-[#a7afbc]">Altitude and ground speed</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>Flight Profile</div>
+            <div className="text-[11px] text-[#888888]">Altitude and ground speed</div>
           </div>
           <div className="h-[calc(100%-26px)]">
             {trackState.loading ? (
-              <div className="flex h-full items-center justify-center text-[12px] text-[#8b93a1]">
+              <div className="flex h-full items-center justify-center text-[12px] text-[#888888]">
                 Loading profile...
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData}>
-                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                  <CartesianGrid stroke="#2A2B2B" vertical={false} />
                   <XAxis
                     dataKey="time"
-                    tick={{ fill: '#7c8492', fontSize: 10 }}
+                    tick={{ fill: '#888888', fontSize: 10 }}
                     tickLine={false}
-                    axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
+                    axisLine={{ stroke: '#2A2B2B' }}
                     minTickGap={24}
                   />
                   <YAxis
                     yAxisId="left"
-                    tick={{ fill: '#7c8492', fontSize: 10 }}
+                    tick={{ fill: '#888888', fontSize: 10 }}
                     tickLine={false}
-                    axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
+                    axisLine={{ stroke: '#2A2B2B' }}
                     width={42}
                   />
                   <YAxis
                     yAxisId="right"
                     orientation="right"
-                    tick={{ fill: '#7c8492', fontSize: 10 }}
+                    tick={{ fill: '#888888', fontSize: 10 }}
                     tickLine={false}
-                    axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
+                    axisLine={{ stroke: '#2A2B2B' }}
                     width={42}
                   />
-                  <Tooltip />
+                  <Tooltip
+                    contentStyle={{
+                      background: '#0A0A0A',
+                      border: '1px solid #2A2B2B',
+                      borderRadius: '6px',
+                      color: '#FEFEFE',
+                      fontSize: '11px',
+                    }}
+                  />
                   <Line
                     yAxisId="left"
                     type="monotone"
                     dataKey="altitude"
-                    stroke="rgba(96,165,250,0.95)"
+                    stroke="#FF6363"
                     strokeWidth={1.8}
                     dot={false}
                     name="Altitude(ft)"
@@ -620,7 +638,7 @@ function ReadonlyFlightReport(props: {
                     yAxisId="right"
                     type="monotone"
                     dataKey="groundSpeed"
-                    stroke="rgba(248,113,113,0.92)"
+                    stroke="#888888"
                     strokeWidth={1.6}
                     dot={false}
                     name="GS(kts)"
@@ -633,121 +651,121 @@ function ReadonlyFlightReport(props: {
       </div>
 
       <div className="flex min-h-0 flex-col gap-3">
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Information</div>
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Information</div>
           {infoState.error ? (
-            <div className="mt-2 rounded-[8px] bg-rose-300/8 px-2 py-2 text-[10px] text-rose-200/85">
+            <div className="mt-2 rounded-[6px] border border-[#FF6363]/20 bg-[#FF6363]/8 px-2 py-2 text-[10px] text-rose-200/85">
               {infoState.error}
             </div>
           ) : null}
-          <div className="mt-2 grid gap-1 text-[11px] text-[#a7afbc]">
+          <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Pilot</span>
-              <span className="font-mono text-[#e5e7eb]">{pilotName || '--'}</span>
+              <span>Pilot</span>
+              <span className={REPORT_VALUE_CLASS}>{pilotName || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Callsign</span>
-              <span className="font-mono text-[#e5e7eb]">{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
+              <span>Callsign</span>
+              <span className={REPORT_VALUE_CLASS}>{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Flight</span>
-              <span className="font-mono text-[#e5e7eb]">{effectiveSummary.flight_number || '--'}</span>
+              <span>Flight</span>
+              <span className={REPORT_VALUE_CLASS}>{effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Route</span>
-              <span className="font-mono text-[#e5e7eb]">{summarizeRoute(effectiveSummary)}</span>
+              <span>Route</span>
+              <span className={REPORT_VALUE_CLASS}>{summarizeRoute(effectiveSummary)}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Aircraft</span>
-              <span className="font-mono text-[#e5e7eb]">{aircraftDisplay}</span>
+              <span>Aircraft</span>
+              <span className={REPORT_VALUE_CLASS}>{aircraftDisplay}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Network</span>
-              <span className="font-mono text-[#e5e7eb]">{effectiveSummary.network || '--'}</span>
+              <span>Network</span>
+              <span className={REPORT_VALUE_CLASS}>{effectiveSummary.network || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Submitted</span>
-              <span className="font-mono text-[#e5e7eb]">
+              <span>Submitted</span>
+              <span className={REPORT_VALUE_CLASS}>
                 {formatDateTime(effectiveSummary.source_created_at || effectiveSummary.created_at, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
               </span>
             </div>
           </div>
         </section>
 
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Metrics</div>
-          <div className="mt-2 grid gap-2 text-[11px] text-[#a7afbc]">
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Flight Time</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(totalSeconds ?? effectiveSummary.flight_length)}</div>
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Metrics</div>
+          <div className="mt-2 grid gap-2 text-[11px] text-[#888888]">
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Flight Time</div>
+              <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>{formatDuration(totalSeconds ?? effectiveSummary.flight_length)}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Block Time</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(blockSeconds ?? effectiveSummary.block_length)}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Block Time</div>
+              <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>{formatDuration(blockSeconds ?? effectiveSummary.block_length)}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Distance</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Distance</div>
+              <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>
                 {effectiveSummary.flight_distance == null ? '--' : `${Math.round(effectiveSummary.flight_distance)} nm`}
               </div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Landing</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Landing</div>
+              <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>
                 {effectiveSummary.landing_rate == null ? '--' : `${Math.round(effectiveSummary.landing_rate)} fpm`}
               </div>
             </div>
           </div>
         </section>
 
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Route</div>
-          <div className="mt-2 grid gap-1 text-[11px] text-[#a7afbc]">
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Route</div>
+          <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Departure</span>
-              <span className="text-right text-[#e5e7eb]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
+              <span>Departure</span>
+              <span className="text-right text-[#FEFEFE]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Arrival</span>
-              <span className="text-right text-[#e5e7eb]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
+              <span>Arrival</span>
+              <span className="text-right text-[#FEFEFE]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Callsign</span>
-              <span className="font-mono text-[#e5e7eb]">{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
+              <span>Callsign</span>
+              <span className={REPORT_VALUE_CLASS}>{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Flight Number</span>
-              <span className="font-mono text-[#e5e7eb]">{effectiveSummary.flight_number || '--'}</span>
+              <span>Flight Number</span>
+              <span className={REPORT_VALUE_CLASS}>{effectiveSummary.flight_number || '--'}</span>
             </div>
           </div>
-          <div className="mt-2 rounded-[8px] border border-white/[0.07] bg-[#121212] px-2 py-1.5 text-[10px] leading-4 text-[#c1c7d2]">
+          <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5 text-[10px] leading-4 text-[#FEFEFE]/80">
             {routeText}
           </div>
         </section>
 
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+        <section className={REPORT_PANEL_CLASS}>
           <div className="flex items-center justify-between">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Log</div>
-            <div className="font-mono text-[10px] text-[#7b8390]">{sortedEvents.length} entries</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>Log</div>
+            <div className="font-mono text-[10px] text-[#888888]">{sortedEvents.length} entries</div>
           </div>
           {logState.loading ? (
-            <div className="mt-2 rounded-[8px] bg-[#121212] px-2 py-2 text-[10px] text-[#8e96a3]">Loading log...</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">Loading log...</div>
           ) : logState.error ? (
-            <div className="mt-2 rounded-[8px] bg-[#121212] px-2 py-2 text-[10px] text-rose-200/85">{logState.error}</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-rose-200/85">{logState.error}</div>
           ) : sortedEvents.length === 0 ? (
-            <div className="mt-2 rounded-[8px] bg-[#121212] px-2 py-2 text-[10px] text-[#8e96a3]">No log entries</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">No log entries</div>
           ) : (
-            <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[8px] border border-white/[0.07] bg-[#121212] px-2 py-1.5">
+            <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5">
               {sortedEvents.map((event, index) => (
                 <div key={`${event.timestamp}-${event.kind}-${index}`} className="relative pl-4">
-                  <div className="absolute bottom-0 left-[4px] top-0 w-px bg-white/[0.09]" />
-                  <span className="absolute left-0 top-[8px] h-2 w-2 rounded-full border border-sky-300/25 bg-sky-300/55" />
+                  <div className="absolute bottom-0 left-[4px] top-0 w-px bg-[#2A2B2B]" />
+                  <span className="absolute left-0 top-[8px] h-2 w-2 rounded-full border border-[#FF6363]/40 bg-[#FF6363]/70" />
                   <div className={`pb-2 ${index < sortedEvents.length - 1 ? 'mb-1' : ''}`}>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-[#9ba3b0]">{event.kind}</span>
-                      <span className="font-mono text-[10px] text-[#6f7784]">{formatDateTime(event.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</span>
+                      <span className="font-mono text-[10px] text-[#FEFEFE]/80">{event.kind}</span>
+                      <span className="font-mono text-[10px] text-[#888888]">{formatDateTime(event.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</span>
                     </div>
-                    <div className="mt-0.5 text-[10px] leading-4 text-[#d1d7e2]">{event.description}</div>
+                    <div className="mt-0.5 text-[10px] leading-4 text-[#FEFEFE]/75">{event.description}</div>
                   </div>
                 </div>
               ))}
@@ -1057,14 +1075,14 @@ export function PirepsPage() {
                   setTrackPoints(null);
                   setEvents(null);
                 }}
-                className="inline-flex items-center gap-1 rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-2 py-1 text-[11px] text-[#c6ceda] hover:bg-white/[0.05]"
+              className={LIST_BUTTON_CLASS}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back
               </button>
               <div>
-                <p className="text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">PIREP DETAIL</p>
-                <p className="mt-1 text-[13px] text-[#e5e7eb]">{selectedRow.callsign || selectedRow.flight_number || '--'}</p>
+                <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">PIREP DETAIL</p>
+                <p className="mt-1 font-mono text-[13px] text-[#FEFEFE]">{selectedRow.callsign || selectedRow.flight_number || '--'}</p>
               </div>
             </div>
             <span
@@ -1092,50 +1110,50 @@ export function PirepsPage() {
         <>
           <div className="mb-2.5 flex items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">PIREPS</p>
-              <h1 className="mt-1 text-[18px] font-medium text-[#e5e7eb]">Flight Reports</h1>
-              <p className="mt-1 text-[11px] text-[#8b93a1]">View historical flights</p>
+              <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">PIREPS</p>
+              <h1 className="mt-1 text-[18px] font-medium text-[#FEFEFE]">Flight Reports</h1>
+              <p className="mt-1 text-[11px] text-[#888888]">View historical flights</p>
             </div>
 
             <button
               onClick={() => void fetchList(true)}
               disabled={refreshing || loading}
-              className="inline-flex items-center gap-1 rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-2 py-1 text-[11px] text-[#c6ceda] hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-60"
+              className={LIST_BUTTON_CLASS}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               Refresh
             </button>
           </div>
 
-          <section className="overflow-hidden rounded-[10px] bg-[#161616] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-            <div className="border-b border-white/[0.05] bg-[#171717] px-3 py-3">
+          <section className={LIST_PANEL_CLASS}>
+            <div className="border-b border-[#2A2B2B] bg-[#161616] px-4 py-4">
               <div className="grid gap-2.5 md:grid-cols-12">
                 <label className="flex flex-col gap-1 md:col-span-3">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#6b7280]">Departure</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Departure</span>
                   <input
                     value={filterDeparture}
                     onChange={(event) => setFilterDeparture(event.target.value.toUpperCase())}
                     placeholder="ICAO"
-                    className="h-9 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 font-mono text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                    className={`${LIST_INPUT_CLASS} font-mono`}
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-3">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#6b7280]">Arrival</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Arrival</span>
                   <input
                     value={filterArrival}
                     onChange={(event) => setFilterArrival(event.target.value.toUpperCase())}
                     placeholder="ICAO"
-                    className="h-9 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 font-mono text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                    className={`${LIST_INPUT_CLASS} font-mono`}
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-2">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#6b7280]">Status</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Status</span>
                   <select
                     value={filterStatus}
                     onChange={(event) => setFilterStatus(event.target.value)}
-                    className="h-9 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                    className={LIST_INPUT_CLASS}
                   >
                     <option value="ALL">All</option>
                     {statusOptions.map((status) => (
@@ -1147,42 +1165,42 @@ export function PirepsPage() {
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-4">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#6b7280]">Landing Rate (fpm)</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Landing Rate (fpm)</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
                       value={filterLandingMin}
                       onChange={(event) => setFilterLandingMin(event.target.value)}
                       placeholder="min"
-                      className="h-9 min-w-0 flex-1 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 font-mono text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                      className={`${LIST_INPUT_CLASS} min-w-0 flex-1 font-mono`}
                     />
                     <input
                       type="number"
                       value={filterLandingMax}
                       onChange={(event) => setFilterLandingMax(event.target.value)}
                       placeholder="max"
-                      className="h-9 min-w-0 flex-1 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 font-mono text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                      className={`${LIST_INPUT_CLASS} min-w-0 flex-1 font-mono`}
                     />
                   </div>
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-9">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#6b7280]">Time Range</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Time Range</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="datetime-local"
                       value={filterTimeFrom}
                       max={filterTimeTo || undefined}
                       onChange={(event) => setFilterTimeFrom(event.target.value)}
-                      className="h-9 min-w-0 flex-1 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                      className={`${LIST_INPUT_CLASS} min-w-0 flex-1`}
                     />
-                    <span className="text-[11px] text-[#6b7280]">to</span>
+                    <span className="font-mono text-[11px] text-[#888888]">to</span>
                     <input
                       type="datetime-local"
                       value={filterTimeTo}
                       min={filterTimeFrom || undefined}
                       onChange={(event) => setFilterTimeTo(event.target.value)}
-                      className="h-9 min-w-0 flex-1 rounded-[8px] border border-white/[0.08] bg-[#141414] px-2.5 text-[11px] text-[#d5dbe5] outline-none focus:border-white/[0.18]"
+                      className={`${LIST_INPUT_CLASS} min-w-0 flex-1`}
                     />
                   </div>
                 </label>
@@ -1198,11 +1216,11 @@ export function PirepsPage() {
                       setFilterLandingMin('');
                       setFilterLandingMax('');
                     }}
-                    className="h-9 rounded-[8px] border border-white/[0.1] bg-white/[0.02] px-3 text-[11px] text-[#c6ceda] hover:bg-white/[0.05]"
+                    className={`${LIST_BUTTON_CLASS} h-9 px-3`}
                   >
                     Reset
                   </button>
-                  <div className="rounded-[8px] border border-white/[0.06] bg-[#141414] px-2.5 py-2 text-[10px] text-[#93a0b2]">
+                  <div className="rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2.5 py-2 font-mono text-[10px] text-[#888888]">
                     {filteredRows.length} / {rows.length}
                   </div>
                 </div>
@@ -1216,39 +1234,39 @@ export function PirepsPage() {
             ) : error ? (
               <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-rose-200/85">{error}</div>
             ) : rows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#8b93a1]">No PIREPs</div>
+              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">No PIREPs</div>
             ) : filteredRows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#8b93a1]">No matching results</div>
+              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">No matching results</div>
             ) : (
               <div>
                 <table className="w-full border-collapse text-left">
-                  <thead className="bg-[#1a1a1a] text-[11px] uppercase tracking-[0.08em] text-[#8b93a1]">
+                  <thead className="border-b border-[#2A2B2B] bg-[#0A0A0A] text-[10px] uppercase tracking-[0.12em] text-[#888888]">
                     <tr>
-                      <th className="px-3 py-2 font-medium">Callsign</th>
-                      <th className="px-3 py-2 font-medium">Departure</th>
-                      <th className="px-3 py-2 font-medium">Arrival</th>
-                      <th className="px-3 py-2 font-medium">Aircraft</th>
-                      <th className="px-3 py-2 font-medium">Time</th>
-                      <th className="px-3 py-2 font-medium">Landing</th>
-                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-4 py-2 font-medium">Callsign</th>
+                      <th className="px-4 py-2 font-medium">Departure</th>
+                      <th className="px-4 py-2 font-medium">Arrival</th>
+                      <th className="px-4 py-2 font-medium">Aircraft</th>
+                      <th className="px-4 py-2 font-medium">Time</th>
+                      <th className="px-4 py-2 font-medium">Landing</th>
+                      <th className="px-4 py-2 font-medium">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="text-[12px] text-[#d5dbe5]">
+                  <tbody className="text-[12px] text-[#FEFEFE]/85">
                     {pagedRows.map((row) => (
                       <tr
                         key={row.id}
                         onClick={() => void loadDetail(row)}
-                        className="cursor-pointer border-t border-white/[0.05] hover:bg-white/[0.03]"
+                        className="cursor-pointer border-t border-[#2A2B2B] transition-colors duration-150 ease-out hover:bg-[#1C1C1C]"
                       >
-                        <td className="px-3 py-2 font-mono">{row.callsign || row.flight_number || '--'}</td>
-                        <td className="px-3 py-2 font-mono">{row.departure_airport_code || '--'}</td>
-                        <td className="px-3 py-2 font-mono">{row.arrival_airport_code || '--'}</td>
-                        <td className="px-3 py-2 font-mono">{displayAircraft(row)}</td>
-                        <td className="px-3 py-2 font-mono text-[#aab3c0]">{formatDateTime(displaySubmittedAt(row), useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</td>
-                        <td className="px-3 py-2 font-mono text-[#aab3c0]">
+                        <td className="px-4 py-2 font-mono text-[#FEFEFE]">{row.callsign || row.flight_number || '--'}</td>
+                        <td className="px-4 py-2 font-mono">{row.departure_airport_code || '--'}</td>
+                        <td className="px-4 py-2 font-mono">{row.arrival_airport_code || '--'}</td>
+                        <td className="px-4 py-2 font-mono text-[#FEFEFE]/75">{displayAircraft(row)}</td>
+                        <td className="px-4 py-2 font-mono text-[#888888]">{formatDateTime(displaySubmittedAt(row), useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</td>
+                        <td className="px-4 py-2 font-mono text-[#888888]">
                           {row.landing_rate == null ? '--' : `${Math.round(row.landing_rate)} fpm`}
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-4 py-2">
                           <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono tracking-[0.08em] ${statusTone(row.status)}`}>
                             {formatStatusLabel(row.status)}
                           </span>
@@ -1261,22 +1279,22 @@ export function PirepsPage() {
             )}
           </section>
 
-          <div className="mt-2 flex items-center justify-between rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-[11px] text-[#aab3c0]">
-            <span>
+          <div className="mt-2 flex items-center justify-between rounded-[6px] border border-[#2A2B2B] bg-[#161616] px-3 py-2 text-[11px] text-[#888888]">
+            <span className="font-mono">
               Page {currentPage} / {totalPages} | {totalRows} total | {filteredRows.length} shown | {pageSize}/page
             </span>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
                 disabled={loading || refreshing || currentPage <= 1}
-                className="rounded-[6px] border border-white/[0.12] px-2 py-1 text-[#d2d8e2] disabled:cursor-not-allowed disabled:opacity-50"
+                className={LIST_BUTTON_CLASS}
               >
                 Prev
               </button>
               <button
                 onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
                 disabled={loading || refreshing || currentPage >= totalPages}
-                className="rounded-[6px] border border-white/[0.12] px-2 py-1 text-[#d2d8e2] disabled:cursor-not-allowed disabled:opacity-50"
+                className={LIST_BUTTON_CLASS}
               >
                 Next
               </button>

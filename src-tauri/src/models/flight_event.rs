@@ -55,7 +55,12 @@ impl FlightEvent {
         timestamp: DateTime<Utc>,
         payload: EventPayload,
     ) -> Self {
-        Self { kind, description: description.into(), timestamp, payload }
+        Self {
+            kind,
+            description: description.into(),
+            timestamp,
+            payload,
+        }
     }
 }
 

@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{flight_event::FlightEvent, flight_phase::FlightPhase, position_report::PositionReport};
+use super::{
+    flight_event::FlightEvent, flight_phase::FlightPhase, position_report::PositionReport,
+};
 
 /// Static metadata about the sim environment, captured once at flight start.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

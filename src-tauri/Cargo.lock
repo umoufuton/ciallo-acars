@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "ciallo"
-version = "0.2.9"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "parking_lot",

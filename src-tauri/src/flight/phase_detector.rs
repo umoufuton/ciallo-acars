@@ -130,7 +130,8 @@ impl PhaseDetector {
             FlightPhase::StepClimb => {
                 self.reset_approach_tracking();
                 self.reset_step_climb_detection();
-                let previous_cruise_alt = self.cruise_altitude.unwrap_or(self.planned_cruise_altitude);
+                let previous_cruise_alt =
+                    self.cruise_altitude.unwrap_or(self.planned_cruise_altitude);
 
                 if data.on_ground && data.ground_speed < 50.0 {
                     self.reset_level_capture_tracking();
@@ -140,7 +141,8 @@ impl PhaseDetector {
                     FlightPhase::Descending
                 } else if self.check_and_capture_step_climb_cruise(data, previous_cruise_alt) {
                     FlightPhase::Cruising
-                } else if (data.altitude - previous_cruise_alt).abs() <= STEP_CLIMB_REJOIN_OLD_CRUISE_TOLERANCE_FT
+                } else if (data.altitude - previous_cruise_alt).abs()
+                    <= STEP_CLIMB_REJOIN_OLD_CRUISE_TOLERANCE_FT
                     && data.vertical_speed.abs() <= LEVEL_VERTICAL_SPEED_TOLERANCE_FPM
                 {
                     self.reset_level_capture_tracking();
@@ -205,7 +207,11 @@ impl PhaseDetector {
         self.capture_level_altitude(data, self.planned_cruise_altitude)
     }
 
-    fn check_and_capture_step_climb_cruise(&mut self, data: &AircraftData, previous_cruise_alt: f64) -> bool {
+    fn check_and_capture_step_climb_cruise(
+        &mut self,
+        data: &AircraftData,
+        previous_cruise_alt: f64,
+    ) -> bool {
         if data.altitude < previous_cruise_alt + STEP_CLIMB_MIN_NEW_CRUISE_GAIN_FT {
             self.reset_level_capture_tracking();
             return false;
@@ -214,7 +220,11 @@ impl PhaseDetector {
         self.capture_level_altitude(data, data.altitude)
     }
 
-    fn capture_level_altitude(&mut self, data: &AircraftData, resolved_cruise_altitude: f64) -> bool {
+    fn capture_level_altitude(
+        &mut self,
+        data: &AircraftData,
+        resolved_cruise_altitude: f64,
+    ) -> bool {
         let now = std::time::Instant::now();
         let altitude = data.altitude;
 
@@ -272,7 +282,10 @@ impl PhaseDetector {
     }
 
     fn is_go_around(&self, data: &AircraftData) -> bool {
-        if data.on_ground || data.vertical_speed <= GO_AROUND_POSITIVE_VS_FPM || data.ground_speed < GO_AROUND_MIN_GS_KTS {
+        if data.on_ground
+            || data.vertical_speed <= GO_AROUND_POSITIVE_VS_FPM
+            || data.ground_speed < GO_AROUND_MIN_GS_KTS
+        {
             return false;
         }
 

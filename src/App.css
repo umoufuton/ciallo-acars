@@ -436,6 +436,55 @@ button {
   color: #a8b2c0;
 }
 
+.leaflet-tooltip.navdata-route-point-tooltip {
+  border: 1px solid rgba(255, 116, 109, 0.24);
+  border-radius: 8px;
+  background: rgba(12, 14, 18, 0.82);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px) saturate(1.12);
+  -webkit-backdrop-filter: blur(12px) saturate(1.12);
+  color: #e8edf8;
+  padding: 7px 8px;
+}
+
+.leaflet-tooltip.navdata-route-point-tooltip::before {
+  border-top-color: rgba(255, 116, 109, 0.24);
+}
+
+.navdata-route-tooltip {
+  display: grid;
+  min-width: 190px;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.navdata-route-tooltip__head,
+.navdata-route-tooltip__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.navdata-route-tooltip__head {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 5px;
+}
+
+.navdata-route-tooltip b {
+  color: #f4f7fb;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.navdata-route-tooltip span {
+  color: #8e98a8;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
 .leaflet-popup.airport-action-popup {
   margin-bottom: 8px;
 }

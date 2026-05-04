@@ -203,39 +203,102 @@ fn register_data_definitions(conn: &mut SimConnector) {
     let f64 = simconnect::SIMCONNECT_DATATYPE_SIMCONNECT_DATATYPE_FLOAT64;
 
     // Order must exactly match AircraftState field order
-    conn.add_data_definition(0, "PLANE LATITUDE",              "Degrees",          f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "RADIO HEIGHT",                "Feet",             f64, u32::MAX, 1.0);
-    conn.add_data_definition(0, "PLANE LONGITUDE",             "Degrees",          f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "PLANE LATITUDE", "Degrees", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "RADIO HEIGHT", "Feet", f64, u32::MAX, 1.0);
+    conn.add_data_definition(0, "PLANE LONGITUDE", "Degrees", f64, u32::MAX, 0.0);
     // Use indicated altitude (baro-corrected cockpit altitude) for ACARS logic,
     // so phase detection aligns with what pilots see on instruments.
-    conn.add_data_definition(0, "INDICATED ALTITUDE",          "Feet",             f64, u32::MAX, 1.0);
-    conn.add_data_definition(0, "AIRSPEED INDICATED",          "Knots",            f64, u32::MAX, 0.1);
-    conn.add_data_definition(0, "GROUND VELOCITY",             "Knots",            f64, u32::MAX, 0.1);
-    conn.add_data_definition(0, "PLANE HEADING DEGREES TRUE",  "Degrees",          f64, u32::MAX, 0.1);
-    conn.add_data_definition(0, "VERTICAL SPEED",              "Feet per minute",  f64, u32::MAX, 1.0);
-    conn.add_data_definition(0, "PLANE BANK DEGREES",          "Degrees",          f64, u32::MAX, 0.1);
-    conn.add_data_definition(0, "PLANE PITCH DEGREES",         "Degrees",          f64, u32::MAX, 0.1);
-    conn.add_data_definition(0, "FUEL TOTAL QUANTITY WEIGHT",  "Pounds",           f64, u32::MAX, 1.0);
-    conn.add_data_definition(0, "FLAPS HANDLE INDEX",          "Number",           f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "SIM ON GROUND",               "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "ENG N1 RPM:1",                "Percent",          f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "ENG N1 RPM:2",                "Percent",          f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "ENG N1 RPM:3",                "Percent",          f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "ENG N1 RPM:4",                "Percent",          f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "NUMBER OF ENGINES",           "Number",           f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "LIGHT LANDING",               "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "LIGHT STROBE",                "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "LIGHT BEACON",                "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "GEAR HANDLE POSITION",        "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "SPOILERS ARMED",              "Bool",             f64, u32::MAX, 0.0);
-    conn.add_data_definition(0, "SPOILERS HANDLE POSITION",    "Percent Over 100", f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "SPOILERS LEFT POSITION",      "Percent Over 100", f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "SPOILERS RIGHT POSITION",     "Percent Over 100", f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:1", "Percent",    f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:2", "Percent",    f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:3", "Percent",    f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "TURB ENG REVERSE NOZZLE PERCENT:4", "Percent",    f64, u32::MAX, 0.5);
-    conn.add_data_definition(0, "SIMULATION RATE",             "Number",           f64, u32::MAX, 0.01);
-    conn.add_data_definition(0, "G FORCE",                     "GForce",           f64, u32::MAX, 0.01);
-    conn.add_data_definition(0, "IS SLEW ACTIVE",              "Bool",             f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "INDICATED ALTITUDE", "Feet", f64, u32::MAX, 1.0);
+    conn.add_data_definition(0, "AIRSPEED INDICATED", "Knots", f64, u32::MAX, 0.1);
+    conn.add_data_definition(0, "GROUND VELOCITY", "Knots", f64, u32::MAX, 0.1);
+    conn.add_data_definition(
+        0,
+        "PLANE HEADING DEGREES TRUE",
+        "Degrees",
+        f64,
+        u32::MAX,
+        0.1,
+    );
+    conn.add_data_definition(0, "VERTICAL SPEED", "Feet per minute", f64, u32::MAX, 1.0);
+    conn.add_data_definition(0, "PLANE BANK DEGREES", "Degrees", f64, u32::MAX, 0.1);
+    conn.add_data_definition(0, "PLANE PITCH DEGREES", "Degrees", f64, u32::MAX, 0.1);
+    conn.add_data_definition(
+        0,
+        "FUEL TOTAL QUANTITY WEIGHT",
+        "Pounds",
+        f64,
+        u32::MAX,
+        1.0,
+    );
+    conn.add_data_definition(0, "FLAPS HANDLE INDEX", "Number", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SIM ON GROUND", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "ENG N1 RPM:1", "Percent", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "ENG N1 RPM:2", "Percent", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "ENG N1 RPM:3", "Percent", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "ENG N1 RPM:4", "Percent", f64, u32::MAX, 0.5);
+    conn.add_data_definition(0, "NUMBER OF ENGINES", "Number", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "LIGHT LANDING", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "LIGHT STROBE", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "LIGHT BEACON", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "GEAR HANDLE POSITION", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SPOILERS ARMED", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(
+        0,
+        "SPOILERS HANDLE POSITION",
+        "Percent Over 100",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "SPOILERS LEFT POSITION",
+        "Percent Over 100",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "SPOILERS RIGHT POSITION",
+        "Percent Over 100",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "TURB ENG REVERSE NOZZLE PERCENT:1",
+        "Percent",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "TURB ENG REVERSE NOZZLE PERCENT:2",
+        "Percent",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "TURB ENG REVERSE NOZZLE PERCENT:3",
+        "Percent",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(
+        0,
+        "TURB ENG REVERSE NOZZLE PERCENT:4",
+        "Percent",
+        f64,
+        u32::MAX,
+        0.5,
+    );
+    conn.add_data_definition(0, "SIMULATION RATE", "Number", f64, u32::MAX, 0.01);
+    conn.add_data_definition(0, "G FORCE", "GForce", f64, u32::MAX, 0.01);
+    conn.add_data_definition(0, "IS SLEW ACTIVE", "Bool", f64, u32::MAX, 0.0);
 }

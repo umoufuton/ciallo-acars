@@ -1,23 +1,24 @@
-mod models;
-mod simconnect;
 mod flight;
+mod models;
+mod navdata;
+mod simconnect;
 
+use ::simconnect::SimConnector;
+use flight::tracker::FlightTracker;
+use models::flight::NetworkType;
+use models::flight_event::{EventKind, EventPayload, FlightEvent};
+use models::flight_phase::FlightPhase;
 use parking_lot::Mutex;
+use reqwest::Method;
+use reqwest::Response;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::mpsc;
-use flight::tracker::FlightTracker;
-use models::flight_event::{EventKind, EventPayload, FlightEvent};
-use models::flight_phase::FlightPhase;
-use models::flight::NetworkType;
-use ::simconnect::SimConnector;
-use reqwest::Method;
-use reqwest::Response;
 use tauri::{Emitter, Manager};
+use tokio::sync::mpsc;
 
 const DEFAULT_BACKEND_API_BASE_URL: &str = "https://api.virtualcca.org/api";
 
@@ -36,14 +37,24 @@ fn normalize_backend_api_base_url(value: &str) -> Option<String> {
 
 fn backend_api_base_url() -> String {
     std::env::var("CIALLO_API_BASE_URL")
-        .ok().and_then(|value| normalize_backend_api_base_url(&value))
-        .or_else(|| std::env::var("VITE_API_BASE_URL").ok().and_then(|value| normalize_backend_api_base_url(&value)))
+        .ok()
+        .and_then(|value| normalize_backend_api_base_url(&value))
+        .or_else(|| {
+            std::env::var("VITE_API_BASE_URL")
+                .ok()
+                .and_then(|value| normalize_backend_api_base_url(&value))
+        })
         .unwrap_or_else(|| DEFAULT_BACKEND_API_BASE_URL.to_string())
 }
 
 #[tauri::command]
 fn get_backend_api_base_url() -> String {
     backend_api_base_url()
+}
+
+#[tauri::command]
+fn debug_log(label: String, payload: serde_json::Value) {
+    println!("[{label}] {payload}");
 }
 
 #[derive(Clone)]
@@ -358,8 +369,13 @@ async fn connect_simconnect(
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async move {
             simconnect::poller::run_simconnect_loop(
-                app_handle, rx, is_connected, command_tx, flight_tracker,
-            ).await;
+                app_handle,
+                rx,
+                is_connected,
+                command_tx,
+                flight_tracker,
+            )
+            .await;
         });
     });
 
@@ -451,7 +467,9 @@ fn stop_flight(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, S
 #[tauri::command]
 fn get_flight_status(state: tauri::State<'_, AppState>) -> Option<serde_json::Value> {
     let tracker = state.flight_tracker.lock();
-    tracker.as_ref().and_then(|t| serde_json::to_value(&t.flight).ok())
+    tracker
+        .as_ref()
+        .and_then(|t| serde_json::to_value(&t.flight).ok())
 }
 
 #[tauri::command]
@@ -460,7 +478,9 @@ fn debug_force_arriving(
     app_handle: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let mut tracker = state.flight_tracker.lock();
-    let tracker = tracker.as_mut().ok_or_else(|| "No flight in progress".to_string())?;
+    let tracker = tracker
+        .as_mut()
+        .ok_or_else(|| "No flight in progress".to_string())?;
     let from = tracker.flight.phase;
     let to = FlightPhase::Arriving;
     let now = chrono::Utc::now();
@@ -482,7 +502,11 @@ fn debug_force_arriving(
 
 #[tauri::command]
 async fn lookup_airport(code: String) -> Result<Option<AirportLookupData>, String> {
-    let url = format!("{}/airports/{}", backend_api_base_url(), code.trim().to_uppercase());
+    let url = format!(
+        "{}/airports/{}",
+        backend_api_base_url(),
+        code.trim().to_uppercase()
+    );
     let client = reqwest::Client::new();
     let response = client
         .get(url)
@@ -507,15 +531,14 @@ async fn lookup_airport(code: String) -> Result<Option<AirportLookupData>, Strin
 }
 
 #[tauri::command]
-async fn lookup_airport_by_location_id(location_id: i64) -> Result<Option<AirportLookupData>, String> {
+async fn lookup_airport_by_location_id(
+    location_id: i64,
+) -> Result<Option<AirportLookupData>, String> {
     let client = reqwest::Client::new();
     let api_base = backend_api_base_url();
     let response = client
         .get(format!("{api_base}/airports"))
-        .query(&[
-            ("q", location_id.to_string()),
-            ("limit", "200".to_string()),
-        ])
+        .query(&[("q", location_id.to_string()), ("limit", "200".to_string())])
         .send()
         .await
         .map_err(|err| format!("Airport service request failed: {err}"))?;
@@ -579,7 +602,9 @@ async fn lookup_route_base_info(
         .data
         .into_iter()
         .filter(|route| {
-            route.departure_airport_code.eq_ignore_ascii_case(&departure)
+            route
+                .departure_airport_code
+                .eq_ignore_ascii_case(&departure)
                 && route.arrival_airport_code.eq_ignore_ascii_case(&arrival)
         })
         .collect();
@@ -641,10 +666,12 @@ async fn lookup_route_base_info(
 
     for route in &matching_routes {
         let operator = extract_operator_code(route).unwrap_or_else(|| "UNK".to_string());
-        let flight_number = route
-            .flight_number
-            .clone()
-            .unwrap_or_else(|| route.callsign.clone().unwrap_or_else(|| format!("{operator}{}", route.id)));
+        let flight_number = route.flight_number.clone().unwrap_or_else(|| {
+            route
+                .callsign
+                .clone()
+                .unwrap_or_else(|| format!("{operator}{}", route.id))
+        });
         let callsign = route
             .callsign
             .clone()
@@ -658,7 +685,10 @@ async fn lookup_route_base_info(
             .collect::<Vec<_>>();
 
         flight_options.push(RouteFlightOption {
-            id: route.source_route_id.clone().unwrap_or_else(|| route.id.clone()),
+            id: route
+                .source_route_id
+                .clone()
+                .unwrap_or_else(|| route.id.clone()),
             flight_number,
             operator,
             callsign,
@@ -686,10 +716,7 @@ async fn lookup_aircraft_by_type(type_code: String) -> Result<Vec<AircraftLookup
 
     let response = client
         .get(format!("{api_base}/aircraft"))
-        .query(&[
-            ("typeCode", type_code.as_str()),
-            ("limit", "200"),
-        ])
+        .query(&[("typeCode", type_code.as_str()), ("limit", "200")])
         .send()
         .await
         .map_err(|err| format!("Aircraft service request failed: {err}"))?;
@@ -957,10 +984,22 @@ pub fn run() {
             lookup_aircraft_by_type,
             lookup_aircraft_by_fleet_sources,
             get_backend_api_base_url,
+            debug_log,
             api_request,
             probe_binary_url,
             load_preferences_store,
             save_preferences_store,
+            navdata::navdata_status,
+            navdata::navdata_scan,
+            navdata::navdata_rebuild_index,
+            navdata::navdata_prefetch_backend_airports,
+            navdata::navdata_search_fix,
+            navdata::navdata_debug_airway,
+            navdata::navdata_debug_procedure,
+            navdata::navdata_list_procedures,
+            navdata::navdata_list_runways,
+            navdata::navdata_resolve_route,
+            navdata::navdata_resolve_structured_route,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

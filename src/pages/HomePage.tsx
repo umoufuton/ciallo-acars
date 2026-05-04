@@ -2312,7 +2312,12 @@ function EditableSelectField<T>({
   }, [getLabel, getMeta, options, query]);
 
   return (
-    <div className="group relative rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+    <div
+      className={cn(
+        'group relative rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]',
+        editing && 'z-[2200]'
+      )}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="text-[10px] text-[#6b7280]">{label}</div>
         <button
@@ -2337,7 +2342,7 @@ function EditableSelectField<T>({
       ) : null}
 
       {editing ? (
-        <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[10px] border border-white/[0.08] bg-[rgba(18,18,18,0.88)] p-2 shadow-[0_18px_44px_rgba(0,0,0,0.38)] backdrop-blur-xl">
+        <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-[2300] rounded-[10px] border border-white/[0.08] bg-[rgba(18,18,18,0.88)] p-2 shadow-[0_18px_44px_rgba(0,0,0,0.38)] backdrop-blur-xl">
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -2535,7 +2540,7 @@ function SimbriefDispatchSheet({
 
         <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.55fr)]">
           <div className="flex min-h-0 flex-col gap-4">
-            <section className="rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+            <section className="relative z-[1200] rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
               <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Flight</p>
               <div className="mt-4 grid gap-3 md:grid-cols-5">
                 <div className="rounded-[9px] bg-[#1b1b1b] px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
@@ -2583,7 +2588,7 @@ function SimbriefDispatchSheet({
               </div>
             </section>
 
-            <section className="min-h-0 flex-1 rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+            <section className="relative z-0 min-h-0 flex-1 rounded-[10px] bg-[#161616] p-4 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
               <div className="mb-3 flex items-center justify-between">
                 <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Route Map</p>
                 <span className="font-mono text-[10px] text-[#8b93a1]">{baseInfo.distanceNm.toLocaleString('zh-CN')} nm</span>

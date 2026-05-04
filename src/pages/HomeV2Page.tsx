@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CloudRain,
   CircleDot,
   Map,
@@ -19,15 +21,19 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, ApiError } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth';
-import { useDispatchStore, type DispatchFlightOption, type DispatchedFlight, type NetworkMode } from '@/stores/dispatch';
-import { useFlightStore } from '@/stores/flight';
+import { useDispatchStore, type DispatchFlightOption, type DispatchProcedureSelection, type DispatchedFlight, type NetworkMode } from '@/stores/dispatch';
+import { useFlightStore, type FlightData, type FlightEvent, type PositionReport } from '@/stores/flight';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { cn } from '@/lib/utils';
+import type { AirlineMembershipContext, PublicPilot } from '@/types/auth';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
+
+const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
+const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
 
 type LeafletModule = typeof import('leaflet');
 
@@ -50,16 +56,24 @@ type DispatchDeleteApi = {
 
 type DispatchApiRecord = {
   id: number;
+  status?: string | null;
+  dispatch_scope?: string | null;
+  airline_id?: number | string | null;
+  airline_membership_id?: number | string | null;
   departure_icao?: string | null;
   arrival_icao?: string | null;
   flight_number?: string | null;
   callsign?: string | null;
   operator_code?: string | null;
-  route_id?: number | null;
+  route_id?: number | string | null;
+  fleet_id?: number | string | null;
+  aircraft_id?: number | string | null;
+  account_aircraft_id?: number | string | null;
   aircraft_type?: string | null;
   registration?: string | null;
   dispatch_payload?: unknown;
   created_at?: string | null;
+  updated_at?: string | null;
 };
 
 type Notice = {
@@ -128,8 +142,20 @@ type RouteApiRecord = {
   arrival_airport_code?: string | null;
   callsign?: string | null;
   flight_number?: string | null;
+  operator_code?: string | null;
+  altitude?: string | number | null;
+  cost_index?: number | string | null;
+  departure_time?: string | null;
+  arrival_time?: string | null;
   flight_length?: string | null;
   flight_distance_nm?: number | null;
+  routing?: string | null;
+  route?: string | null;
+  flight_route?: string | null;
+  route_text?: string | null;
+  fleet_source_ids?: Array<number | string> | null;
+  available_fleet_ids?: Array<number | string> | null;
+  fleet_ids?: Array<number | string> | null;
 };
 
 type RoutesApiResponse = {
@@ -163,6 +189,7 @@ type AirlineAircraftApiRecord = {
   passengers?: number | null;
   fleet_id?: number | string | null;
   source_fleet_id?: number | string | null;
+  fleet_source_fleet_id?: number | string | null;
   fleet_name?: string | null;
   fleet_type_code?: string | null;
 };
@@ -171,6 +198,21 @@ type AirlineAircraftApiResponse = {
   data?: AirlineAircraftApiRecord[] | null;
   count?: number | null;
 };
+
+type RouteFleetTypeApiRecord = {
+  type_code?: string | null;
+  display_name?: string | null;
+  source_fleet_ids?: Array<number | string> | null;
+};
+
+type RouteFleetTypesApiResponse = {
+  data?: RouteFleetTypeApiRecord[] | null;
+  count?: number | null;
+};
+
+type PirepsListApiResponse = {
+  data?: unknown[] | null;
+} & Record<string, unknown>;
 
 type AccountAircraftItem = {
   id: number;
@@ -190,8 +232,16 @@ type AirlineAircraftItem = {
   registration: string;
   selcal: string | null;
   passengers: number | null;
+  sourceFleetId: number | null;
   fleetName: string | null;
   fleetTypeCode: string | null;
+};
+
+type VccaFleetTypeOption = {
+  typeCode: string;
+  fleetName: string | null;
+  sourceFleetIds: number[];
+  aircraftCountHint: number;
 };
 
 type SimbriefImportData = {
@@ -258,6 +308,135 @@ type RouteAvailability = {
   departureIcao: string | null;
   arrivalIcao: string | null;
   routeCount: number;
+  routes: RouteApiRecord[];
+};
+
+type NavdataRoutePoint = {
+  ident: string;
+  kind: string;
+  lat: number;
+  lon: number;
+};
+
+type NavdataRouteSegment = {
+  kind: string;
+  name?: string | null;
+  from: string;
+  to: string;
+  points: NavdataRoutePoint[];
+};
+
+type NavdataResolvedRoute = {
+  ok: boolean;
+  source: 'navigraph' | 'msfs_stock' | 'third_party' | 'none';
+  cycle?: string | null;
+  points: NavdataRoutePoint[];
+  segments: NavdataRouteSegment[];
+  warnings: Array<{
+    code: string;
+    token?: string | null;
+    message: string;
+  }>;
+};
+
+type NavdataStructuredRoutePayload = {
+  departure: string;
+  arrival: string;
+  route?: string | null;
+  sid?: DispatchProcedureSelection | null;
+  star?: DispatchProcedureSelection | null;
+  approach?: DispatchProcedureSelection | null;
+};
+
+type NavdataProcedureVariant = {
+  variantKey: string;
+  transitionName?: string | null;
+  runwayIdent?: string | null;
+  routeKind: string;
+  pointCount: number;
+  firstFix?: string | null;
+  lastFix?: string | null;
+  minDistanceNm?: number | null;
+};
+
+type NavdataProcedureSummary = {
+  name: string;
+  procedureType: 'SID' | 'STAR' | 'APPROACH' | string;
+  variants: NavdataProcedureVariant[];
+};
+
+type NavdataProcedureListResult = {
+  airportIcao: string;
+  procedureType: string;
+  procedures: NavdataProcedureSummary[];
+  debug?: {
+    databasePath: string;
+    schemaVersion?: string | null;
+    airportFound: boolean;
+    airportLat?: number | null;
+    airportLon?: number | null;
+    totalPoints: number;
+    totalVariants: number;
+    typePoints: number;
+    typeVariants: number;
+    typeUnownedPoints: number;
+    strictPointsBeforeBackfill: number;
+    strictVariantsBeforeBackfill: number;
+    strictPointsAfterBackfill: number;
+    strictVariantsAfterBackfill: number;
+    strictProcedureNamesAfterBackfill: number;
+    returnedProcedures: number;
+    returnedVariants: number;
+    ownershipTop: Array<{
+      airportIcao?: string | null;
+      variants: number;
+      points: number;
+    }>;
+    nearestVariants: Array<{
+      procedureName: string;
+      variantKey: string;
+      currentAirportIcao?: string | null;
+      transitionName?: string | null;
+      runwayIdent?: string | null;
+      firstFix?: string | null;
+      lastFix?: string | null;
+      pointCount: number;
+      minDistanceNm: number;
+    }>;
+  };
+};
+
+type NavdataRunwaySummary = {
+  ident: string;
+  lat?: number | null;
+  lon?: number | null;
+  heading?: number | null;
+  lengthFt?: number | null;
+  source?: string | null;
+};
+
+type NavdataRunwayListResult = {
+  airportIcao: string;
+  runways: NavdataRunwaySummary[];
+  warnings: string[];
+};
+
+type ProcedureCatalogState = {
+  airportIcao: string | null;
+  loading: boolean;
+  runways: NavdataRunwaySummary[];
+  sids: NavdataProcedureSummary[];
+  stars: NavdataProcedureSummary[];
+  approaches: NavdataProcedureSummary[];
+  warnings: string[];
+  error: string | null;
+};
+
+type NavdataRouteOverlayState = {
+  status: 'idle' | 'resolving' | 'resolved' | 'error';
+  key: string | null;
+  resolved: NavdataResolvedRoute | null;
+  error: string | null;
 };
 
 type ApiProxyResponse = {
@@ -269,6 +448,17 @@ const EMPTY_AIRPORT_METAR: AirportMetarStatus = {
   loading: false,
   raw: null,
   summary: null,
+  error: null,
+};
+
+const EMPTY_PROCEDURE_CATALOG: ProcedureCatalogState = {
+  airportIcao: null,
+  loading: false,
+  runways: [],
+  sids: [],
+  stars: [],
+  approaches: [],
+  warnings: [],
   error: null,
 };
 
@@ -309,7 +499,6 @@ const AIRPORT_MAP_INDEX_ETAG_KEY = 'ciallo_airport_map_index_etag_v1';
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
 const HOME_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
 const HOME_MAP_MIN_ZOOM = 3;
-const HOME_MAP_MAX_ZOOM = 8;
 const HOME_MAP_MAX_BOUNDS: [[number, number], [number, number]] = [
   [-85.05112878, -540],
   [85.05112878, 540],
@@ -391,6 +580,272 @@ function pickNestedNumber(records: Array<Record<string, unknown>>, keys: string[
     }
   }
   return null;
+}
+
+function eventTime(value: string | null | undefined) {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function toNumeric(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function computeAirborneSeconds(events: FlightEvent[]): number | null {
+  const sorted = [...events]
+    .filter((event) => eventTime(event.timestamp) != null)
+    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0));
+
+  const liftoff = sorted.find((event) => event.kind === 'LIFTOFF');
+  if (!liftoff) return null;
+  const liftoffMs = eventTime(liftoff.timestamp);
+  if (liftoffMs == null) return null;
+
+  const touchdown = sorted.find(
+    (event) => event.kind === 'TOUCHDOWN' && (eventTime(event.timestamp) ?? -1) >= liftoffMs
+  );
+  const touchdownMs = eventTime(touchdown?.timestamp);
+  if (touchdownMs == null || touchdownMs < liftoffMs) return null;
+
+  return Math.round((touchdownMs - liftoffMs) / 1000);
+}
+
+function computeBlockSeconds(events: FlightEvent[]): number | null {
+  const sorted = [...events]
+    .filter((event) => eventTime(event.timestamp) != null)
+    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0));
+
+  const engineStart = sorted.find((event) => event.kind === 'ENGINE_START');
+  if (!engineStart) return null;
+  const engineStartMs = eventTime(engineStart.timestamp);
+  if (engineStartMs == null) return null;
+
+  const touchdown = sorted.find((event) => event.kind === 'TOUCHDOWN');
+  const touchdownMs = eventTime(touchdown?.timestamp);
+  if (touchdownMs == null) return null;
+
+  const shutdownAfterTouchdown = sorted
+    .filter((event) => event.kind === 'ENGINE_SHUTDOWN' && (eventTime(event.timestamp) ?? -1) >= touchdownMs)
+    .pop();
+  const shutdownMs = eventTime(shutdownAfterTouchdown?.timestamp);
+  if (shutdownMs == null || shutdownMs < engineStartMs) return null;
+
+  return Math.round((shutdownMs - engineStartMs) / 1000);
+}
+
+function formatVamsysTimestamp(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const date = new Date(input);
+  if (Number.isNaN(date.getTime())) return null;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}
+
+function pickPrimaryLandingRate(events: FlightEvent[], fallbackLandingVs: number | null): number | null {
+  const touchdown = [...events]
+    .filter((event) => event.kind === 'TOUCHDOWN' && eventTime(event.timestamp) != null)
+    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0))[0];
+
+  if (touchdown) {
+    const value = toNumeric(touchdown.payload.vertical_speed_fpm);
+    if (value != null) return Math.round(value);
+  }
+
+  if (typeof fallbackLandingVs === 'number' && Number.isFinite(fallbackLandingVs)) {
+    return Math.round(fallbackLandingVs);
+  }
+
+  return null;
+}
+
+function buildVamsysPirepDataFromEvents(
+  flightData: FlightData,
+  events: FlightEvent[],
+  selectedRegistration: string | null
+) {
+  const takeoffs = events
+    .filter((event) => event.kind === 'LIFTOFF')
+    .map((event) => ({ time: formatVamsysTimestamp(event.timestamp) }))
+    .filter((row): row is { time: string } => Boolean(row.time));
+
+  const touchdowns = events
+    .filter((event) => event.kind === 'TOUCHDOWN')
+    .map((event) => ({
+      time: formatVamsysTimestamp(event.timestamp),
+      rate: event.payload.vertical_speed_fpm != null ? String(Math.round(Number(event.payload.vertical_speed_fpm))) : '',
+      pitch: event.payload.pitch_degrees != null ? String(Math.round(Number(event.payload.pitch_degrees))) : '',
+      speed: event.payload.ground_speed_kts != null ? String(Math.round(Number(event.payload.ground_speed_kts))) : '',
+      gear: 'down',
+    }))
+    .filter((row): row is { time: string; rate: string; pitch: string; speed: string; gear: string } => Boolean(row.time));
+
+  const landings = events
+    .filter((event) => event.kind === 'LANDED')
+    .map((event) => ({
+      time: formatVamsysTimestamp(event.timestamp),
+      fuel: event.payload.fuel_remaining_lbs != null ? String(Math.round(Number(event.payload.fuel_remaining_lbs))) : '',
+      fuel_unit: 'lbs',
+    }))
+    .filter((row): row is { time: string; fuel: string; fuel_unit: string } => Boolean(row.time));
+
+  const engines = events
+    .filter((event) => event.kind === 'ENGINE_START' || event.kind === 'ENGINE_SHUTDOWN')
+    .map((event) => ({
+      time: formatVamsysTimestamp(event.timestamp),
+      engine: event.payload.engine_index != null ? String(event.payload.engine_index) : '',
+      status: event.kind === 'ENGINE_START' ? 'on' : 'off',
+    }))
+    .filter((row): row is { time: string; engine: string; status: string } => Boolean(row.time));
+
+  const pauses = events
+    .filter((event) => event.kind === 'PAUSE' || event.kind === 'UNPAUSE')
+    .map((event) => ({
+      time: formatVamsysTimestamp(event.timestamp),
+      action: event.kind === 'PAUSE' ? 'paused' : 'unpaused',
+    }))
+    .filter((row): row is { time: string; action: string } => Boolean(row.time));
+
+  const flapChanges = events
+    .filter((event) => event.kind === 'FLAPS_CHANGED')
+    .map((event) => ({
+      time: formatVamsysTimestamp(event.timestamp),
+      level: event.payload.flaps_index != null ? String(event.payload.flaps_index) : '',
+    }))
+    .filter((row): row is { time: string; level: string } => Boolean(row.time));
+
+  const baseTime = formatVamsysTimestamp(flightData.scheduled_off || new Date().toISOString());
+  const simulators = baseTime
+    ? [{ time: baseTime, simulator: flightData.environment.simulator || '' }]
+    : [];
+  const aircrafts = baseTime
+    ? [
+        {
+          time: baseTime,
+          name: flightData.environment.aircraft_title || flightData.environment.aircraft_type || selectedRegistration || flightData.aircraft_icao || '',
+        },
+      ]
+    : [];
+
+  return {
+    takeoffs,
+    touchdowns,
+    landings,
+    engines,
+    pauses,
+    flap_changes: flapChanges,
+    simulators,
+    aircrafts,
+    scores: [] as Array<{ name: string; points: number }>,
+    bonus_scores: [] as Array<{ name: string; points: number }>,
+  };
+}
+
+function buildVamsysPirepPayload(params: {
+  flightData: FlightData;
+  events: FlightEvent[];
+  pilot: PublicPilot | null;
+  dispatch: DispatchedFlight | null;
+}) {
+  const { flightData, events, pilot, dispatch } = params;
+  const callsign = dispatch?.selectedFlight.callsign || flightData.flight_number || null;
+  const flightNumber = flightData.flight_number || dispatch?.selectedFlight.flightNumber || null;
+  const departureIcao = (flightData.departure_icao || dispatch?.departureIcao || '').toUpperCase() || null;
+  const arrivalIcao = (flightData.arrival_icao || dispatch?.arrivalIcao || '').toUpperCase() || null;
+  const selectedRegistration = dispatch?.selectedRegistration || null;
+  const aircraftType = dispatch?.selectedAircraftType || flightData.environment.aircraft_type || flightData.aircraft_icao || null;
+  const plannedRoute = dispatch?.route?.trim() || null;
+  const airborneSeconds = computeAirborneSeconds(events);
+  const blockSeconds = computeBlockSeconds(events);
+  const primaryLandingRate = pickPrimaryLandingRate(events, flightData.landing_vs);
+  const nowIso = new Date().toISOString();
+  const flightScope = dispatch ? dispatchScopeFor(dispatch) : 'OFFLINE';
+
+  return {
+    id: null,
+    source_system: 'client',
+    flight_scope: flightScope,
+    client_flight_id: flightData.id,
+    airline_id: flightScope === 'AIRLINE' ? dispatch?.airlineId ?? pilot?.airline_id ?? null : pilot?.airline_id ?? null,
+    airline_membership_id: flightScope === 'AIRLINE' ? dispatch?.airlineMembershipId ?? null : null,
+    pilot_id: pilot?.source_pilot_id ?? pilot?.id ?? null,
+    user_id: pilot?.user_id ?? null,
+    username: pilot?.username ?? null,
+    booking_id: dispatch?.dispatchId ?? null,
+    route_id: dispatch?.routeId ?? null,
+    departure_airport_id: null,
+    arrival_airport_id: null,
+    aircraft_id: dispatch?.aircraftId ?? null,
+    fleet_id: dispatch?.fleetId ?? null,
+    livery_id: null,
+    callsign,
+    flight_number: flightNumber,
+    status: 'accepted',
+    type: dispatch ? 'scheduled' : 'manual',
+    need_reply: false,
+    route: plannedRoute,
+    pilot_route: plannedRoute,
+    landing_rate: primaryLandingRate,
+    landing_g: flightData.landing_g ?? null,
+    flight_distance: Number.isFinite(flightData.distance) ? Math.round(flightData.distance) : null,
+    flight_length: airborneSeconds,
+    block_length: blockSeconds,
+    credited_time: blockSeconds,
+    fuel_used: Number.isFinite(flightData.fuel_used) ? Math.round(flightData.fuel_used) : null,
+    points: 0,
+    bonus_sum: 0,
+    booking_type: dispatch ? 'scheduled' : 'manual',
+    network: dispatch?.network ?? 'Offline',
+    internal_note: null,
+    simulator_version: flightData.environment.simulator_version || flightData.environment.simulator || null,
+    acars_version: 'CialloACARS',
+    departure_icao: departureIcao,
+    arrival_icao: arrivalIcao,
+    departure_airport: departureIcao ? { icao: departureIcao } : null,
+    arrival_airport: arrivalIcao ? { icao: arrivalIcao } : null,
+    aircraft_type: aircraftType,
+    registration: selectedRegistration,
+    aircraft: {
+      registration: selectedRegistration,
+      icao: aircraftType,
+      name: flightData.environment.aircraft_title || null,
+    },
+    off_blocks_time: formatVamsysTimestamp(flightData.actual_off),
+    departure_time: formatVamsysTimestamp(flightData.actual_off),
+    landing_time: formatVamsysTimestamp(flightData.actual_on),
+    on_blocks_time: formatVamsysTimestamp(flightData.actual_in),
+    created_at: formatVamsysTimestamp(flightData.actual_in || flightData.actual_on || nowIso),
+    updated_at: formatVamsysTimestamp(nowIso),
+    position_reports: flightData.position_reports ?? [],
+    events: flightData.events ?? events ?? [],
+    log: (flightData.events ?? events ?? []).map((event) => ({
+      kind: event.kind,
+      description: event.description,
+      timestamp: event.timestamp,
+      payload: event.payload,
+    })),
+    pirep_data: buildVamsysPirepDataFromEvents(flightData, events, selectedRegistration),
+    dispatch_id: dispatch?.dispatchId ?? null,
+  };
+}
+
+function pickLatestPirepTimestamp(rows: unknown[]): number | null {
+  const keys = ['on_blocks_time', 'actual_in', 'actual_on', 'submitted_at', 'source_created_at', 'created_at'];
+  let latest: number | null = null;
+  for (const row of rows) {
+    const records = collectNestedRecords(row);
+    if (records.length === 0) continue;
+    const timestamp = pickNestedString(records, keys);
+    const ms = eventTime(timestamp);
+    if (ms == null) continue;
+    if (latest == null || ms > latest) latest = ms;
+  }
+  return latest;
 }
 
 function formatDurationFromSeconds(seconds: number) {
@@ -522,6 +977,266 @@ function buildGreatCirclePoints(
 
 function shiftCoordinates(points: Array<[number, number]>, longitudeOffset: number) {
   return points.map(([lat, lon]) => [lat, lon + longitudeOffset] as [number, number]);
+}
+
+function unwrapRouteCoordinates(points: Array<[number, number]>) {
+  const unwrapped: Array<[number, number]> = [];
+  let previousLon: number | null = null;
+  for (const [lat, sourceLon] of points) {
+    let lon = sourceLon;
+    if (previousLon != null) {
+      while (lon - previousLon > 180) lon -= 360;
+      while (lon - previousLon < -180) lon += 360;
+    }
+    unwrapped.push([lat, lon]);
+    previousLon = lon;
+  }
+  return unwrapped;
+}
+
+function navdataPointsToCoordinates(points: NavdataRoutePoint[]) {
+  return unwrapRouteCoordinates(
+    points
+      .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lon))
+      .map((point) => [point.lat, point.lon] as [number, number])
+  );
+}
+
+function routeTokensForRecommendation(routeText: string | null | undefined, departureIcao?: string | null, arrivalIcao?: string | null) {
+  const dep = normalizeIcao(departureIcao);
+  const arr = normalizeIcao(arrivalIcao);
+  return (routeText ?? '')
+    .toUpperCase()
+    .split(/\s+/)
+    .map((token) => normalizeRouteTokenForNavdata(token))
+    .filter((token) => token && token !== 'DCT' && token !== 'DIRECT' && token !== dep && token !== arr);
+}
+
+function normalizeRouteTokenForNavdata(token: string) {
+  return token.trim().toUpperCase().replace(/\/.*$/, '').replace(/[^A-Z0-9]/g, '');
+}
+
+function procedureSelectionFromVariant(procedure: NavdataProcedureSummary, variant?: NavdataProcedureVariant | null): DispatchProcedureSelection {
+  return {
+    name: procedure.name.toUpperCase(),
+    transitionName: variant?.transitionName ?? null,
+    runwayIdent: variant?.runwayIdent ?? null,
+    variantKey: variant?.variantKey ?? null,
+  };
+}
+
+function procedureSelectionFromProcedure(procedure: NavdataProcedureSummary, runway?: string | null): DispatchProcedureSelection {
+  const normalizedRunway = normalizeRunwayText(runway);
+  const matchingVariant = normalizedRunway
+    ? procedure.variants.find((variant) => normalizeRunwayText(variant.runwayIdent) === normalizedRunway)
+    : null;
+  const fallbackVariant = procedure.variants[0] ?? null;
+  return {
+    name: procedure.name.toUpperCase(),
+    transitionName: null,
+    runwayIdent: matchingVariant?.runwayIdent ?? fallbackVariant?.runwayIdent ?? normalizedRunway ?? null,
+    variantKey: null,
+  };
+}
+
+function procedureSelectionLabel(selection: DispatchProcedureSelection | null | undefined) {
+  if (!selection?.name) return '';
+  return `${selection.name}${selection.transitionName ? ` via ${selection.transitionName}` : ''}`;
+}
+
+function procedureBundleLabel(params: {
+  side: 'departure' | 'arrival';
+  runway?: string | null;
+  procedure?: DispatchProcedureSelection | null;
+  approach?: DispatchProcedureSelection | null;
+}) {
+  const runway = params.runway ? `RWY ${params.runway}` : 'RWY --';
+  const procedure = procedureSelectionLabel(params.procedure) || (params.side === 'departure' ? 'SID --' : 'STAR --');
+  if (params.side === 'departure') return `${runway} / ${procedure}`;
+  const approach = params.approach?.name ? ` / ${params.approach.name}` : '';
+  return `${runway} / ${procedure}${approach}`;
+}
+
+function findRecommendedProcedure(
+  procedures: NavdataProcedureSummary[],
+  routeText: string | null | undefined,
+  role: 'sid' | 'star',
+  departureIcao?: string | null,
+  arrivalIcao?: string | null,
+) {
+  const tokens = routeTokensForRecommendation(routeText, departureIcao, arrivalIcao);
+  const anchor = role === 'sid' ? tokens[0] : tokens[tokens.length - 1];
+  let best: { procedure: NavdataProcedureSummary; variant: NavdataProcedureVariant; score: number } | null = null;
+
+  for (const procedure of procedures) {
+    for (const variant of procedure.variants) {
+      let score = variant.minDistanceNm ?? 999;
+      if (anchor) {
+        const transition = normalizeRouteTokenForNavdata(variant.transitionName ?? '');
+        const first = normalizeRouteTokenForNavdata(variant.firstFix ?? '');
+        const last = normalizeRouteTokenForNavdata(variant.lastFix ?? '');
+        if (transition === anchor) score -= 500;
+        if (role === 'sid' && last === anchor) score -= 260;
+        if (role === 'sid' && first === anchor) score -= 80;
+        if (role === 'star' && first === anchor) score -= 260;
+        if (role === 'star' && last === anchor) score -= 80;
+        if (procedure.name.toUpperCase() === anchor) score -= 40;
+      }
+      score += Math.max(0, 12 - variant.pointCount) * 0.1;
+      if (!best || score < best.score) best = { procedure, variant, score };
+    }
+  }
+
+  return best;
+}
+
+function findRecommendedApproach(procedures: NavdataProcedureSummary[], arrivalRunway?: string | null) {
+  const runway = normalizeRunwayText(arrivalRunway);
+  if (!runway) return null;
+  const runwayDigits = runway.replace(/^0/, '');
+  const runwayPattern = new RegExp(`(?:ILS|RNAV|RNP|LOC|VOR).*0?${runwayDigits}$|0?${runwayDigits}$`, 'i');
+  return (
+    procedures.find((procedure) => procedure.variants.some((variant) => normalizeRunwayText(variant.runwayIdent) === runway)) ??
+    procedures.find((procedure) => runwayPattern.test(procedure.name)) ??
+    procedures.find((procedure) => procedure.name.toUpperCase().includes(runway)) ??
+    procedures.find((procedure) => /^(ILS|RNAV|RNP|LOC|VOR)/i.test(procedure.name)) ??
+    null
+  );
+}
+
+function routeBodyForStructuredResolver(
+  routeText: string | null | undefined,
+  departureIcao?: string | null,
+  arrivalIcao?: string | null,
+  sid?: DispatchProcedureSelection | null,
+  star?: DispatchProcedureSelection | null
+) {
+  const dep = normalizeIcao(departureIcao);
+  const arr = normalizeIcao(arrivalIcao);
+  const tokens = (routeText ?? '')
+    .toUpperCase()
+    .split(/\s+/)
+    .map((token) => normalizeRouteTokenForNavdata(token))
+    .filter(Boolean);
+  while (tokens[0] === dep) tokens.shift();
+  while (tokens[tokens.length - 1] === arr) tokens.pop();
+  for (const token of [sid?.name, sid?.transitionName].map((value) => normalizeRouteTokenForNavdata(value ?? '')).filter(Boolean)) {
+    if (tokens[0] === token) tokens.shift();
+  }
+  for (const token of [star?.name, star?.transitionName].map((value) => normalizeRouteTokenForNavdata(value ?? '')).filter(Boolean)) {
+    if (tokens[tokens.length - 1] === token) tokens.pop();
+  }
+  return tokens.join(' ');
+}
+
+function navdataStructuredPayloadFromDispatch(dispatch: DispatchedFlight | null | undefined, routeText?: string | null): NavdataStructuredRoutePayload | null {
+  if (!dispatch) return null;
+  const departure = normalizeIcao(dispatch.departureIcao);
+  const arrival = normalizeIcao(dispatch.arrivalIcao);
+  if (departure.length !== 4 || arrival.length !== 4 || departure === arrival) return null;
+  const sid = dispatch.departureSid
+    ? {
+        ...dispatch.departureSid,
+        runwayIdent: dispatch.departureSid.runwayIdent ?? null,
+      }
+    : null;
+  const star = dispatch.arrivalStar
+    ? {
+        ...dispatch.arrivalStar,
+        runwayIdent: dispatch.arrivalStar.runwayIdent ?? null,
+      }
+    : null;
+  return {
+    departure,
+    arrival,
+    route: routeBodyForStructuredResolver(routeText ?? dispatch.route, departure, arrival, sid, star),
+    sid,
+    star,
+    approach: dispatch.arrivalApproach ?? null,
+  };
+}
+
+function navdataStructuredRouteKey(dispatch: DispatchedFlight | null | undefined, routeText?: string | null) {
+  const payload = navdataStructuredPayloadFromDispatch(dispatch, routeText);
+  return payload ? JSON.stringify(payload) : null;
+}
+
+function procedureSelectionFromResolvedSegment(
+  segment: NavdataRouteSegment | null | undefined,
+  catalog: NavdataProcedureSummary[],
+  role: 'sid' | 'star'
+): DispatchProcedureSelection | null {
+  const name = normalizeRouteTokenForNavdata(segment?.name ?? '');
+  if (!segment || !name) return null;
+  const procedure = catalog.find((item) => normalizeRouteTokenForNavdata(item.name) === name) ?? null;
+  const anchorPoint = role === 'sid' ? segment.points[segment.points.length - 1] : segment.points[0];
+  const transitionName = normalizeRouteTokenForNavdata(anchorPoint?.ident ?? '');
+  if (procedure) {
+    const variant =
+      procedure.variants.find((item) => normalizeRouteTokenForNavdata(item.transitionName ?? '') === transitionName) ??
+      procedure.variants.find((item) =>
+        role === 'sid'
+          ? normalizeRouteTokenForNavdata(item.lastFix ?? '') === transitionName
+          : normalizeRouteTokenForNavdata(item.firstFix ?? '') === transitionName
+      ) ??
+      procedure.variants[0] ??
+      null;
+    return procedureSelectionFromVariant(procedure, variant);
+  }
+
+  return {
+    name,
+    transitionName: transitionName || null,
+    runwayIdent: null,
+    variantKey: null,
+  };
+}
+
+function procedureSelectionsFromResolvedRoute(
+  resolved: NavdataResolvedRoute,
+  departureProcedures: ProcedureCatalogState,
+  arrivalProcedures: ProcedureCatalogState
+): Partial<DispatchedFlight> {
+  const sidSegment = resolved.segments.find((segment) => segment.kind.toUpperCase() === 'SID') ?? null;
+  const starSegment = [...resolved.segments].reverse().find((segment) => segment.kind.toUpperCase() === 'STAR') ?? null;
+  const departureSid = procedureSelectionFromResolvedSegment(sidSegment, departureProcedures.sids, 'sid');
+  const arrivalStar = procedureSelectionFromResolvedSegment(starSegment, arrivalProcedures.stars, 'star');
+  const patch: Partial<DispatchedFlight> = {};
+  if (departureSid) {
+    patch.departureSid = departureSid;
+    if (departureSid.runwayIdent) patch.departureRunway = departureSid.runwayIdent;
+  }
+  if (arrivalStar) {
+    patch.arrivalStar = arrivalStar;
+    if (arrivalStar.runwayIdent) patch.arrivalRunway = arrivalStar.runwayIdent;
+  }
+  return patch;
+}
+
+function fillMissingProcedureSelections(
+  current: DispatchedFlight,
+  inferredPatch: Partial<DispatchedFlight>
+): Partial<DispatchedFlight> {
+  const patch: Partial<DispatchedFlight> = {};
+  if (!current.departureSid && inferredPatch.departureSid) {
+    patch.departureSid = inferredPatch.departureSid;
+    if (!current.departureRunway && inferredPatch.departureRunway) {
+      patch.departureRunway = inferredPatch.departureRunway;
+    }
+  }
+  if (!current.arrivalStar && inferredPatch.arrivalStar) {
+    patch.arrivalStar = inferredPatch.arrivalStar;
+    if (!current.arrivalRunway && inferredPatch.arrivalRunway) {
+      patch.arrivalRunway = inferredPatch.arrivalRunway;
+    }
+  }
+  return patch;
+}
+
+function resolvedRouteHasDrawablePath(route: NavdataResolvedRoute | null | undefined) {
+  if (!route?.ok) return false;
+  if (route.segments.some((segment) => navdataPointsToCoordinates(segment.points).length > 1)) return true;
+  return navdataPointsToCoordinates(route.points).length > 1;
 }
 
 function escapeHtml(value: string) {
@@ -726,6 +1441,7 @@ function normalizeAirlineAircraft(record: AirlineAircraftApiRecord): AirlineAirc
     registration,
     selcal: typeof record.selcal === 'string' && record.selcal.trim() ? record.selcal.trim().toUpperCase() : null,
     passengers: typeof record.passengers === 'number' && Number.isFinite(record.passengers) ? record.passengers : null,
+    sourceFleetId: toNullableNumber(record.fleet_source_fleet_id ?? record.source_fleet_id),
     fleetName: typeof record.fleet_name === 'string' && record.fleet_name.trim() ? record.fleet_name.trim() : null,
     fleetTypeCode: typeof record.fleet_type_code === 'string' && record.fleet_type_code.trim() ? record.fleet_type_code.trim().toUpperCase() : null,
   };
@@ -737,8 +1453,65 @@ function normalizeAirlineAircraftPayload(payload: AirlineAircraftApiResponse): A
     .filter((aircraft): aircraft is AirlineAircraftItem => aircraft != null);
 }
 
+function normalizeRouteFleetTypePayload(payload: RouteFleetTypesApiResponse): VccaFleetTypeOption[] {
+  return (payload.data ?? [])
+    .map((record) => {
+      const typeCode = typeof record.type_code === 'string' ? record.type_code.trim().toUpperCase() : '';
+      const sourceFleetIds = Array.from(
+        new Set(
+          (record.source_fleet_ids ?? [])
+            .map((value) => (typeof value === 'number' ? value : Number(value)))
+            .filter((value) => Number.isFinite(value))
+        )
+      );
+      if (!typeCode || sourceFleetIds.length === 0) return null;
+      return {
+        typeCode,
+        fleetName: typeof record.display_name === 'string' && record.display_name.trim() ? record.display_name.trim() : null,
+        sourceFleetIds,
+        aircraftCountHint: sourceFleetIds.length,
+      };
+    })
+    .filter((type): type is VccaFleetTypeOption => type != null);
+}
+
 function accountAircraftSourceKeys(aircraft: AccountAircraftItem) {
   return [aircraft.sourceAircraftId, aircraft.sourceAircraftExternalId].filter((value): value is string => Boolean(value));
+}
+
+function normalizeRouteFleetIds(route: RouteApiRecord | null | undefined) {
+  const values = route?.fleet_source_ids ?? route?.available_fleet_ids ?? route?.fleet_ids ?? [];
+  return Array.from(
+    new Set(
+      values
+        .map((value) => (typeof value === 'number' ? value : Number(value)))
+        .filter((value) => Number.isFinite(value))
+    )
+  );
+}
+
+function routeKey(route: RouteApiRecord | null | undefined) {
+  return String(route?.id ?? route?.source_route_id ?? route?.callsign ?? route?.flight_number ?? '');
+}
+
+function routeFlightNumber(route: RouteApiRecord | null | undefined) {
+  const callsign = typeof route?.callsign === 'string' ? route.callsign.trim().toUpperCase() : '';
+  const flightNumber = typeof route?.flight_number === 'string' ? route.flight_number.trim().toUpperCase() : '';
+  if (flightNumber) return flightNumber;
+  if (callsign) return callsign;
+  return 'VCCA';
+}
+
+function routeOperatorCode(route: RouteApiRecord | null | undefined) {
+  return normalizeOperatorCode(route?.callsign) || normalizeOperatorCode(route?.operator_code) || normalizeOperatorCode(route?.flight_number) || 'CCA';
+}
+
+function routeCallsign(route: RouteApiRecord | null | undefined) {
+  const callsign = typeof route?.callsign === 'string' ? route.callsign.trim().toUpperCase() : '';
+  if (callsign) return callsign;
+  const flightNumber = routeFlightNumber(route);
+  const operator = routeOperatorCode(route);
+  return flightNumber.startsWith(operator) ? flightNumber : `${operator}${flightNumber.replace(/\D/g, '') || '0000'}`;
 }
 
 async function searchAirports(query: string, signal?: AbortSignal): Promise<SelectedAirport[]> {
@@ -754,10 +1527,10 @@ async function searchAirports(query: string, signal?: AbortSignal): Promise<Sele
     .filter((airport): airport is SelectedAirport => airport != null);
 }
 
-async function fetchRouteAvailability(departure: string, arrival: string, signal?: AbortSignal): Promise<number> {
+async function fetchRouteCandidates(departure: string, arrival: string, signal?: AbortSignal): Promise<RouteApiRecord[]> {
   const dep = normalizeIcao(departure);
   const arr = normalizeIcao(arrival);
-  if (dep.length !== 4 || arr.length !== 4) return 0;
+  if (dep.length !== 4 || arr.length !== 4) return [];
 
   const params = new URLSearchParams({
     departure: dep,
@@ -773,7 +1546,7 @@ async function fetchRouteAvailability(departure: string, arrival: string, signal
     const routeDep = normalizeIcao(route.departure_airport_code);
     const routeArr = normalizeIcao(route.arrival_airport_code);
     return routeDep === dep && routeArr === arr;
-  }).length;
+  });
 }
 
 function isTauriRuntime() {
@@ -868,6 +1641,210 @@ function normalizeFlightLevelText(value: string | null | undefined) {
   const parsed = Number.parseInt(digits, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) return raw;
   return parsed <= 600 ? `FL${parsed}` : `FL${Math.round(parsed / 100)}`;
+}
+
+function routeFlightLevel(route: RouteApiRecord | null | undefined) {
+  if (route?.altitude == null) return '';
+  return normalizeFlightLevelText(String(route.altitude));
+}
+
+function routeCostIndex(route: RouteApiRecord | null | undefined) {
+  const value = route?.cost_index;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function routeRoutingText(route: RouteApiRecord | null | undefined) {
+  return route?.routing?.trim() || route?.route?.trim() || route?.flight_route?.trim() || route?.route_text?.trim() || '';
+}
+
+function routeScheduleTime(value: string | null | undefined) {
+  const raw = value?.trim() || '';
+  if (!raw) return '';
+  const hhmm = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (hhmm) return `${hhmm[1].padStart(2, '0')}:${hhmm[2]}`;
+  const compact = raw.match(/^(\d{2})(\d{2})Z?$/i);
+  if (compact) return `${compact[1]}:${compact[2]}`;
+  return raw;
+}
+
+function parseFlightLevelToFeet(value: string | null | undefined) {
+  const normalized = normalizeFlightLevelText(value);
+  const digits = normalized.startsWith('FL') ? normalized.slice(2) : normalized;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 35000;
+  return parsed <= 600 ? parsed * 100 : parsed;
+}
+
+function formatUnknownError(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function terminalDebugLog(label: string, payload: Record<string, unknown>) {
+  console.info(`[${label}]`, payload);
+  if (!isTauriRuntime()) return;
+  void invoke('debug_log', { label, payload }).catch(() => undefined);
+}
+
+function distanceKmBetween(lat1: number, lon1: number, lat2: number, lon2: number) {
+  const phi1 = toRadians(lat1);
+  const phi2 = toRadians(lat2);
+  const deltaPhi = toRadians(lat2 - lat1);
+  const deltaLambda = toRadians(lon2 - lon1);
+  const haversine =
+    Math.sin(deltaPhi / 2) ** 2 +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+function missingVccaDispatchFields(dispatch: DispatchedFlight | null) {
+  if (!dispatch || dispatch.localDispatchSource !== 'vcca') return [];
+  const missing: string[] = [];
+  const callsign = dispatch.selectedFlight.callsign || dispatch.selectedFlight.flightNumber;
+  if (!callsign.trim()) missing.push('航班号');
+  if (!dispatch.selectedAircraftType || dispatch.selectedAircraftType === 'TBD' || dispatch.selectedAircraftType === 'UNK') missing.push('机型');
+  if (!dispatch.selectedRegistration || dispatch.selectedRegistration === '--') missing.push('飞机');
+  return missing;
+}
+
+const PHASE_LABELS: Record<string, string> = {
+  Preflight: '飞行前',
+  PREFLIGHT: '飞行前',
+  PushingBack: '推出',
+  PUSHING_BACK: '推出',
+  TaxiingOut: '滑出',
+  TAXIING_OUT: '滑出',
+  TakingOff: '起飞',
+  TAKING_OFF: '起飞',
+  Climbing: '爬升',
+  CLIMBING: '爬升',
+  Cruising: '巡航',
+  CRUISING: '巡航',
+  Descending: '下降',
+  DESCENDING: '下降',
+  Approaching: '进近',
+  APPROACHING: '进近',
+  TaxiingIn: '滑入',
+  TAXIING_IN: '滑入',
+  Arriving: '到达',
+  ARRIVING: '到达',
+};
+
+function isArrivingPhase(phase: string | null | undefined) {
+  return phase === 'Arriving' || phase === 'ARRIVING' || phase === 'ARRIVED';
+}
+
+function readAcarsSummaryState(flightId: string | null | undefined) {
+  if (!flightId) return null;
+  try {
+    const raw = sessionStorage.getItem(ACARS_SUMMARY_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { flightId?: string; deadlineAt?: number; cancelled?: boolean };
+    if (parsed.flightId !== flightId) return null;
+    return {
+      deadlineAt: typeof parsed.deadlineAt === 'number' ? parsed.deadlineAt : null,
+      cancelled: parsed.cancelled === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAcarsSummaryState(flightId: string | null | undefined, state: { deadlineAt: number | null; cancelled: boolean }) {
+  if (!flightId) return;
+  try {
+    sessionStorage.setItem(
+      ACARS_SUMMARY_STATE_KEY,
+      JSON.stringify({
+        flightId,
+        deadlineAt: state.deadlineAt,
+        cancelled: state.cancelled,
+      })
+    );
+  } catch {
+    // ignore session storage failures
+  }
+}
+
+function clearAcarsSummaryState() {
+  try {
+    sessionStorage.removeItem(ACARS_SUMMARY_STATE_KEY);
+  } catch {
+    // ignore session storage failures
+  }
+}
+
+function eventTone(kind: string) {
+  if (kind === 'METADATA') return { dot: 'bg-violet-300', label: 'Metadata' };
+  if (kind === 'PHASE_CHANGE') return { dot: 'bg-sky-400', label: '阶段切换' };
+  if (kind === 'LIFTOFF') return { dot: 'bg-cyan-300', label: '离地' };
+  if (kind === 'TOUCHDOWN') return { dot: 'bg-emerald-400', label: '接地' };
+  if (kind === 'LANDED') return { dot: 'bg-emerald-500', label: '落地' };
+  if (kind === 'ENGINE_START') return { dot: 'bg-lime-400', label: '引擎启动' };
+  if (kind === 'ENGINE_SHUTDOWN') return { dot: 'bg-neutral-400', label: '引擎关闭' };
+  if (kind === 'GEAR_DOWN') return { dot: 'bg-sky-300', label: '起落架放下' };
+  if (kind === 'GEAR_UP') return { dot: 'bg-sky-300', label: '起落架收起' };
+  if (kind === 'FLAPS_CHANGED') return { dot: 'bg-cyan-300', label: '襟翼变化' };
+  if (kind === 'CRASH') return { dot: 'bg-rose-500', label: '异常' };
+  return { dot: 'bg-white/30', label: kind };
+}
+
+function formatEventTime(iso: string) {
+  try {
+    return new Date(iso).toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function eventKey(event: FlightEvent) {
+  return `${event.timestamp}-${event.kind}-${event.description}`;
+}
+
+function parseDurationTextToSeconds(value: string | null | undefined) {
+  const raw = value?.trim();
+  if (!raw) return null;
+  const match = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3] ?? 0);
+  if (![hours, minutes, seconds].every(Number.isFinite)) return null;
+  return hours * 3600 + minutes * 60 + seconds;
+}
+
+function formatDurationCompact(seconds: number | null | undefined) {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const rounded = Math.round(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  if (hours <= 0) return `${String(minutes).padStart(2, '0')}m`;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function formatFlightLevel(altitude?: number) {
+  if (altitude == null || !Number.isFinite(altitude) || altitude <= 0) return 'FL---';
+  return `FL${String(Math.round(altitude / 100)).padStart(3, '0')}`;
+}
+
+function formatHeading(heading?: number) {
+  if (heading == null || !Number.isFinite(heading)) return '---°';
+  return `${String(Math.round(heading)).padStart(3, '0')}°`;
+}
+
+function formatVerticalSpeed(verticalSpeed?: number) {
+  if (verticalSpeed == null || !Number.isFinite(verticalSpeed)) return '--- fpm';
+  const rounded = Math.round(verticalSpeed);
+  return `${rounded > 0 ? '+' : ''}${rounded.toLocaleString('en-US')} fpm`;
 }
 
 function formatMinutesAsHHMM(totalMinutes: number | null | undefined) {
@@ -1146,6 +2123,24 @@ function unwrapDispatch(response: DispatchCurrentApi) {
   };
 }
 
+function selectedAirportFromPayload(value: unknown): SelectedAirport | undefined {
+  const record = toRecord(value);
+  const icao = normalizeIcao(record.icao as string | null | undefined);
+  if (icao.length !== 4) return undefined;
+  const iata = typeof record.iata === 'string' && record.iata.trim() ? record.iata.trim().toUpperCase() : null;
+  const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : icao;
+  return {
+    icao,
+    iata,
+    name,
+    latitude: toNullableNumber(record.latitude),
+    longitude: toNullableNumber(record.longitude),
+    category: typeof record.category === 'string' && record.category.trim() ? record.category.trim() : null,
+    countryName: typeof record.countryName === 'string' && record.countryName.trim() ? record.countryName.trim() : null,
+    isBase: record.isBase === true,
+  };
+}
+
 function toDispatchedFlight(record: DispatchApiRecord): DispatchedFlight {
   const payload = toRecord(record.dispatch_payload);
   const form = toRecord(payload.form);
@@ -1153,27 +2148,58 @@ function toDispatchedFlight(record: DispatchApiRecord): DispatchedFlight {
   const operator = String(record.operator_code || selected.operator || 'CCA');
   const flightNumber = String(record.flight_number || selected.flightNumber || record.callsign || 'UNKNOWN');
   const callsign = String(record.callsign || selected.callsign || `${operator}${flightNumber.replace(/\D/g, '')}`);
+  const routeId = toNullableNumber(record.route_id);
+  const fleetSourceIds = Array.isArray(selected.fleetSourceIds)
+    ? selected.fleetSourceIds.map((value) => toNullableNumber(value)).filter((value): value is number => value != null)
+    : [];
+  const aircraftTypes = Array.isArray(form.aircraftTypes)
+    ? form.aircraftTypes.map((value) => String(value)).filter(Boolean)
+    : [];
   const selectedFlight: DispatchFlightOption = {
-    id: String(record.route_id ?? record.id),
+    id: String(record.route_id ?? selected.id ?? record.id),
     flightNumber,
     operator,
     callsign,
-    fleetSourceIds: [],
-    aircraftTypes: [],
+    fleetSourceIds,
+    aircraftTypes,
   };
+  const dispatchScope = typeof record.dispatch_scope === 'string' && record.dispatch_scope.trim() ? record.dispatch_scope.trim().toUpperCase() : undefined;
+  const localDispatchSource = dispatchScope === 'AIRLINE' ? 'vcca' : dispatchScope === 'OFFLINE' ? 'quick' : undefined;
 
   return {
     id: String(record.id),
     dispatchId: record.id,
+    dispatchStatus: typeof record.status === 'string' && record.status.trim() ? record.status.trim().toUpperCase() : undefined,
+    dispatchScope,
+    localOnly: true,
+    localDispatchSource,
+    vccaRouteId: record.route_id == null ? undefined : String(record.route_id),
+    vccaFleetSourceIds: fleetSourceIds,
+    airlineId: toNullableNumber(record.airline_id),
+    airlineMembershipId: toNullableNumber(record.airline_membership_id),
+    routeId,
+    fleetId: toNullableNumber(record.fleet_id),
+    aircraftId: toNullableNumber(record.aircraft_id),
+    accountAircraftId: toNullableNumber(record.account_aircraft_id) ?? undefined,
+    localDepartureAirport: selectedAirportFromPayload(form.localDepartureAirport),
+    localArrivalAirport: selectedAirportFromPayload(form.localArrivalAirport),
+    localPlannedDepartureTime: typeof form.localPlannedDepartureTime === 'string' ? form.localPlannedDepartureTime : '',
+    localPlannedArrivalTime: typeof form.localPlannedArrivalTime === 'string' ? form.localPlannedArrivalTime : '',
+    localZfwKg: toNumber(form.localZfwKg, 0),
+    localFuelKg: toNumber(form.localFuelKg, 0),
+    localTakeoffWeightKg: toNumber(form.localTakeoffWeightKg, 0),
     createdAt: record.created_at || new Date().toISOString(),
     departureIcao: normalizeIcao(record.departure_icao) || '----',
     arrivalIcao: normalizeIcao(record.arrival_icao) || '----',
     departureRunway: typeof form.departureRunway === 'string' ? form.departureRunway : '',
     arrivalRunway: typeof form.arrivalRunway === 'string' ? form.arrivalRunway : '',
-    operators: [operator],
+    departureSid: (form.departureSid as DispatchProcedureSelection | null | undefined) ?? null,
+    arrivalStar: (form.arrivalStar as DispatchProcedureSelection | null | undefined) ?? null,
+    arrivalApproach: (form.arrivalApproach as DispatchProcedureSelection | null | undefined) ?? null,
+    operators: Array.isArray(form.operators) ? form.operators.map((value) => String(value)).filter(Boolean) : [operator],
     estimatedTime: String(form.estimatedTime || payload.estimatedTime || '00:00'),
     distanceNm: toNumber(form.distanceNm ?? payload.distanceNm, 0),
-    aircraftTypes: [String(record.aircraft_type || form.selectedAircraftType || 'UNK')],
+    aircraftTypes: aircraftTypes.length ? aircraftTypes : [String(record.aircraft_type || form.selectedAircraftType || 'UNK')],
     selectedFlight,
     selectedAircraftType: String(record.aircraft_type || form.selectedAircraftType || 'UNK'),
     selectedRegistration: String(record.registration || form.selectedRegistration || '--'),
@@ -1209,6 +2235,7 @@ function createLocalQuickDispatch(params: {
   return {
     id: routeId,
     localOnly: true,
+    localDispatchSource: 'quick',
     localDepartureAirport: departureAirport,
     localArrivalAirport: arrivalAirport,
     localPlannedDepartureTime: '',
@@ -1221,6 +2248,9 @@ function createLocalQuickDispatch(params: {
     arrivalIcao: arr,
     departureRunway: '',
     arrivalRunway: '',
+    departureSid: null,
+    arrivalStar: null,
+    arrivalApproach: null,
     operators: ['CCA'],
     estimatedTime: '00:00',
     distanceNm,
@@ -1235,6 +2265,199 @@ function createLocalQuickDispatch(params: {
     bagPassengerCount: 0,
     payloadKg: 0,
     network: 'Offline',
+  };
+}
+
+function createLocalVccaDispatch(params: {
+  departureAirport: SelectedAirport;
+  arrivalAirport: SelectedAirport;
+  route: RouteApiRecord;
+  membership?: AirlineMembershipContext | null;
+}): DispatchedFlight {
+  const { departureAirport, arrivalAirport, route, membership } = params;
+  const dep = departureAirport.icao;
+  const arr = arrivalAirport.icao;
+  const routeId = String(route.id ?? route.source_route_id ?? `vcca-${dep}-${arr}-${Date.now()}`);
+  const routeNumberId = toNullableNumber(route.id);
+  const fleetSourceIds = normalizeRouteFleetIds(route);
+  const callsign = routeCallsign(route);
+  const operator = normalizeOperatorCode(callsign) || 'CCA';
+  const costIndex = routeCostIndex(route);
+  const flightLevel = routeFlightLevel(route);
+  const selectedFlight: DispatchFlightOption = {
+    id: routeId,
+    flightNumber: '',
+    operator,
+    callsign: '',
+    fleetSourceIds,
+    aircraftTypes: [],
+  };
+
+  return {
+    id: `local-vcca-${routeId}-${Date.now()}`,
+    localOnly: true,
+    localDispatchSource: 'vcca',
+    dispatchStatus: 'DRAFT',
+    dispatchScope: 'AIRLINE',
+    vccaRouteId: routeId,
+    vccaFleetSourceIds: fleetSourceIds,
+    airlineId: membership?.airline_id ?? null,
+    airlineMembershipId: membership?.id ?? null,
+    routeId: routeNumberId,
+    fleetId: null,
+    aircraftId: null,
+    localDepartureAirport: departureAirport,
+    localArrivalAirport: arrivalAirport,
+    localPlannedDepartureTime: routeScheduleTime(route.departure_time),
+    localPlannedArrivalTime: routeScheduleTime(route.arrival_time),
+    localZfwKg: 0,
+    localFuelKg: 0,
+    localTakeoffWeightKg: 0,
+    createdAt: new Date().toISOString(),
+    departureIcao: dep,
+    arrivalIcao: arr,
+    departureRunway: '',
+    arrivalRunway: '',
+    departureSid: null,
+    arrivalStar: null,
+    arrivalApproach: null,
+    operators: [operator],
+    estimatedTime: route.flight_length || '00:00',
+    distanceNm: route.flight_distance_nm ?? distanceNmBetweenAirports(departureAirport, arrivalAirport),
+    aircraftTypes: [],
+    selectedFlight,
+    selectedAircraftType: 'TBD',
+    selectedRegistration: '--',
+    costIndex: costIndex ?? 0,
+    flightLevel: flightLevel || 'FL350',
+    route: routeRoutingText(route),
+    passengerCount: 0,
+    bagPassengerCount: 0,
+    payloadKg: 0,
+    network: 'Offline',
+  };
+}
+
+function pickAirlineMembership(memberships: AirlineMembershipContext[], operator?: string | null) {
+  const wanted = typeof operator === 'string' ? operator.trim().toUpperCase() : '';
+  const active = memberships.filter((membership) => membership.status !== 'inactive' && membership.airline_id);
+  if (wanted) {
+    const matched = active.find((membership) => membership.airline?.code?.trim().toUpperCase() === wanted);
+    if (matched) return matched;
+  }
+  return active[0] ?? memberships[0] ?? null;
+}
+
+function dispatchScopeFor(flight: DispatchedFlight) {
+  const explicit = typeof flight.dispatchScope === 'string' && flight.dispatchScope.trim() ? flight.dispatchScope.trim().toUpperCase() : '';
+  if (explicit) return explicit;
+  return flight.localDispatchSource === 'vcca' ? 'AIRLINE' : 'OFFLINE';
+}
+
+function selectedAirportPayload(airport: SelectedAirport | undefined) {
+  if (!airport) return null;
+  return {
+    icao: airport.icao,
+    iata: airport.iata,
+    name: airport.name,
+    latitude: airport.latitude,
+    longitude: airport.longitude,
+    category: airport.category,
+    countryName: airport.countryName,
+    isBase: airport.isBase,
+  };
+}
+
+function dispatchFormPayload(flight: DispatchedFlight) {
+  return {
+    localDepartureAirport: selectedAirportPayload(flight.localDepartureAirport),
+    localArrivalAirport: selectedAirportPayload(flight.localArrivalAirport),
+    localPlannedDepartureTime: flight.localPlannedDepartureTime ?? '',
+    localPlannedArrivalTime: flight.localPlannedArrivalTime ?? '',
+    localZfwKg: flight.localZfwKg ?? 0,
+    localFuelKg: flight.localFuelKg ?? 0,
+    localTakeoffWeightKg: flight.localTakeoffWeightKg ?? 0,
+    departureRunway: flight.departureRunway ?? '',
+    arrivalRunway: flight.arrivalRunway ?? '',
+    departureSid: flight.departureSid ?? null,
+    arrivalStar: flight.arrivalStar ?? null,
+    arrivalApproach: flight.arrivalApproach ?? null,
+    operators: flight.operators,
+    estimatedTime: flight.estimatedTime,
+    distanceNm: flight.distanceNm,
+    aircraftTypes: flight.aircraftTypes,
+    selectedFlight: flight.selectedFlight,
+    selectedAircraftType: flight.selectedAircraftType,
+    selectedRegistration: flight.selectedRegistration,
+    costIndex: flight.costIndex,
+    flightLevel: flight.flightLevel,
+    route: flight.route,
+    passengerCount: flight.passengerCount,
+    bagPassengerCount: flight.bagPassengerCount,
+    payloadKg: flight.payloadKg,
+    network: flight.network,
+  };
+}
+
+function dispatchMutationBody(flight: DispatchedFlight, overrides: Record<string, unknown> = {}) {
+  const scope = dispatchScopeFor(flight);
+  const selectedFlight = flight.selectedFlight;
+  const body: Record<string, unknown> = {
+    dispatch_scope: scope,
+    airline_id: scope === 'AIRLINE' ? flight.airlineId ?? null : null,
+    airline_membership_id: scope === 'AIRLINE' ? flight.airlineMembershipId ?? null : null,
+    account_aircraft_id: flight.accountAircraftId ?? null,
+    departure_icao: flight.departureIcao,
+    arrival_icao: flight.arrivalIcao,
+    flight_number: selectedFlight.flightNumber || selectedFlight.callsign || null,
+    callsign: selectedFlight.callsign || selectedFlight.flightNumber || null,
+    operator_code: selectedFlight.operator || flight.operators[0] || null,
+    route_id: flight.routeId ?? toNullableNumber(flight.vccaRouteId) ?? null,
+    fleet_id: flight.fleetId ?? null,
+    aircraft_id: flight.aircraftId ?? null,
+    aircraft_type: flight.selectedAircraftType && !['TBD', 'UNK'].includes(flight.selectedAircraftType) ? flight.selectedAircraftType : null,
+    registration: flight.selectedRegistration && flight.selectedRegistration !== '--' ? flight.selectedRegistration : null,
+    route: flight.route,
+    procedures: {
+      sid: flight.departureSid ?? null,
+      star: flight.arrivalStar ?? null,
+      approach: flight.arrivalApproach ?? null,
+    },
+    form: dispatchFormPayload(flight),
+    status: flight.dispatchStatus ?? 'DRAFT',
+  };
+  if (flight.dispatchId != null) body.dispatch_id = flight.dispatchId;
+  return { ...body, ...overrides };
+}
+
+function dispatchDeleteEndpoint(flight: DispatchedFlight | null) {
+  if (!flight) return '/api/dispatch/current';
+  const params = new URLSearchParams({ scope: dispatchScopeFor(flight) });
+  if (flight.airlineMembershipId != null) params.set('airlineMembershipId', String(flight.airlineMembershipId));
+  return `/api/dispatch/current?${params.toString()}`;
+}
+
+function isLockedDispatchIdentityPatch(patch: Partial<DispatchedFlight>) {
+  return (
+    patch.selectedFlight != null ||
+    patch.selectedAircraftType != null ||
+    patch.selectedRegistration != null ||
+    patch.accountAircraftId != null ||
+    patch.aircraftId != null ||
+    patch.fleetId != null ||
+    patch.routeId != null ||
+    patch.vccaRouteId != null ||
+    patch.vccaFleetSourceIds != null
+  );
+}
+
+function mergeRemoteDispatch(local: DispatchedFlight, remote: DispatchApiRecord | null | undefined): DispatchedFlight {
+  if (!remote) return local;
+  return {
+    ...local,
+    ...toDispatchedFlight(remote),
+    localDepartureAirport: local.localDepartureAirport,
+    localArrivalAirport: local.localArrivalAirport,
   };
 }
 
@@ -1299,12 +2522,20 @@ function AirlineOperationsMap({
   simconnectStatus,
   departureAirport,
   arrivalAirport,
+  resolvedRoute,
+  trackPoints = [],
+  liveAircraft,
+  acarsActive = false,
   onAirportPick,
 }: {
   className?: string;
   simconnectStatus: string;
   departureAirport?: SelectedAirport | null;
   arrivalAirport?: SelectedAirport | null;
+  resolvedRoute?: NavdataResolvedRoute | null;
+  trackPoints?: PositionReport[];
+  liveAircraft?: { latitude: number; longitude: number; heading?: number } | null;
+  acarsActive?: boolean;
   onAirportPick?: (role: AirportPickerRole, airport: AirportMapPoint) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1330,6 +2561,7 @@ function AirlineOperationsMap({
   const [windLayerReadyTick, setWindLayerReadyTick] = useState(0);
   const [labelsEnabled, setLabelsEnabled] = useState(false);
   const [airportLayerEnabled, setAirportLayerEnabled] = useState(true);
+  const [routePointInfoEnabled, setRoutePointInfoEnabled] = useState(true);
   const [airportPoints, setAirportPoints] = useState<AirportMapPoint[]>([]);
   const [airportViewportTick, setAirportViewportTick] = useState(0);
 
@@ -1369,7 +2601,6 @@ function AirlineOperationsMap({
         worldCopyJump: true,
         preferCanvas: true,
         minZoom: HOME_MAP_MIN_ZOOM,
-        maxZoom: HOME_MAP_MAX_ZOOM,
         maxBounds: HOME_MAP_MAX_BOUNDS,
         maxBoundsViscosity: 1,
       }).setView([33.5, 96.5], 4);
@@ -1384,13 +2615,15 @@ function AirlineOperationsMap({
       const routePane = map.createPane('home-route-overlay');
       routePane.style.zIndex = '520';
       routePane.style.pointerEvents = 'none';
+      const routePointPane = map.createPane('home-route-point-overlay');
+      routePointPane.style.zIndex = '545';
       const airportPane = map.createPane('home-airport-overlay');
       airportPane.style.zIndex = '560';
 
       L.tileLayer(BASE_TILE_CARTO_URL, {
         opacity: 1,
         minZoom: HOME_MAP_MIN_ZOOM,
-        maxZoom: HOME_MAP_MAX_ZOOM,
+        maxZoom: 20,
         subdomains: ['a', 'b', 'c'],
         updateWhenIdle: true,
         updateWhenZooming: false,
@@ -1586,33 +2819,155 @@ function AirlineOperationsMap({
     routeLayerRef.current = null;
     if (!departureAirport || !arrivalAirport) return;
 
-    const points = buildGreatCirclePoints(departureAirport, arrivalAirport);
-    if (points.length <= 1) return;
-
     const group = L.layerGroup();
-    for (const longitudeOffset of [-360, 0, 360]) {
-      const line = shiftCoordinates(points, longitudeOffset);
-      L.polyline(line, {
-        pane: 'home-route-overlay',
+    let endpointPoints: Array<[number, number]> = [];
+    const drawLineCopies = (
+      points: Array<[number, number]>,
+      options: {
+        color: string;
+        opacity: number;
+        weight: number;
+        dashArray?: string;
+        glowColor?: string;
+        glowOpacity?: number;
+      }
+    ) => {
+      if (points.length <= 1) return;
+      const unwrapped = unwrapRouteCoordinates(points);
+      for (const longitudeOffset of [-360, 0, 360]) {
+        const line = shiftCoordinates(unwrapped, longitudeOffset);
+        if (options.glowOpacity) {
+          L.polyline(line, {
+            pane: 'home-route-overlay',
+            color: options.glowColor ?? options.color,
+            weight: options.weight + 4,
+            opacity: options.glowOpacity,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+          }).addTo(group);
+        }
+        L.polyline(line, {
+          pane: 'home-route-overlay',
+          color: options.color,
+          weight: options.weight,
+          opacity: options.opacity,
+          dashArray: options.dashArray,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(group);
+      }
+    };
+    const routePointTooltip = (point: NavdataRoutePoint, segment?: NavdataRouteSegment, index?: number) => {
+      const depKm =
+        departureAirport.latitude != null && departureAirport.longitude != null
+          ? distanceKmBetween(point.lat, point.lon, departureAirport.latitude, departureAirport.longitude)
+          : null;
+      const arrKm =
+        arrivalAirport.latitude != null && arrivalAirport.longitude != null
+          ? distanceKmBetween(point.lat, point.lon, arrivalAirport.latitude, arrivalAirport.longitude)
+          : null;
+      const depLabel = depKm == null ? '--' : `${Math.round(depKm / 1.852).toLocaleString('en-US')}nm`;
+      const arrLabel = arrKm == null ? '--' : `${Math.round(arrKm / 1.852).toLocaleString('en-US')}nm`;
+      const segmentTitle = segment ? `${segment.kind}${segment.name ? ` · ${segment.name}` : ''}` : 'ROUTE';
+      return `
+        <div class="navdata-route-tooltip">
+          <div class="navdata-route-tooltip__head">
+            <b>${escapeHtml(point.ident || 'FIX')}</b>
+            <span>${escapeHtml(point.kind || 'POINT')}</span>
+          </div>
+          <div class="navdata-route-tooltip__row">
+            <span>Segment</span>
+            <b>${escapeHtml(segmentTitle)}</b>
+          </div>
+          <div class="navdata-route-tooltip__row">
+            <span>Index</span>
+            <b>${index == null ? '--' : String(index + 1)}</b>
+          </div>
+          <div class="navdata-route-tooltip__row">
+            <span>Position</span>
+            <b>${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}</b>
+          </div>
+          <div class="navdata-route-tooltip__row">
+            <span>DEP / ARR</span>
+            <b>${depLabel} / ${arrLabel}</b>
+          </div>
+        </div>
+      `;
+    };
+    const drawRoutePointHoverCopies = (points: NavdataRoutePoint[], segment?: NavdataRouteSegment) => {
+      const cleanPoints = points.filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lon));
+      for (const longitudeOffset of [-360, 0, 360]) {
+        cleanPoints.forEach((point, index) => {
+          const marker = L.circleMarker([point.lat, point.lon + longitudeOffset], {
+            pane: 'home-route-point-overlay',
+            radius: 4,
+            color: '#FFE0DA',
+            weight: 1,
+            fillColor: '#FF746D',
+            fillOpacity: 0.18,
+            opacity: 0.42,
+            interactive: true,
+          });
+          marker.bindTooltip(routePointTooltip(point, segment, index), {
+            className: 'navdata-route-point-tooltip',
+            direction: 'top',
+            offset: [0, -8],
+            opacity: 1,
+            sticky: true,
+          });
+          marker.addTo(group);
+        });
+      }
+    };
+
+    if (resolvedRouteHasDrawablePath(resolvedRoute)) {
+      for (const segment of resolvedRoute?.segments ?? []) {
+        const segmentPoints = navdataPointsToCoordinates(segment.points);
+        if (segmentPoints.length <= 1) continue;
+        const isAirway = segment.kind.toUpperCase() === 'AIRWAY';
+        drawLineCopies(segmentPoints, {
+          color: isAirway ? '#FF746D' : '#F2B6AF',
+          opacity: isAirway ? 0.88 : 0.62,
+          weight: isAirway ? 2.1 : 1.5,
+          glowColor: '#FFE4DF',
+          glowOpacity: isAirway ? 0.08 : 0.045,
+        });
+        if (routePointInfoEnabled) {
+          drawRoutePointHoverCopies(segment.points, segment);
+        }
+      }
+
+      const resolvedPoints = navdataPointsToCoordinates(resolvedRoute?.points ?? []);
+      if (resolvedPoints.length > 1 && (resolvedRoute?.segments ?? []).length === 0) {
+        drawLineCopies(resolvedPoints, {
+          color: '#FF746D',
+          opacity: 0.86,
+          weight: 2,
+          glowColor: '#FFE4DF',
+          glowOpacity: 0.08,
+        });
+        if (routePointInfoEnabled) {
+          drawRoutePointHoverCopies(resolvedRoute?.points ?? []);
+        }
+      }
+      endpointPoints = resolvedPoints.length > 1 ? [resolvedPoints[0], resolvedPoints[resolvedPoints.length - 1]] : [];
+    } else {
+      const points = buildGreatCirclePoints(departureAirport, arrivalAirport);
+      if (points.length <= 1) return;
+      drawLineCopies(points, {
         color: '#FF6B63',
-        weight: 2,
         opacity: 0.82,
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(group);
-      L.polyline(line, {
-        pane: 'home-route-overlay',
-        color: '#FFE4DF',
-        weight: 6,
-        opacity: 0.08,
-        lineCap: 'round',
-        lineJoin: 'round',
-        interactive: false,
-      }).addTo(group);
+        weight: 2,
+        glowColor: '#FFE4DF',
+        glowOpacity: 0.08,
+      });
+      endpointPoints = [points[0], points[points.length - 1]];
     }
 
     for (const longitudeOffset of [-360, 0, 360]) {
-      for (const [lat, lon] of [points[0], points[points.length - 1]]) {
+      for (const [lat, lon] of endpointPoints) {
         L.circleMarker([lat, lon + longitudeOffset], {
           pane: 'home-route-overlay',
           radius: 4.5,
@@ -1632,7 +2987,7 @@ function AirlineOperationsMap({
       group.remove();
       if (routeLayerRef.current === group) routeLayerRef.current = null;
     };
-  }, [arrivalAirport, departureAirport, mapReadyTick]);
+  }, [arrivalAirport, departureAirport, mapReadyTick, resolvedRoute, routePointInfoEnabled]);
 
   useEffect(() => {
     if (!windEnabled) {
@@ -1762,6 +3117,68 @@ function AirlineOperationsMap({
     layerGroupRef.current = L.layerGroup().addTo(map);
   }, [mapReadyTick]);
 
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    const group = layerGroupRef.current;
+    if (!L || !map || !group) return;
+    group.clearLayers();
+    if (!acarsActive) return;
+
+    const validPoints = trackPoints.filter((point) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude));
+    if (validPoints.length > 1) {
+      for (const longitudeOffset of [-360, 0, 360]) {
+        L.polyline(
+          validPoints.map((point) => [point.latitude, point.longitude + longitudeOffset] as [number, number]),
+          {
+            pane: 'home-route-overlay',
+            color: '#8FE8FF',
+            weight: 2,
+            opacity: 0.78,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+          }
+        ).addTo(group);
+        L.polyline(
+          validPoints.map((point) => [point.latitude, point.longitude + longitudeOffset] as [number, number]),
+          {
+            pane: 'home-route-overlay',
+            color: '#8FE8FF',
+            weight: 7,
+            opacity: 0.08,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+          }
+        ).addTo(group);
+      }
+    }
+
+    const latest = liveAircraft && Number.isFinite(liveAircraft.latitude) && Number.isFinite(liveAircraft.longitude)
+      ? liveAircraft
+      : validPoints[validPoints.length - 1];
+    if (!latest) return;
+    for (const longitudeOffset of [-360, 0, 360]) {
+      const marker = L.circleMarker([latest.latitude, latest.longitude + longitudeOffset], {
+        pane: 'home-route-overlay',
+        radius: 5.5,
+        color: '#DDF9FF',
+        weight: 1.25,
+        fillColor: '#67E8F9',
+        fillOpacity: 0.82,
+        opacity: 0.95,
+        interactive: false,
+      }).addTo(group);
+      marker.bindTooltip('ACARS', {
+        className: 'airport-chart-tooltip',
+        direction: 'top',
+        offset: [0, -8],
+        opacity: 1,
+      });
+    }
+  }, [acarsActive, liveAircraft, mapReadyTick, trackPoints]);
+
   return (
     <div className={cn('relative mt-4 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A]', className)}>
       <div
@@ -1826,6 +3243,19 @@ function AirlineOperationsMap({
         <span className="h-3.5 w-px bg-white/[0.14]" />
         <button
           type="button"
+          onClick={() => setRoutePointInfoEnabled((value) => !value)}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
+            routePointInfoEnabled ? 'border-rose-200/25 bg-rose-200/10 text-rose-100' : 'border-white/[0.14] bg-white/[0.04] text-[#b5bfce]'
+          )}
+          title="航迹航点信息"
+        >
+          <CircleDot className="h-3 w-3" />
+          {routePointInfoEnabled ? '航点 ON' : '航点 OFF'}
+        </button>
+        <span className="h-3.5 w-px bg-white/[0.14]" />
+        <button
+          type="button"
           onClick={() => setLabelsEnabled((value) => !value)}
           className={cn(
             'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 transition-colors',
@@ -1864,6 +3294,198 @@ function MissionDockMetric({ label, value }: { label: string; value: string }) {
       <div className="font-mono text-[8px] uppercase tracking-[0.16em] text-[#6f7784]">{label}</div>
       <div className="mt-0.5 truncate font-mono text-[10px] text-[#dfe7f2]">{value}</div>
     </div>
+  );
+}
+
+function AcarsDockLog({
+  events,
+  phase,
+  onCancelFlight,
+  onDebugArriving,
+  expanded,
+  onToggleExpanded,
+}: {
+  events: FlightEvent[];
+  phase: string;
+  onCancelFlight: () => void;
+  onDebugArriving: () => void;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+}) {
+  const latestEvents = useMemo(() => [...events].slice(-3).reverse(), [events]);
+  const displayEvents = useMemo(() => (expanded ? [...events].reverse() : latestEvents), [events, expanded, latestEvents]);
+  const phaseLabel = PHASE_LABELS[phase] ?? phase;
+  return (
+    <div
+      className={cn(
+        'grid h-full min-w-0 items-stretch gap-3 transition-[grid-template-columns] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        expanded ? 'grid-cols-[0px_minmax(0,1fr)] gap-0' : 'grid-cols-[168px_minmax(0,1fr)]'
+      )}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 flex-col overflow-hidden border-r border-white/[0.07] pr-3 transition-[opacity,transform,filter,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+          expanded ? 'pointer-events-none -translate-x-2 border-transparent pr-0 opacity-0 blur-[1px]' : 'translate-x-0 opacity-100 blur-0'
+        )}
+      >
+        <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">ACARS Phase</div>
+        <div className="mt-1.5 truncate font-mono text-[18px] leading-none text-[#FEFEFE]">{phaseLabel}</div>
+        <div className="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-[#8A8A8A]">{events.length} log entries</div>
+        <div className="mt-auto grid gap-1.5">
+          <button
+            type="button"
+            onClick={onDebugArriving}
+            className="inline-flex h-7 items-center justify-center rounded-[5px] border border-cyan-300/24 bg-cyan-300/[0.075] font-mono text-[8px] uppercase tracking-[0.12em] text-cyan-100/90 transition-colors hover:border-cyan-300/40 hover:bg-cyan-300/12"
+          >
+            Debug Arriving
+          </button>
+          <button
+            type="button"
+            onClick={onCancelFlight}
+            className="inline-flex h-7 items-center justify-center rounded-[5px] border border-rose-300/24 bg-rose-300/[0.075] font-mono text-[8px] uppercase tracking-[0.12em] text-rose-100/90 transition-colors hover:border-rose-300/40 hover:bg-rose-300/12"
+          >
+            Cancel Flight
+          </button>
+        </div>
+      </div>
+      <div className="group/log relative min-w-0 overflow-hidden py-0.5">
+        <button
+          type="button"
+          onClick={onToggleExpanded}
+          className={cn(
+            'absolute right-1 top-0 z-10 inline-flex h-7 items-center justify-center gap-1.5 rounded-[5px] border border-white/[0.09] bg-black/55 px-2 font-mono text-[8px] uppercase tracking-[0.12em] text-[#d8dee8] shadow-[0_8px_18px_rgba(0,0,0,0.28)] backdrop-blur-md transition-[opacity,transform,background-color,border-color,color] duration-200 hover:border-cyan-200/22 hover:bg-cyan-200/[0.08] hover:text-cyan-100',
+            expanded ? 'opacity-100' : 'translate-y-1 opacity-0 group-hover/log:translate-y-0 group-hover/log:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100'
+          )}
+        >
+          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+          {expanded ? 'Collapse' : 'Expand'}
+        </button>
+        {displayEvents.length === 0 ? (
+          <div className="flex h-full items-center rounded-[7px] border border-white/[0.06] bg-white/[0.025] px-3 font-mono text-[10px] text-[#858585]">
+            Waiting for ACARS event stream...
+          </div>
+        ) : (
+          <div
+            className={cn(
+              'h-full min-w-0 transition-[padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              expanded ? 'overflow-y-auto pr-1 pt-8 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]' : 'grid content-center gap-1'
+            )}
+          >
+            <div className={cn(expanded ? 'relative space-y-1.5 pl-4' : 'grid gap-1')}>
+              {expanded ? <div className="absolute bottom-1 left-[4px] top-1 w-px bg-gradient-to-b from-white/0 via-white/[0.12] to-white/0" /> : null}
+            {displayEvents.map((event) => {
+              const tone = eventTone(event.kind);
+              return (
+                <div
+                  key={eventKey(event)}
+                  className={cn(
+                    'relative grid min-w-0 items-center gap-2 rounded-[6px] border border-white/[0.045] bg-white/[0.022] px-2 py-1 transition-[background-color,border-color,padding] duration-300',
+                    expanded ? 'grid-cols-[76px_116px_minmax(0,1fr)] items-start bg-black/24 px-3 py-2' : 'grid-cols-[68px_92px_minmax(0,1fr)]'
+                  )}
+                >
+                  {expanded ? <span className={cn('absolute -left-[17px] top-3 h-2 w-2 rounded-full ring-4 ring-[#101010]', tone.dot)} /> : null}
+                  <span className="font-mono text-[9px] text-[#7f8794]">{formatEventTime(event.timestamp)}</span>
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[8px] uppercase tracking-[0.08em] text-[#b8c0cc]">
+                    <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tone.dot)} />
+                    <span className="truncate">{tone.label}</span>
+                  </span>
+                  <span className={cn('font-mono text-[10px] text-[#d8dee8]', expanded ? 'min-w-0 whitespace-pre-wrap break-words leading-4' : 'truncate')}>
+                    {event.description}
+                  </span>
+                </div>
+              );
+            })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HomeJourneyProgress({
+  visible,
+  departureIcao,
+  arrivalIcao,
+  progress,
+  remainingDistanceNm,
+  remainingSeconds,
+  telemetry,
+  dockShifted,
+}: {
+  visible: boolean;
+  departureIcao: string;
+  arrivalIcao: string;
+  progress: number;
+  remainingDistanceNm: number | null;
+  remainingSeconds: number | null;
+  telemetry: {
+    flightLevel: string;
+    groundSpeed: string;
+    heading: string;
+    verticalSpeed: string;
+  };
+  dockShifted: boolean;
+}) {
+  const safeProgress = Math.min(1, Math.max(0, progress));
+  const markerLeft = `${3 + safeProgress * 94}%`;
+  const progressLabel = `${Math.round(safeProgress * 100)}%`;
+  return (
+    <section
+      className={cn(
+        'pointer-events-none absolute bottom-[154px] right-5 z-[500] px-1.5 py-1 transition-[left,opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        dockShifted ? 'left-[350px]' : 'left-5',
+        visible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0'
+      )}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
+          <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[#e5e7eb] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
+            <span>{departureIcao || '----'}</span>
+            <span className="text-[#6f7784]">→</span>
+            <span>{arrivalIcao || '----'}</span>
+            <span className="rounded-full border border-cyan-300/16 bg-cyan-300/10 px-1.5 py-0.5 text-[9px] text-cyan-100/90">{progressLabel}</span>
+          </div>
+        </div>
+        <div className="grid shrink-0 grid-cols-2 gap-2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">Remaining</div>
+            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{remainingDistanceNm == null ? '--' : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString('zh-CN')} nm</div>
+          </div>
+          <div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">ETE</div>
+            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{formatDurationCompact(remainingSeconds)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="relative mt-1.5 h-6">
+          <div className="absolute left-0 right-0 top-1/2 h-px -translate-y-1/2 bg-white/[0.12]" />
+          <div className="absolute left-0 top-1/2 h-px -translate-y-1/2 bg-gradient-to-r from-cyan-300/55 via-teal-200/90 to-emerald-200/80 transition-[width] duration-500 ease-out" style={{ width: markerLeft }} />
+          <div className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-cyan-200/45 bg-[#0f1418]" />
+          <div className="absolute right-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-emerald-200/45 bg-[#0f1418]" />
+          <div className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-100/40 bg-cyan-200/20 shadow-[0_0_18px_rgba(103,232,249,0.42)] transition-[left] duration-500 ease-out" style={{ left: markerLeft }}>
+            <span className="absolute inset-1 rounded-full bg-cyan-100/90 shadow-[0_0_14px_rgba(207,250,254,0.75)]" />
+            <span className="absolute inset-[-7px] animate-ping rounded-full border border-cyan-200/20" />
+          </div>
+          <div className="pointer-events-none absolute top-[0px] h-[22px] w-16 -translate-x-1/2 rounded-full bg-[radial-gradient(circle,rgba(103,232,249,0.14),rgba(103,232,249,0)_66%)] blur-sm transition-[left] duration-500 ease-out" style={{ left: markerLeft }} />
+      </div>
+
+      <div className="mt-1.5 grid grid-cols-4 gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
+        {[
+          ['Level', telemetry.flightLevel],
+          ['GS', telemetry.groundSpeed],
+          ['HDG', telemetry.heading],
+          ['VS', telemetry.verticalSpeed],
+        ].map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <div className="text-[8px] uppercase tracking-[0.18em] text-[#707b8b]">{label}</div>
+            <div className="mt-0.5 truncate font-mono text-[10px] text-[#dfe7f2]">{value}</div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -1907,7 +3529,7 @@ function HomeMapDataPanel({
   children: React.ReactNode;
 }) {
   return (
-    <section className="pointer-events-auto rounded-[10px] bg-[rgba(16,16,16,0.56)] p-3 shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl">
+    <section className="pointer-events-auto rounded-[10px] bg-[rgba(16,16,16,0.78)] p-3 shadow-[0_14px_34px_rgba(0,0,0,0.46),inset_0_0_0_1px_rgba(255,255,255,0.13)] backdrop-blur-xl">
       <div className="flex items-center justify-between gap-2">
         <div className="text-[9px] uppercase tracking-[0.24em] text-[#6b7280]">{title}</div>
         {action}
@@ -1950,12 +3572,14 @@ function HudInput({
   placeholder,
   type = 'text',
   icon = 'edit',
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   type?: string;
   icon?: 'edit' | 'pax';
+  disabled?: boolean;
 }) {
   const Icon = icon === 'pax' ? UserRound : Pencil;
   return (
@@ -1966,7 +3590,8 @@ function HudInput({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder ?? '可稍后填写'}
-        className="h-7 w-full min-w-0 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 pl-7 font-mono text-[10px] text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08]"
+        disabled={disabled}
+        className="h-7 w-full min-w-0 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 pl-7 font-mono text-[10px] text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#8b95a4]"
       />
     </div>
   );
@@ -1975,21 +3600,46 @@ function HudInput({
 function HudTextarea({
   value,
   onChange,
+  onBlur,
   placeholder,
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onBlur?: (value: string) => void;
   placeholder?: string;
+  disabled?: boolean;
 }) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const selectionRef = useRef<{ start: number; end: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const selection = selectionRef.current;
+    const node = textareaRef.current;
+    if (!selection || !node || document.activeElement !== node) return;
+    const max = node.value.length;
+    node.setSelectionRange(Math.min(selection.start, max), Math.min(selection.end, max));
+    selectionRef.current = null;
+  }, [value]);
+
   return (
     <div className="group relative min-w-0">
       <Pencil className="pointer-events-none absolute left-2 top-2 h-3 w-3 text-[#FF9C96]/70 transition-colors group-focus-within:text-[#ffd0ca]" />
       <textarea
+        ref={textareaRef}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          selectionRef.current = {
+            start: event.currentTarget.selectionStart,
+            end: event.currentTarget.selectionEnd,
+          };
+          onChange(event.currentTarget.value);
+        }}
+        onBlur={(event) => onBlur?.(event.currentTarget.value)}
         placeholder={placeholder ?? '可稍后填写'}
         rows={3}
-        className="min-h-[70px] w-full min-w-0 resize-y rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 py-2 pl-7 font-mono text-[10px] leading-4 text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08]"
+        disabled={disabled}
+        className="min-h-[70px] w-full min-w-0 resize-y rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 py-2 pl-7 font-mono text-[10px] leading-4 text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#8b95a4]"
       />
     </div>
   );
@@ -1998,9 +3648,11 @@ function HudTextarea({
 function FlightLevelInput({
   value,
   onChange,
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   const digits = normalizeFlightLevelText(value).replace(/^FL/, '').replace(/\D/g, '');
   return (
@@ -2009,12 +3661,13 @@ function FlightLevelInput({
       <input
         inputMode="numeric"
         value={digits}
+        disabled={disabled}
         onChange={(event) => {
           const nextDigits = event.target.value.replace(/\D/g, '').slice(0, 3);
           onChange(nextDigits ? normalizeFlightLevelText(`FL${nextDigits}`) : 'FL');
         }}
         placeholder="350"
-        className="h-full min-w-0 bg-transparent px-2 font-mono text-[10px] text-white outline-none placeholder:text-[#665f64]"
+        className="h-full min-w-0 bg-transparent px-2 font-mono text-[10px] text-white outline-none placeholder:text-[#665f64] disabled:cursor-not-allowed disabled:text-[#8b95a4]"
       />
     </div>
   );
@@ -2023,27 +3676,421 @@ function FlightLevelInput({
 function AircraftSelectButton({
   value,
   onClick,
+  disabled = false,
+  requiredMissing = false,
+  placeholder = '选择飞机',
 }: {
   value: string;
   onClick: () => void;
+  disabled?: boolean;
+  requiredMissing?: boolean;
+  placeholder?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group grid h-7 w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 font-mono text-[10px] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors hover:border-[#FF6363]/34 hover:bg-[#FF6363]/[0.07]"
+      disabled={disabled}
+      className={cn(
+        'group grid h-7 w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 font-mono text-[10px] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors hover:border-[#FF6363]/34 hover:bg-[#FF6363]/[0.07] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025]',
+        requiredMissing && !disabled && 'animate-pulse border-[#FF8A84]/55 bg-[#FF6363]/[0.085] shadow-[0_0_18px_rgba(255,99,99,0.22),inset_0_0_0_1px_rgba(255,255,255,0.04)]'
+      )}
     >
       <Plane className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
-      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || '选择飞机'}</span>
+      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || placeholder}</span>
       <Search className="h-3 w-3 text-[#7f8794]" />
     </button>
+  );
+}
+
+function VccaFlightSelectButton({
+  value,
+  onClick,
+  disabled = false,
+  requiredMissing = false,
+}: {
+  value: string;
+  onClick: () => void;
+  disabled?: boolean;
+  requiredMissing?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        'group grid h-7 w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 font-mono text-[10px] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors hover:border-[#FF6363]/34 hover:bg-[#FF6363]/[0.07] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025]',
+        requiredMissing && !disabled && 'animate-pulse border-[#FF8A84]/55 bg-[#FF6363]/[0.085] shadow-[0_0_18px_rgba(255,99,99,0.22),inset_0_0_0_1px_rgba(255,255,255,0.04)]'
+      )}
+    >
+      <Radio className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
+      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || '选择航班号'}</span>
+      <Search className="h-3 w-3 text-[#7f8794]" />
+    </button>
+  );
+}
+
+function ProcedureSelectButton({
+  label,
+  value,
+  onClick,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="group grid h-9 w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-[7px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2.5 font-mono text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors hover:border-[#FF6363]/34 hover:bg-[#FF6363]/[0.07] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025]"
+    >
+      <MapPin className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
+      <span className="min-w-0 text-left">
+        <span className="block text-[8px] uppercase tracking-[0.13em] text-[#8b95a4]">{label}</span>
+        <span className={cn('mt-0.5 block truncate text-[10px]', value ? 'text-white' : 'text-[#665f64]')}>{value || '选择程序'}</span>
+      </span>
+      <Search className="h-3 w-3 text-[#7f8794]" />
+    </button>
+  );
+}
+
+function VccaFlightSelectorOverlay({
+  open,
+  routes,
+  selectedFlight,
+  onSelectRoute,
+  onClose,
+}: {
+  open: boolean;
+  routes: RouteApiRecord[];
+  selectedFlight: DispatchFlightOption | undefined;
+  onSelectRoute: (route: RouteApiRecord) => void;
+  onClose: () => void;
+}) {
+  const selectedOperator = normalizeOperatorCode(selectedFlight?.operator) || normalizeOperatorCode(selectedFlight?.callsign) || 'CCA';
+  const operatorOptions = useMemo(() => Array.from(new Set(routes.map(routeOperatorCode))).sort(), [routes]);
+  const [activeOperator, setActiveOperator] = useState(selectedOperator);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const nextOperator = operatorOptions.includes(selectedOperator) ? selectedOperator : operatorOptions[0] ?? selectedOperator;
+    setActiveOperator(nextOperator);
+    setQuery('');
+  }, [open, operatorOptions, selectedOperator]);
+
+  if (!open) return null;
+
+  const visibleOperators = operatorOptions.length ? operatorOptions : [activeOperator];
+  const normalizedQuery = query.trim().toUpperCase();
+  const routeOptions = routes
+    .filter((route) => routeOperatorCode(route) === activeOperator)
+    .filter((route) => {
+      if (!normalizedQuery) return true;
+      return [routeCallsign(route), routeFlightNumber(route), route.departure_airport_code ?? '', route.arrival_airport_code ?? ''].some((item) =>
+        item.toUpperCase().includes(normalizedQuery)
+      );
+    });
+  const selectedKey = routeKey(routes.find((route) => routeCallsign(route) === selectedFlight?.callsign || routeFlightNumber(route) === selectedFlight?.flightNumber));
+
+  return (
+    <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[420px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+      <div className="border-b border-white/[0.07] px-3.5 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">vCCA Flight</div>
+            <div className="mt-1 text-[13px] font-medium text-white">选择虚航航班号</div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
+            Close
+          </button>
+        </div>
+      </div>
+      <div className="grid min-h-[340px] grid-cols-[104px_minmax(0,1fr)]">
+        <div className="border-r border-white/[0.07] bg-black/20 p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Airline</div>
+          <div className="space-y-1">
+            {visibleOperators.map((operator) => {
+              const count = routes.filter((route) => routeOperatorCode(route) === operator).length;
+              return (
+                <button
+                  key={operator}
+                  type="button"
+                  onClick={() => setActiveOperator(operator)}
+                  className={cn(
+                    'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[7px] border px-2 py-2 text-left transition-colors',
+                    operator === activeOperator ? 'border-[#FF6363]/34 bg-[#FF6363]/10 text-white' : 'border-white/[0.06] bg-white/[0.02] text-[#9aa3af] hover:border-[#FF6363]/22 hover:bg-[#FF6363]/[0.05]'
+                  )}
+                >
+                  <span className="font-mono text-[10px]">{operator}</span>
+                  <span className="font-mono text-[8px] text-[#69707d]">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="min-w-0 p-3">
+          <label className="grid h-8 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-[6px] border border-white/[0.08] bg-black/20 px-2.5">
+            <Search className="h-3 w-3 text-[#7f8794]" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value.toUpperCase())}
+              className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
+              placeholder="搜索航班号 / 航线"
+            />
+          </label>
+          <div className="mt-2.5 max-h-[280px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {routeOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">当前虚航下没有匹配航班。</div> : null}
+            {routeOptions.map((route) => {
+              const callsign = routeCallsign(route);
+              const commercialNumber = routeFlightNumber(route);
+              const selected = selectedKey === routeKey(route);
+              return (
+                <button
+                  key={routeKey(route)}
+                  type="button"
+                  onClick={() => {
+                    onSelectRoute(route);
+                    onClose();
+                  }}
+                  className={cn(
+                    'grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                    selected ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                  )}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-[11px] text-white">{callsign}</span>
+                    <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">
+                      {commercialNumber !== callsign ? `${commercialNumber} · ` : ''}
+                      {normalizeIcao(route.departure_airport_code)} → {normalizeIcao(route.arrival_airport_code)}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">Select</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ProcedureSelectorOverlay({
+  open,
+  side,
+  catalog,
+  routeText,
+  departureIcao,
+  arrivalIcao,
+  runway,
+  procedure,
+  approach,
+  onPatch,
+  onClose,
+}: {
+  open: boolean;
+  side: 'departure' | 'arrival';
+  catalog: ProcedureCatalogState;
+  routeText: string;
+  departureIcao: string;
+  arrivalIcao: string;
+  runway: string;
+  procedure: DispatchProcedureSelection | null;
+  approach?: DispatchProcedureSelection | null;
+  onPatch: (patch: Partial<DispatchedFlight>) => void;
+  onClose: () => void;
+}) {
+  const procedures = side === 'departure' ? catalog.sids : catalog.stars;
+  const procedureRole = side === 'departure' ? 'sid' : 'star';
+  const activeProcedure = procedures.find((item) => item.name === procedure?.name) ?? procedures[0] ?? null;
+  const transitionOptions = activeProcedure
+    ? activeProcedure.variants.map((variant) => ({
+        key: `${activeProcedure.name}::${variant.variantKey}`,
+        label: variant.transitionName ?? variant.variantKey,
+        selection: procedureSelectionFromVariant(activeProcedure, variant),
+      }))
+    : [];
+  const selectedTransitionKey = procedure?.name ? `${procedure.name}::${procedure.variantKey ?? ''}` : '';
+  const normalizedArrivalRunway = normalizeRunwayText(runway);
+  const approachOptions = catalog.approaches
+    .filter((item) => {
+      if (!normalizedArrivalRunway) return true;
+      return item.variants.some((variant) => normalizeRunwayText(variant.runwayIdent) === normalizedArrivalRunway);
+    })
+    .map((item) => ({
+      key: item.name,
+      label: item.name,
+      selection: procedureSelectionFromProcedure(item, runway),
+      variants: item.variants.filter((variant) => !normalizedArrivalRunway || normalizeRunwayText(variant.runwayIdent) === normalizedArrivalRunway),
+    }));
+  const selectedApproachKey = approach?.name ? approach.name : '';
+
+  if (!open) return null;
+
+  const applyProcedure = (nextProcedure: NavdataProcedureSummary | null) => {
+    if (!nextProcedure) {
+      onPatch(side === 'departure' ? { departureSid: null } : { arrivalStar: null });
+      return;
+    }
+    const recommended = findRecommendedProcedure([nextProcedure], routeText, procedureRole, departureIcao, arrivalIcao);
+    const selection = procedureSelectionFromVariant(nextProcedure, recommended?.variant ?? nextProcedure.variants[0] ?? null);
+    onPatch(
+      side === 'departure'
+        ? { departureSid: selection, departureRunway: selection.runwayIdent ?? runway }
+        : { arrivalStar: selection, arrivalRunway: selection.runwayIdent ?? runway }
+    );
+  };
+
+  const applyTransition = (selection: DispatchProcedureSelection | null) => {
+    onPatch(
+      side === 'departure'
+        ? { departureSid: selection, departureRunway: selection?.runwayIdent ?? runway }
+        : { arrivalStar: selection, arrivalRunway: selection?.runwayIdent ?? runway }
+    );
+  };
+
+  const applyRunway = (ident: string) => {
+    if (side === 'departure') {
+      onPatch({ departureRunway: ident });
+      return;
+    }
+    const recommendedApproach = findRecommendedApproach(catalog.approaches, ident);
+    onPatch({
+      arrivalRunway: ident,
+      arrivalApproach: recommendedApproach ? procedureSelectionFromProcedure(recommendedApproach, ident) : null,
+    });
+  };
+
+  return (
+    <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[560px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+      <div className="border-b border-white/[0.07] px-3.5 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{side === 'departure' ? 'Departure Procedure' : 'Arrival Procedure'}</div>
+            <div className="mt-1 text-[13px] font-medium text-white">{side === 'departure' ? '选择离场跑道与 SID' : '选择进场跑道、STAR 与进近'}</div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
+            Close
+          </button>
+        </div>
+      </div>
+
+      <div className={cn('grid min-h-[360px]', side === 'departure' ? 'grid-cols-[108px_minmax(0,1fr)_150px]' : 'grid-cols-[96px_minmax(0,1fr)_132px_132px]')}>
+        <div className="border-r border-white/[0.07] bg-black/20 p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Runway</div>
+          <div className="max-h-[314px] space-y-1 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {catalog.loading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">Loading...</div> : null}
+            {!catalog.loading && catalog.runways.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">No runway</div> : null}
+            {catalog.runways.map((item) => (
+              <button
+                key={item.ident}
+                type="button"
+                onClick={() => applyRunway(item.ident)}
+                className={cn(
+                  'grid w-full grid-cols-[minmax(0,1fr)] rounded-[7px] border px-2 py-2 text-left transition-colors',
+                  runway === item.ident ? 'border-[#FF6363]/34 bg-[#FF6363]/10 text-white' : 'border-white/[0.06] bg-white/[0.02] text-[#9aa3af] hover:border-[#FF6363]/22 hover:bg-[#FF6363]/[0.05]'
+                )}
+              >
+                <span className="font-mono text-[10px]">{item.ident}</span>
+                <span className="mt-0.5 font-mono text-[8px] text-[#69707d]">{item.heading != null ? `${Math.round(item.heading)}°` : '--'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="min-w-0 border-r border-white/[0.07] p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{side === 'departure' ? 'SID' : 'STAR'}</div>
+          <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {catalog.loading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Loading procedures...</div> : null}
+            {!catalog.loading && procedures.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No procedure</div> : null}
+            {procedures.map((item) => {
+              const recommended = findRecommendedProcedure([item], routeText, procedureRole, departureIcao, arrivalIcao);
+              return (
+                <button
+                  key={item.name}
+                  type="button"
+                  onClick={() => applyProcedure(item)}
+                  className={cn(
+                    'grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                    procedure?.name === item.name ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                  )}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-[11px] text-white">{item.name}</span>
+                    <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">
+                      {recommended?.variant.transitionName ? `via ${recommended.variant.transitionName}` : `${item.variants.length} variants`}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{recommended ? 'Rec' : 'Select'}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="min-w-0 border-r border-white/[0.07] p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Transition</div>
+          <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {!activeProcedure ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select procedure</div> : null}
+            {transitionOptions.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                onClick={() => applyTransition(option.selection)}
+                className={cn(
+                  'grid w-full min-w-0 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                  selectedTransitionKey === option.key ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                )}
+              >
+                <span className="truncate font-mono text-[10px] text-white">{option.label}</span>
+                <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">{option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Common'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {side === 'arrival' ? (
+          <div className="min-w-0 p-2">
+            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Approach</div>
+            <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+              {!runway ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select runway first</div> : null}
+              {runway && !catalog.loading && approachOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No approach</div> : null}
+              {runway
+                ? approachOptions.map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      onClick={() => onPatch({ arrivalApproach: option.selection })}
+                      className={cn(
+                        'grid w-full min-w-0 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                        selectedApproachKey === option.key ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                      )}
+                    >
+                      <span className="truncate font-mono text-[10px] text-white">{option.selection.name}</span>
+                      <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">
+                        {option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Procedure'} · {option.variants.length || 1} variants
+                      </span>
+                    </button>
+                  ))
+                : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
 function WeatherHudBlock({ label, icao, metar }: { label: string; icao: string; metar: AirportMetarStatus }) {
   const highlights = extractMetarHighlights(metar.raw);
   return (
-    <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
+    <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <span className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</span>
         <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
@@ -2067,15 +4114,27 @@ function WeatherHudBlock({ label, icao, metar }: { label: string; icao: string; 
 
 function AircraftSelectorOverlay({
   open,
+  mode = 'personal',
   selectedAircraftId,
+  selectedAircraftType,
   selectedRegistration,
+  vccaRouteIdentifier,
+  vccaOperatorCode,
+  vccaCallsign,
   onSelect,
+  onSelectVcca,
   onClose,
 }: {
   open: boolean;
+  mode?: 'personal' | 'vcca';
   selectedAircraftId?: number;
+  selectedAircraftType?: string;
   selectedRegistration: string;
+  vccaRouteIdentifier?: string | null;
+  vccaOperatorCode?: string | null;
+  vccaCallsign?: string | null;
   onSelect: (aircraft: AccountAircraftItem) => void;
+  onSelectVcca?: (aircraft: AirlineAircraftItem) => void;
   onClose: () => void;
 }) {
   const token = useAuthStore((state) => state.token);
@@ -2093,8 +4152,13 @@ function AircraftSelectorOverlay({
   const [airlineAircraft, setAirlineAircraft] = useState<AirlineAircraftItem[]>([]);
   const [airlineLoading, setAirlineLoading] = useState(false);
   const [airlineError, setAirlineError] = useState<string | null>(null);
+  const [vccaFleetTypes, setVccaFleetTypes] = useState<VccaFleetTypeOption[]>([]);
+  const [vccaFleetTypesLoading, setVccaFleetTypesLoading] = useState(false);
+  const [selectedVccaType, setSelectedVccaType] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
+  const vccaRouteKey = vccaRouteIdentifier?.trim() ?? '';
+  const vccaOperatorKey = normalizeOperatorCode(vccaOperatorCode) || normalizeOperatorCode(vccaCallsign);
 
   const loadAccountAircraft = useCallback(async (search = query) => {
     if (!token) {
@@ -2120,30 +4184,56 @@ function AircraftSelectorOverlay({
   }, [authHeaders, query, token]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || mode !== 'personal') return;
     void loadAccountAircraft('');
-  }, [loadAccountAircraft, open]);
+  }, [loadAccountAircraft, mode, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || mode !== 'personal') return;
     const timeout = window.setTimeout(() => void loadAccountAircraft(query), 220);
     return () => window.clearTimeout(timeout);
-  }, [loadAccountAircraft, open, query]);
+  }, [loadAccountAircraft, mode, open, query]);
 
   useEffect(() => {
-    if (!open || !createOpen) return;
+    if (!open || (mode === 'personal' && !createOpen)) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(async () => {
       setAirlineLoading(true);
       setAirlineError(null);
       try {
-        const params = new URLSearchParams({ limit: '50' });
-        if (importQuery.trim()) params.set('q', importQuery.trim());
-        const payload = await apiRequest<AirlineAircraftApiResponse>(`/api/aircraft?${params.toString()}`, {
-          method: 'GET',
-          signal: controller.signal,
-        });
-        setAirlineAircraft(normalizeAirlineAircraftPayload(payload));
+        const q = importQuery.trim().toUpperCase();
+        const selectedType = selectedVccaType?.trim().toUpperCase() || '';
+        if (mode === 'vcca' && selectedType && vccaRouteKey) {
+          const params = new URLSearchParams({ typeCode: selectedType, limit: '200' });
+          if (vccaOperatorKey) params.set('operatorCode', vccaOperatorKey);
+          if (q) params.set('q', q);
+          const payload = await apiRequest<AirlineAircraftApiResponse>(
+            `/api/routes/${encodeURIComponent(vccaRouteKey)}/aircraft-options?${params.toString()}`,
+            {
+              method: 'GET',
+              signal: controller.signal,
+            }
+          );
+          terminalDebugLog('home-v2:vcca-aircraft-options', {
+            route: vccaRouteKey,
+            operatorCode: vccaOperatorKey,
+            typeCode: selectedType,
+            query: q || null,
+            count: payload.count ?? payload.data?.length ?? 0,
+            debug: (payload as Record<string, unknown>).debug ?? null,
+          });
+          setAirlineAircraft(normalizeAirlineAircraftPayload(payload));
+        } else if (mode === 'vcca') {
+          setAirlineAircraft([]);
+        } else {
+          const params = new URLSearchParams({ limit: '50' });
+          if (q) params.set('q', q);
+          const payload = await apiRequest<AirlineAircraftApiResponse>(`/api/aircraft?${params.toString()}`, {
+            method: 'GET',
+            signal: controller.signal,
+          });
+          setAirlineAircraft(normalizeAirlineAircraftPayload(payload));
+        }
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') return;
         setAirlineError(error instanceof Error ? error.message : '虚航机队加载失败');
@@ -2155,7 +4245,50 @@ function AircraftSelectorOverlay({
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [createOpen, importQuery, open]);
+  }, [createOpen, importQuery, mode, open, selectedVccaType, vccaOperatorKey, vccaRouteKey]);
+
+  useEffect(() => {
+    if (!open || mode !== 'vcca') return;
+    const identifier = vccaRouteKey;
+    if (!identifier) {
+      setVccaFleetTypes([]);
+      setSelectedVccaType(null);
+      setAirlineAircraft([]);
+      return;
+    }
+    const controller = new AbortController();
+    const run = async () => {
+      setVccaFleetTypesLoading(true);
+      setAirlineError(null);
+      try {
+        const params = new URLSearchParams();
+        if (vccaOperatorKey) params.set('operatorCode', vccaOperatorKey);
+        const suffix = params.toString() ? `?${params.toString()}` : '';
+        const payload = await apiRequest<RouteFleetTypesApiResponse>(`/api/routes/${encodeURIComponent(identifier)}/fleet-types${suffix}`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+          terminalDebugLog('home-v2:vcca-fleet-types', {
+            route: identifier,
+            operatorCode: vccaOperatorKey || null,
+            count: payload.count ?? payload.data?.length ?? 0,
+          debug: (payload as Record<string, unknown>).debug ?? null,
+        });
+        const nextTypes = normalizeRouteFleetTypePayload(payload);
+        setVccaFleetTypes(nextTypes);
+        setSelectedVccaType((current) => (current && nextTypes.some((type) => type.typeCode === current) ? current : nextTypes[0]?.typeCode ?? null));
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setVccaFleetTypes([]);
+        setSelectedVccaType(null);
+        setAirlineError(error instanceof Error ? error.message : '机型列表加载失败');
+      } finally {
+        setVccaFleetTypesLoading(false);
+      }
+    };
+    void run();
+    return () => controller.abort();
+  }, [mode, open, vccaOperatorKey, vccaRouteKey]);
 
   const resetCreateFlow = useCallback(() => {
     setCreateOpen(false);
@@ -2166,6 +4299,8 @@ function AircraftSelectorOverlay({
     setImportError(null);
     setAirlineError(null);
     setImportingId(null);
+    setSelectedVccaType(null);
+    setAirlineAircraft([]);
   }, []);
 
   const closeSelector = useCallback(() => {
@@ -2244,6 +4379,101 @@ function AircraftSelectorOverlay({
       setImportingId(null);
     }
   };
+
+  if (mode === 'vcca') {
+    return (
+      <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[430px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+        <div className="border-b border-white/[0.07] px-3.5 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">vCCA Fleet</div>
+              <div className="mt-1 text-[13px] font-medium text-white">选择机型与执飞飞机</div>
+            </div>
+            <button type="button" onClick={closeSelector} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
+              Close
+            </button>
+          </div>
+        </div>
+        <div className="grid min-h-[382px] grid-cols-[132px_minmax(0,1fr)]">
+          <div className="border-r border-white/[0.07] bg-black/20 p-2">
+            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Aircraft Type</div>
+            <div className="max-h-[330px] space-y-1 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+              {vccaFleetTypesLoading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">Loading...</div> : null}
+              {!vccaFleetTypesLoading && vccaFleetTypes.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">无可用机型</div> : null}
+              {!vccaFleetTypesLoading
+                ? vccaFleetTypes.map((type) => (
+                    <button
+                      key={type.typeCode}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVccaType(type.typeCode);
+                        setImportQuery('');
+                      }}
+                      className={cn(
+                        'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[7px] border px-2 py-2 text-left transition-colors',
+                        selectedVccaType === type.typeCode ? 'border-[#FF6363]/34 bg-[#FF6363]/10 text-white' : 'border-white/[0.06] bg-white/[0.02] text-[#9aa3af] hover:border-[#FF6363]/22 hover:bg-[#FF6363]/[0.05]'
+                      )}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-[10px]">{type.typeCode}</span>
+                        <span className="mt-0.5 block truncate text-[8px] text-[#69707d]">{type.fleetName ?? 'vCCA fleet'}</span>
+                      </span>
+                      <span className="font-mono text-[8px] text-[#69707d]">{type.sourceFleetIds.length}</span>
+                    </button>
+                  ))
+                : null}
+            </div>
+          </div>
+          <div className="min-w-0 p-3">
+            <label className="grid h-8 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-[6px] border border-white/[0.08] bg-black/20 px-2.5">
+              <Search className="h-3 w-3 text-[#7f8794]" />
+              <input
+                value={importQuery}
+                onChange={(event) => setImportQuery(event.target.value.toUpperCase())}
+                className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
+                placeholder={selectedVccaType ? `搜索 ${selectedVccaType} 注册号 / SELCAL` : '先选择机型'}
+                disabled={!selectedVccaType}
+              />
+            </label>
+            <div className="mt-2 rounded-[7px] border border-[#FF6363]/12 bg-[#FF6363]/[0.035] px-2.5 py-2 text-[9px] leading-3 text-[#aab3c2]">
+              先选机型，再加载该机型下的可用飞机。选择后不会导入到个人资产库。
+            </div>
+            <div className="mt-2.5 max-h-[286px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+              {airlineLoading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">正在加载 {selectedVccaType ?? ''} 飞机...</div> : null}
+              {!airlineLoading && airlineError ? <div className="py-6 text-center text-[11px] text-rose-200/80">{airlineError}</div> : null}
+              {!airlineLoading && !airlineError && !selectedVccaType ? <div className="py-10 text-center text-[11px] text-[#7f8794]">请选择一个机型。</div> : null}
+              {!airlineLoading && !airlineError && selectedVccaType && airlineAircraft.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">该机型下没有可用飞机。</div> : null}
+              {!airlineLoading && !airlineError
+                ? airlineAircraft.map((aircraft) => (
+                    <button
+                      key={`${aircraft.id}-${aircraft.registration}`}
+                      type="button"
+                      disabled={!aircraft.fleetTypeCode}
+                      onClick={() => {
+                        onSelectVcca?.(aircraft);
+                        closeSelector();
+                      }}
+                      className={cn(
+                        'grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-[7px] border px-2.5 py-2 text-left transition-colors disabled:cursor-not-allowed',
+                        selectedRegistration === aircraft.registration || selectedAircraftType === aircraft.fleetTypeCode
+                          ? 'border-[#FF6363]/34 bg-[#FF6363]/10'
+                          : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                      )}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-[11px] text-white">{aircraft.registration}</span>
+                        <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">{aircraft.fleetTypeCode ?? 'TYPE --'} · {aircraft.name}</span>
+                      </span>
+                      <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">Select</span>
+                    </button>
+                  ))
+                : null}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[380px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
@@ -2395,9 +4625,14 @@ function QuickDispatchHud({
   departureMetar,
   arrivalMetar,
   routeAvailability,
+  departureProcedures,
+  arrivalProcedures,
+  locked,
+  missingRequiredFields,
   simbriefImporting,
   onImportSimbrief,
   onUpdateDispatch,
+  onRouteCommit,
   onCollapse,
   onExpand,
 }: {
@@ -2409,13 +4644,21 @@ function QuickDispatchHud({
   departureMetar: AirportMetarStatus;
   arrivalMetar: AirportMetarStatus;
   routeAvailability: RouteAvailability;
+  departureProcedures: ProcedureCatalogState;
+  arrivalProcedures: ProcedureCatalogState;
+  locked: boolean;
+  missingRequiredFields: string[];
   simbriefImporting: boolean;
   onImportSimbrief: () => void;
   onUpdateDispatch: (patch: Partial<DispatchedFlight>) => void;
+  onRouteCommit: (routeText?: string, patch?: Partial<DispatchedFlight>) => void;
   onCollapse: () => void;
   onExpand: () => void;
 }) {
   const [aircraftPickerOpen, setAircraftPickerOpen] = useState(false);
+  const [flightPickerOpen, setFlightPickerOpen] = useState(false);
+  const [departureProcedurePickerOpen, setDepartureProcedurePickerOpen] = useState(false);
+  const [arrivalProcedurePickerOpen, setArrivalProcedurePickerOpen] = useState(false);
   if (!open) return null;
   const dep = departureAirport?.icao ?? '----';
   const arr = arrivalAirport?.icao ?? '----';
@@ -2435,6 +4678,16 @@ function QuickDispatchHud({
   const routeText = dispatch?.route ?? '';
   const cruiseLevel = dispatch?.flightLevel ?? '';
   const costIndex = String(dispatch?.costIndex ?? '');
+  const departureRunway = dispatch?.departureRunway ?? '';
+  const arrivalRunway = dispatch?.arrivalRunway ?? '';
+  const departureSid = dispatch?.departureSid ?? null;
+  const arrivalStar = dispatch?.arrivalStar ?? null;
+  const arrivalApproach = dispatch?.arrivalApproach ?? null;
+  const isVccaDispatch = dispatch?.localDispatchSource === 'vcca';
+  const hasSelectedFlightNumber = Boolean((selectedFlight?.callsign || selectedFlight?.flightNumber || '').trim());
+  const aircraftSelectionEnabled = !isVccaDispatch || hasSelectedFlightNumber;
+  const missingFlightNumber = missingRequiredFields.includes('航班号');
+  const missingAircraft = missingRequiredFields.includes('机型') || missingRequiredFields.includes('飞机');
   const routeLabel =
     routeAvailability.status === 'checking'
       ? 'CHECKING'
@@ -2451,6 +4704,59 @@ function QuickDispatchHud({
       : routeAvailability.status === 'checking'
         ? 'border-amber-200/25 bg-amber-200/10 text-amber-100'
         : 'border-white/[0.08] bg-white/[0.025] text-[#8A94A3]';
+  const handleSelectVccaRoute = (route: RouteApiRecord) => {
+    if (!dispatch || !selectedFlight) return;
+    const operator = routeOperatorCode(route);
+    const callsign = routeCallsign(route);
+    const fleetSourceIds = normalizeRouteFleetIds(route);
+    const costIndex = routeCostIndex(route);
+    const flightLevel = routeFlightLevel(route);
+    const nextRouteText = routeRoutingText(route) || dispatch.route;
+    const patch: Partial<DispatchedFlight> = {
+      vccaRouteId: routeKey(route),
+      vccaFleetSourceIds: fleetSourceIds,
+      routeId: toNullableNumber(route.id),
+      selectedFlight: {
+        ...selectedFlight,
+        id: routeKey(route),
+        flightNumber: callsign,
+        operator,
+        callsign,
+        fleetSourceIds,
+      },
+      operators: [operator],
+      estimatedTime: route.flight_length || dispatch.estimatedTime,
+      distanceNm: route.flight_distance_nm ?? dispatch.distanceNm,
+      costIndex: costIndex ?? dispatch.costIndex,
+      flightLevel: flightLevel || dispatch.flightLevel,
+      route: nextRouteText,
+      localPlannedDepartureTime: routeScheduleTime(route.departure_time) || dispatch.localPlannedDepartureTime,
+      localPlannedArrivalTime: routeScheduleTime(route.arrival_time) || dispatch.localPlannedArrivalTime,
+      selectedAircraftType: fleetSourceIds.length ? 'TBD' : dispatch.selectedAircraftType,
+      selectedRegistration: fleetSourceIds.length ? '--' : dispatch.selectedRegistration,
+      accountAircraftId: fleetSourceIds.length ? undefined : dispatch.accountAircraftId,
+      aircraftId: fleetSourceIds.length ? null : dispatch.aircraftId,
+      fleetId: fleetSourceIds.length ? null : dispatch.fleetId,
+    };
+    onUpdateDispatch(patch);
+    onRouteCommit(nextRouteText, patch);
+  };
+
+  const applyDispatchPatch = (patch: Partial<DispatchedFlight>) => {
+    onUpdateDispatch(patch);
+    onRouteCommit(undefined, patch);
+  };
+  const departureProcedureLabel = procedureBundleLabel({
+    side: 'departure',
+    runway: departureRunway,
+    procedure: departureSid,
+  });
+  const arrivalProcedureLabel = procedureBundleLabel({
+    side: 'arrival',
+    runway: arrivalRunway,
+    procedure: arrivalStar,
+    approach: arrivalApproach,
+  });
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[1250] p-4">
@@ -2497,36 +4803,52 @@ function QuickDispatchHud({
                     </button>
                   }
                 >
-                  <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2.5">
+                  <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2.5">
                     <div className="mb-2 rounded-[7px] border border-[#FF6363]/14 bg-[#FF6363]/[0.035] px-2 py-1.5 text-[9px] leading-3 text-[#aab3c2]">
                       带铅笔的字段可随时补填，不影响开始执飞。
                     </div>
                     <div className="grid gap-2">
                       <label className="grid gap-1">
-                        <EditableFieldLabel>Flight Number</EditableFieldLabel>
-                        <HudInput
-                          value={flightNumber}
-                          placeholder="QUICK"
-                          onChange={(value) => {
-                            if (!dispatch || !selectedFlight) return;
-                            onUpdateDispatch({
-                              selectedFlight: {
-                                ...selectedFlight,
-                                flightNumber: value.toUpperCase(),
-                                callsign: value.toUpperCase() || selectedFlight.callsign,
-                              },
-                            });
-                          }}
-                        />
+                        {isVccaDispatch && selectedFlight && routeAvailability.routes.length > 0 ? <SelectableFieldLabel>Flight Number</SelectableFieldLabel> : <EditableFieldLabel>Flight Number</EditableFieldLabel>}
+                        {isVccaDispatch && selectedFlight && routeAvailability.routes.length > 0 ? (
+                          <VccaFlightSelectButton
+                            value={selectedFlight.callsign || selectedFlight.flightNumber}
+                            disabled={locked}
+                            requiredMissing={missingFlightNumber}
+                            onClick={() => {
+                              if (locked) return;
+                              setAircraftPickerOpen(false);
+                              setDepartureProcedurePickerOpen(false);
+                              setArrivalProcedurePickerOpen(false);
+                              setFlightPickerOpen(true);
+                            }}
+                          />
+                        ) : (
+                          <HudInput
+                            value={flightNumber}
+                            placeholder="QUICK"
+                            disabled={locked}
+                            onChange={(value) => {
+                              if (!dispatch || !selectedFlight) return;
+                              onUpdateDispatch({
+                                selectedFlight: {
+                                  ...selectedFlight,
+                                  flightNumber: value.toUpperCase(),
+                                  callsign: value.toUpperCase() || selectedFlight.callsign,
+                                },
+                              });
+                            }}
+                          />
+                        )}
                       </label>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="grid gap-1">
                           <EditableFieldLabel>STD</EditableFieldLabel>
-                          <HudInput value={plannedDeparture} type="time" onChange={(value) => onUpdateDispatch({ localPlannedDepartureTime: value })} />
+                          <HudInput value={plannedDeparture} type="time" disabled={false} onChange={(value) => onUpdateDispatch({ localPlannedDepartureTime: value })} />
                         </label>
                         <label className="grid gap-1">
                           <EditableFieldLabel>STA</EditableFieldLabel>
-                          <HudInput value={plannedArrival} type="time" onChange={(value) => onUpdateDispatch({ localPlannedArrivalTime: value })} />
+                          <HudInput value={plannedArrival} type="time" disabled={false} onChange={(value) => onUpdateDispatch({ localPlannedArrivalTime: value })} />
                         </label>
                       </div>
                       <div className="grid gap-1.5">
@@ -2541,43 +4863,91 @@ function QuickDispatchHud({
                 </HomeMapDataPanel>
 
                 <HomeMapDataPanel title="Dispatch Info">
-                  <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2.5">
+                  <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2.5">
                     <div className="grid gap-2">
                       <label className="grid gap-1">
                         <SelectableFieldLabel>Aircraft</SelectableFieldLabel>
-                        <AircraftSelectButton value={aircraftSelection} onClick={() => setAircraftPickerOpen(true)} />
+                        <AircraftSelectButton
+                          value={aircraftSelection}
+                          disabled={locked || !aircraftSelectionEnabled}
+                          requiredMissing={missingAircraft && aircraftSelectionEnabled}
+                          placeholder={aircraftSelectionEnabled ? '选择飞机' : '先选择航班号'}
+                          onClick={() => {
+                            if (locked || !aircraftSelectionEnabled) return;
+                            setFlightPickerOpen(false);
+                            setDepartureProcedurePickerOpen(false);
+                            setArrivalProcedurePickerOpen(false);
+                            setAircraftPickerOpen(true);
+                          }}
+                        />
                       </label>
                       <label className="grid gap-1">
                         <EditableFieldLabel>Route</EditableFieldLabel>
-                        <HudTextarea value={routeText} placeholder={`${dep} DCT ${arr}`} onChange={(value) => onUpdateDispatch({ route: value.toUpperCase() })} />
+                        <HudTextarea
+                          value={routeText}
+                          disabled={false}
+                          placeholder={`${dep} DCT ${arr}`}
+                          onChange={(value) => onUpdateDispatch({ route: value.toUpperCase() })}
+                          onBlur={(value) => onRouteCommit(value)}
+                        />
                       </label>
+                      <div className="grid gap-2">
+                        <label className="grid gap-1">
+                          <SelectableFieldLabel>Departure Procedure</SelectableFieldLabel>
+                          <ProcedureSelectButton
+                            label="DEP RWY / SID / TRANS"
+                            value={departureProcedureLabel}
+                            disabled={false}
+                            onClick={() => {
+                              setAircraftPickerOpen(false);
+                              setFlightPickerOpen(false);
+                              setArrivalProcedurePickerOpen(false);
+                              setDepartureProcedurePickerOpen(true);
+                            }}
+                          />
+                        </label>
+                        <label className="grid gap-1">
+                          <SelectableFieldLabel>Arrival Procedure</SelectableFieldLabel>
+                          <ProcedureSelectButton
+                            label="ARR RWY / STAR / APP"
+                            value={arrivalProcedureLabel}
+                            disabled={false}
+                            onClick={() => {
+                              setAircraftPickerOpen(false);
+                              setFlightPickerOpen(false);
+                              setDepartureProcedurePickerOpen(false);
+                              setArrivalProcedurePickerOpen(true);
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <label className="grid gap-1">
                         <EditableFieldLabel>Cruise</EditableFieldLabel>
-                        <FlightLevelInput value={cruiseLevel} onChange={(value) => onUpdateDispatch({ flightLevel: value })} />
+                        <FlightLevelInput value={cruiseLevel} disabled={false} onChange={(value) => onUpdateDispatch({ flightLevel: value })} />
                       </label>
                       <label className="grid gap-1">
                         <EditableFieldLabel>Cost Index</EditableFieldLabel>
-                        <HudInput value={costIndex} onChange={(value) => onUpdateDispatch({ costIndex: Number(value) || 0 })} />
+                        <HudInput value={costIndex} disabled={false} onChange={(value) => onUpdateDispatch({ costIndex: Number(value) || 0 })} />
                       </label>
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <label className="grid gap-1">
                         <EditableFieldLabel>PAX</EditableFieldLabel>
-                        <HudInput value={passengerCount} icon="pax" onChange={(value) => onUpdateDispatch({ passengerCount: Number(value) || 0 })} />
+                        <HudInput value={passengerCount} icon="pax" disabled={false} onChange={(value) => onUpdateDispatch({ passengerCount: Number(value) || 0 })} />
                       </label>
                       <label className="grid gap-1">
                         <EditableFieldLabel>ZFW KG</EditableFieldLabel>
-                        <HudInput value={zfwKg} onChange={(value) => onUpdateDispatch({ localZfwKg: Number(value) || 0 })} />
+                        <HudInput value={zfwKg} disabled={false} onChange={(value) => onUpdateDispatch({ localZfwKg: Number(value) || 0 })} />
                       </label>
                       <label className="grid gap-1">
                         <EditableFieldLabel>FUEL KG</EditableFieldLabel>
-                        <HudInput value={fuelKg} onChange={(value) => onUpdateDispatch({ localFuelKg: Number(value) || 0 })} />
+                        <HudInput value={fuelKg} disabled={false} onChange={(value) => onUpdateDispatch({ localFuelKg: Number(value) || 0 })} />
                       </label>
                       <label className="grid gap-1">
                         <EditableFieldLabel>TOW KG</EditableFieldLabel>
-                        <HudInput value={takeoffWeightKg} onChange={(value) => onUpdateDispatch({ localTakeoffWeightKg: Number(value) || 0 })} />
+                        <HudInput value={takeoffWeightKg} disabled={false} onChange={(value) => onUpdateDispatch({ localTakeoffWeightKg: Number(value) || 0 })} />
                       </label>
                     </div>
                   </div>
@@ -2587,7 +4957,7 @@ function QuickDispatchHud({
                   <div className="space-y-2">
                     <WeatherHudBlock label="Departure" icao={dep} metar={departureMetar} />
                     <WeatherHudBlock label="Arrival" icao={arr} metar={arrivalMetar} />
-                    <div className="flex items-center justify-between rounded-[8px] border border-white/[0.08] bg-black/20 px-2.5 py-1.5 text-[10px]">
+                    <div className="flex items-center justify-between rounded-[8px] border border-white/[0.09] bg-black/35 px-2.5 py-1.5 text-[10px]">
                       <span className="text-[#7a7a7a]">Route Source</span>
                       <span className={cn('rounded-full border px-1.5 py-0.5 font-mono text-[8px] uppercase', routeTone)}>{routeLabel}</span>
                     </div>
@@ -2608,9 +4978,14 @@ function QuickDispatchHud({
           </button>
         ) : null}
         <AircraftSelectorOverlay
-          open={aircraftPickerOpen && !collapsed}
+          open={aircraftPickerOpen && !collapsed && !locked && aircraftSelectionEnabled}
+          mode={isVccaDispatch ? 'vcca' : 'personal'}
           selectedAircraftId={dispatch?.accountAircraftId}
+          selectedAircraftType={aircraftType}
           selectedRegistration={registration}
+          vccaRouteIdentifier={dispatch?.vccaRouteId ?? dispatch?.selectedFlight.id ?? null}
+          vccaOperatorCode={dispatch?.selectedFlight.operator ?? null}
+          vccaCallsign={dispatch?.selectedFlight.callsign ?? dispatch?.selectedFlight.flightNumber ?? null}
           onSelect={(aircraft) => {
             onUpdateDispatch({
               accountAircraftId: aircraft.id,
@@ -2618,7 +4993,48 @@ function QuickDispatchHud({
               selectedRegistration: aircraft.registration,
             });
           }}
+          onSelectVcca={(aircraft) => {
+            onUpdateDispatch({
+              accountAircraftId: undefined,
+              aircraftId: toNullableNumber(aircraft.sourceAircraftId ?? aircraft.id),
+              fleetId: aircraft.sourceFleetId,
+              selectedAircraftType: aircraft.fleetTypeCode ?? aircraftType,
+              selectedRegistration: aircraft.registration,
+            });
+          }}
           onClose={() => setAircraftPickerOpen(false)}
+        />
+        <VccaFlightSelectorOverlay
+          open={flightPickerOpen && !collapsed && isVccaDispatch && !locked}
+          routes={routeAvailability.routes}
+          selectedFlight={selectedFlight}
+          onSelectRoute={handleSelectVccaRoute}
+          onClose={() => setFlightPickerOpen(false)}
+        />
+        <ProcedureSelectorOverlay
+          open={departureProcedurePickerOpen && !collapsed}
+          side="departure"
+          catalog={departureProcedures}
+          routeText={routeText}
+          departureIcao={dep}
+          arrivalIcao={arr}
+          runway={departureRunway}
+          procedure={departureSid}
+          onPatch={applyDispatchPatch}
+          onClose={() => setDepartureProcedurePickerOpen(false)}
+        />
+        <ProcedureSelectorOverlay
+          open={arrivalProcedurePickerOpen && !collapsed}
+          side="arrival"
+          catalog={arrivalProcedures}
+          routeText={routeText}
+          departureIcao={dep}
+          arrivalIcao={arr}
+          runway={arrivalRunway}
+          procedure={arrivalStar}
+          approach={arrivalApproach}
+          onPatch={applyDispatchPatch}
+          onClose={() => setArrivalProcedurePickerOpen(false)}
         />
       </div>
     </div>
@@ -2721,20 +5137,24 @@ function MissionDock({
   dispatch,
   quickDispatchPreflight,
   isTracking,
-  routeProgress,
   activeDistance,
-  markerLeft,
+  acarsEvents,
+  acarsPhase,
   statusText,
   shouldUseWaitingText,
   confirmingDelete,
   routeAvailability,
   quickDispatchHudOpen,
   quickDispatchHudCollapsed,
+  acarsLogExpanded,
   onOpenAirportSearch,
   onClearAirport,
   onPrimaryAction,
   onSecondaryAction,
   onVccaDispatch,
+  onCancelFlight,
+  onDebugArriving,
+  onToggleAcarsLog,
   onDeleteDispatch,
   onStartDelete,
   onCancelDelete,
@@ -2752,20 +5172,24 @@ function MissionDock({
   dispatch: DispatchedFlight | null;
   quickDispatchPreflight: boolean;
   isTracking: boolean;
-  routeProgress: number;
   activeDistance: string;
-  markerLeft: string;
+  acarsEvents: FlightEvent[];
+  acarsPhase: string;
   statusText: string;
   shouldUseWaitingText: boolean;
   confirmingDelete: boolean;
   routeAvailability: RouteAvailability;
   quickDispatchHudOpen: boolean;
   quickDispatchHudCollapsed: boolean;
+  acarsLogExpanded: boolean;
   onOpenAirportSearch: (role: AirportPickerRole) => void;
   onClearAirport: (role: AirportPickerRole) => void;
   onPrimaryAction: () => void;
   onSecondaryAction: () => void;
   onVccaDispatch: () => void;
+  onCancelFlight: () => void;
+  onDebugArriving: () => void;
+  onToggleAcarsLog: () => void;
   onDeleteDispatch: () => void;
   onStartDelete: () => void;
   onCancelDelete: () => void;
@@ -2781,9 +5205,8 @@ function MissionDock({
         : mode === 'route-draft'
           ? 'Route Draft'
           : 'Mission Standby';
-  const primaryLabel =
-    mode === 'active-flight' ? 'Open ACARS' : mode === 'preflight' ? 'Review Dispatch' : mode === 'route-draft' ? 'Continue Dispatch' : 'Create Dispatch';
-  const secondaryLabel = mode === 'active-flight' ? 'Flight Workspace' : mode === 'preflight' ? 'Full Edit' : 'Full Dispatch';
+  const primaryLabel = mode === 'preflight' ? 'Review Dispatch' : mode === 'route-draft' ? 'Continue Dispatch' : 'Create Dispatch';
+  const secondaryLabel = mode === 'preflight' ? 'Full Edit' : 'Full Dispatch';
   const isLocalQuickPreflight = quickDispatchPreflight && !isTracking;
   const title =
     mode === 'explore'
@@ -2809,8 +5232,9 @@ function MissionDock({
   return (
     <section
       className={cn(
-        'absolute bottom-5 right-5 z-[500] h-[120px] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 px-4 py-3.5 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,background-color,border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        'absolute bottom-5 right-5 z-[500] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 px-4 py-3.5 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,height,background-color,border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
         quickDispatchHudOpen && !quickDispatchHudCollapsed ? 'left-[350px]' : 'left-5',
+        mode === 'active-flight' && acarsLogExpanded ? 'h-[min(560px,calc(100vh-128px))]' : 'h-[120px]',
         mode === 'active-flight'
           ? 'bg-[radial-gradient(circle_at_72%_18%,rgba(255,99,99,0.13),transparent_30%),linear-gradient(135deg,rgba(17,17,17,0.82),rgba(10,10,10,0.72))]'
           : mode === 'preflight'
@@ -2818,8 +5242,24 @@ function MissionDock({
             : 'bg-[linear-gradient(135deg,rgba(18,18,18,0.8),rgba(10,10,10,0.68))]'
       )}
     >
-      <div className="grid h-full min-w-0 grid-cols-[minmax(248px,0.48fr)_minmax(420px,1.5fr)_auto] items-stretch gap-4">
-        <div className="grid min-w-0 grid-rows-[auto_auto] content-center gap-2.5 border-r border-white/[0.07] pr-4">
+      <div
+        className={cn(
+          'grid h-full min-w-0 items-stretch gap-4',
+          mode === 'active-flight' && acarsLogExpanded
+            ? 'grid-cols-[0px_minmax(0,1fr)] gap-0'
+            : mode === 'active-flight'
+              ? 'grid-cols-[248px_minmax(0,1fr)]'
+              : 'grid-cols-[minmax(248px,0.48fr)_minmax(420px,1.5fr)_auto]'
+        )}
+      >
+        <div
+          className={cn(
+            'grid min-w-0 grid-rows-[auto_auto] content-center gap-2.5 overflow-hidden border-r border-white/[0.07] pr-4 transition-[opacity,transform,filter,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            mode === 'active-flight' && acarsLogExpanded
+              ? 'pointer-events-none -translate-x-2 border-transparent pr-0 opacity-0 blur-[1px]'
+              : 'translate-x-0 opacity-100 blur-0'
+          )}
+        >
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] border border-[#FF6363]/22 bg-[#FF6363]/8 font-mono text-[12px] text-[#FEFEFE]">
               {initials}
@@ -2877,45 +5317,14 @@ function MissionDock({
 
         <div className="relative min-w-0 overflow-hidden">
           {mode === 'active-flight' ? (
-            <>
-              <div className="flex min-w-0 items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">Active Route</div>
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2">
-                    <div className="truncate font-mono text-[18px] leading-none text-[#FEFEFE]">{title}</div>
-                    {!title.includes('→') ? <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#FF736D]" /> : null}
-                  </div>
-                  <div className={cn('mt-2 text-[11px] leading-4', shouldUseWaitingText ? 'codex-waiting-text' : 'text-[#E8E8E8]')}>{statusText}</div>
-                </div>
-              </div>
-
-              <div className="mt-3 min-w-0">
-                  <div className="relative h-7">
-                    <div className="absolute left-0 right-0 top-1/2 h-px -translate-y-1/2 bg-white/[0.12]" />
-                    <div
-                      className="absolute left-0 top-1/2 h-px -translate-y-1/2 bg-gradient-to-r from-[#FF6363]/70 via-[#ffb1a8]/90 to-[#ffe0d8]/70 transition-[width] duration-500 ease-out"
-                      style={{ width: markerLeft }}
-                    />
-                    <div className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-[#FFAAA2]/50 bg-[#111]" />
-                    <div className="absolute right-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full border border-white/25 bg-[#111]" />
-                    <div
-                      className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#FFD3CD]/50 bg-[#FF6363]/20 shadow-[0_0_18px_rgba(255,99,99,0.42)] transition-[left] duration-500 ease-out"
-                      style={{ left: markerLeft }}
-                    >
-                      <span className="absolute inset-1 rounded-full bg-[#FF736D] shadow-[0_0_12px_rgba(255,99,99,0.8)]" />
-                      {isTracking ? <span className="absolute inset-[-7px] animate-ping rounded-full border border-[#FF8A84]/20" /> : null}
-                    </div>
-                  </div>
-              </div>
-
-              <div className="mt-1 grid grid-cols-5 gap-3 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
-                <MissionDockMetric label="Progress" value={`${routeProgress}%`} />
-                <MissionDockMetric label="ETE" value={dispatch?.estimatedTime || '--:--'} />
-                <MissionDockMetric label="Distance" value={activeDistance} />
-                <MissionDockMetric label="Network" value={dispatch?.network || 'Offline'} />
-                <MissionDockMetric label="Status" value={isTracking ? 'Executing' : 'Ready'} />
-              </div>
-            </>
+            <AcarsDockLog
+              events={acarsEvents}
+              phase={acarsPhase}
+              onCancelFlight={onCancelFlight}
+              onDebugArriving={onDebugArriving}
+              expanded={acarsLogExpanded}
+              onToggleExpanded={onToggleAcarsLog}
+            />
           ) : (
             <>
             <div
@@ -2968,6 +5377,7 @@ function MissionDock({
           )}
         </div>
 
+        {mode !== 'active-flight' ? (
         <div className="flex w-[178px] shrink-0 flex-col items-stretch justify-center gap-2 border-l border-white/[0.07] pl-4 transition-[width,opacity,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]">
           {mode === 'explore' || mode === 'route-draft' ? (
             <>
@@ -3047,6 +5457,7 @@ function MissionDock({
             )
           ) : null}
         </div>
+        ) : null}
       </div>
     </section>
   );
@@ -3180,16 +5591,27 @@ export function HomeV2Page() {
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
+  const memberships = useAuthStore((state) => state.memberships);
   const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
   const dispatch = useDispatchStore((state) => state.dispatchedFlight);
+  const acarsActivated = useDispatchStore((state) => state.acarsActivated);
   const setDispatch = useDispatchStore((state) => state.setDispatch);
   const clearDispatch = useDispatchStore((state) => state.clearDispatch);
   const setCurrentAirportIcao = useDispatchStore((state) => state.setCurrentAirportIcao);
+  const activateAcars = useDispatchStore((state) => state.activateAcars);
+  const resetAcars = useDispatchStore((state) => state.resetAcars);
   const simconnectStatus = useSimConnectStore((state) => state.status);
   const aircraftData = useSimConnectStore((state) => state.aircraftData);
   const isTracking = useFlightStore((state) => state.isTracking);
+  const startFlight = useFlightStore((state) => state.startFlight);
+  const stopFlight = useFlightStore((state) => state.stopFlight);
+  const clearSession = useFlightStore((state) => state.clearSession);
+  const refreshStatus = useFlightStore((state) => state.refreshStatus);
+  const events = useFlightStore((state) => state.events);
   const flightData = useFlightStore((state) => state.flightData);
+  const initialSummaryState = readAcarsSummaryState(flightData?.id);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingFlightCancel, setConfirmingFlightCancel] = useState(false);
   const [departure, setDeparture] = useState('');
   const [arrival, setArrival] = useState('');
   const [departureAirport, setDepartureAirport] = useState<SelectedAirport | null>(null);
@@ -3204,14 +5626,47 @@ export function HomeV2Page() {
   const [quickDispatchHudOpen, setQuickDispatchHudOpen] = useState(false);
   const [quickDispatchHudCollapsed, setQuickDispatchHudCollapsed] = useState(false);
   const [quickDispatchPreflight, setQuickDispatchPreflight] = useState(false);
+  const [acarsLogExpanded, setAcarsLogExpanded] = useState(false);
+  const [acarsStarting, setAcarsStarting] = useState(false);
+  const [acarsStartNotice, setAcarsStartNotice] = useState<{ title: string; body: string } | null>(null);
+  const [showAcarsSummary, setShowAcarsSummary] = useState(() => Boolean(flightData && !isTracking));
+  const [uploadingPirep, setUploadingPirep] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState('');
+  const [uploadSuccessModalOpen, setUploadSuccessModalOpen] = useState(false);
+  const [uploadedPirepId, setUploadedPirepId] = useState<string | null>(null);
+  const [autoUploadCountdown, setAutoUploadCountdown] = useState(() =>
+    initialSummaryState?.deadlineAt ? Math.max(0, Math.ceil((initialSummaryState.deadlineAt - Date.now()) / 1000)) : 60
+  );
+  const [autoUploadCancelled, setAutoUploadCancelled] = useState(() => initialSummaryState?.cancelled ?? false);
   const [simbriefImporting, setSimbriefImporting] = useState(false);
   const [simbriefNotice, setSimbriefNotice] = useState<{ title: string; body: string } | null>(null);
+  const [lastFlightTimestampMs, setLastFlightTimestampMs] = useState<number | null>(null);
+  const missingRequiredNoticeKeyRef = useRef<string | null>(null);
+  const dispatchPatchTimerRef = useRef<number | null>(null);
+  const autoStopInFlightRef = useRef(false);
   const [routeAvailability, setRouteAvailability] = useState<RouteAvailability>({
     status: 'idle',
     departureIcao: null,
     arrivalIcao: null,
     routeCount: 0,
+    routes: [],
   });
+  const [routeOverlay, setRouteOverlay] = useState<NavdataRouteOverlayState>({
+    status: 'idle',
+    key: null,
+    resolved: null,
+    error: null,
+  });
+  const [departureProcedures, setDepartureProcedures] = useState<ProcedureCatalogState>(EMPTY_PROCEDURE_CATALOG);
+  const [arrivalProcedures, setArrivalProcedures] = useState<ProcedureCatalogState>(EMPTY_PROCEDURE_CATALOG);
+  const routeOverlayCacheRef = useRef<globalThis.Map<string, NavdataResolvedRoute>>(new globalThis.Map());
+  const routeOverlayRequestRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (dispatchPatchTimerRef.current != null) window.clearTimeout(dispatchPatchTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -3240,6 +5695,34 @@ export function HomeV2Page() {
   }, [setCurrentAirportIcao, setDispatch, token]);
 
   useEffect(() => {
+    if (!token) {
+      setLastFlightTimestampMs(null);
+      return;
+    }
+
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const response = await apiRequest<PirepsListApiResponse>('/api/pireps?limit=200', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const root = toRecord(response);
+        const rows = Array.isArray(root.data) ? root.data : [];
+        const latestTimestamp = pickLatestPirepTimestamp(rows);
+        if (!cancelled) setLastFlightTimestampMs(latestTimestamp);
+      } catch {
+        if (!cancelled) setLastFlightTimestampMs(null);
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
     if (!dispatch?.localOnly) return;
     setQuickDispatchPreflight(true);
     setQuickDispatchHudOpen(true);
@@ -3258,12 +5741,180 @@ export function HomeV2Page() {
     }
   }, [dispatch]);
 
+  useEffect(() => {
+    if (!dispatch?.localOnly || !dispatch.route) {
+      setRouteOverlay((current) => (current.status === 'idle' ? current : { status: 'idle', key: null, resolved: null, error: null }));
+      return;
+    }
+
+    const key = navdataStructuredRouteKey(dispatch);
+    if (!key || routeOverlay.key === key) return;
+    if (routeOverlay.status === 'resolving') return;
+    const cached = routeOverlayCacheRef.current.get(key);
+    if (cached) {
+      setRouteOverlay({ status: 'resolved', key, resolved: cached, error: null });
+    }
+  }, [dispatch, routeOverlay.key, routeOverlay.status]);
+
+  useEffect(() => {
+    const icao = normalizeIcao(dispatch?.departureIcao);
+    if (!dispatch?.localOnly || icao.length !== 4) {
+      setDepartureProcedures(EMPTY_PROCEDURE_CATALOG);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setDepartureProcedures((current) => ({
+      ...current,
+      airportIcao: icao,
+      loading: true,
+      error: null,
+    }));
+
+    void Promise.allSettled([
+      invoke<NavdataRunwayListResult>('navdata_list_runways', { airportIcao: icao }),
+      invoke<NavdataProcedureListResult>('navdata_list_procedures', { airportIcao: icao, procedureType: 'SID' }),
+    ])
+      .then(([runwaysResult, sidsResult]) => {
+        if (cancelled) return;
+        const runways = runwaysResult.status === 'fulfilled' ? runwaysResult.value : null;
+        const sids = sidsResult.status === 'fulfilled' ? sidsResult.value : null;
+        console.info('[navdata] departure procedures debug', sids?.debug ?? sidsResult);
+        setDepartureProcedures({
+          airportIcao: icao,
+          loading: false,
+          runways: runways?.runways ?? [],
+          sids: sids?.procedures ?? [],
+          stars: [],
+          approaches: [],
+          warnings: runways?.warnings ?? [],
+          error: sidsResult.status === 'rejected' ? String(sidsResult.reason) : null,
+        });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setDepartureProcedures({
+          ...EMPTY_PROCEDURE_CATALOG,
+          airportIcao: icao,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch?.departureIcao, dispatch?.localOnly]);
+
+  useEffect(() => {
+    const icao = normalizeIcao(dispatch?.arrivalIcao);
+    if (!dispatch?.localOnly || icao.length !== 4) {
+      setArrivalProcedures(EMPTY_PROCEDURE_CATALOG);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setArrivalProcedures((current) => ({
+      ...current,
+      airportIcao: icao,
+      loading: true,
+      error: null,
+    }));
+
+    void Promise.allSettled([
+      invoke<NavdataRunwayListResult>('navdata_list_runways', { airportIcao: icao }),
+      invoke<NavdataProcedureListResult>('navdata_list_procedures', { airportIcao: icao, procedureType: 'STAR' }),
+      invoke<NavdataProcedureListResult>('navdata_list_procedures', { airportIcao: icao, procedureType: 'APPROACH' }),
+    ])
+      .then(([runwaysResult, starsResult, approachesResult]) => {
+        if (cancelled) return;
+        const runways = runwaysResult.status === 'fulfilled' ? runwaysResult.value : null;
+        const stars = starsResult.status === 'fulfilled' ? starsResult.value : null;
+        const approaches = approachesResult.status === 'fulfilled' ? approachesResult.value : null;
+        console.info('[navdata] arrival STAR debug', stars?.debug ?? starsResult);
+        console.info('[navdata] arrival APPROACH debug', approaches?.debug ?? approachesResult);
+        setArrivalProcedures({
+          airportIcao: icao,
+          loading: false,
+          runways: runways?.runways ?? [],
+          sids: [],
+          stars: stars?.procedures ?? [],
+          approaches: approaches?.procedures ?? [],
+          warnings: runways?.warnings ?? [],
+          error: starsResult.status === 'rejected' ? String(starsResult.reason) : null,
+        });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setArrivalProcedures({
+          ...EMPTY_PROCEDURE_CATALOG,
+          airportIcao: icao,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch?.arrivalIcao, dispatch?.localOnly]);
+
   const progress = useMemo(() => {
     if (!dispatch) return 0;
     if (!isTracking || !flightData) return 0;
     const distance = Math.max(1, dispatch.distanceNm || 1);
     return Math.min(100, Math.max(0, Math.round((flightData.distance / distance) * 100)));
   }, [dispatch, flightData, isTracking]);
+  const acarsPhase = flightData?.phase ?? (acarsActivated ? 'Preflight' : 'Standby');
+  const journeyProgress = useMemo(() => {
+    const totalDistance =
+      typeof dispatch?.distanceNm === 'number' && dispatch.distanceNm > 0
+        ? dispatch.distanceNm
+        : typeof flightData?.distance === 'number' && flightData.distance > 0
+          ? flightData.distance
+          : null;
+    const flownDistance = Math.max(0, flightData?.distance ?? 0);
+    const progressValue = totalDistance ? Math.min(1, Math.max(0, flownDistance / totalDistance)) : 0;
+    const latestPoint = flightData?.position_reports?.length
+      ? flightData.position_reports[flightData.position_reports.length - 1]
+      : null;
+    const remainingDistanceNm = totalDistance == null ? null : Math.max(0, totalDistance - flownDistance);
+    const scheduledSeconds = parseDurationTextToSeconds(dispatch?.estimatedTime);
+    const remainingSeconds =
+      scheduledSeconds == null
+        ? null
+        : Math.max(0, Math.round(scheduledSeconds * (1 - progressValue)));
+    return {
+      progress: progressValue,
+      remainingDistanceNm,
+      remainingSeconds: latestPoint?.ground_speed && latestPoint.ground_speed > 40 && remainingDistanceNm != null
+      ? Math.round((remainingDistanceNm / latestPoint.ground_speed) * 3600)
+        : remainingSeconds,
+    };
+  }, [dispatch?.distanceNm, dispatch?.estimatedTime, flightData?.distance, flightData?.position_reports]);
+  const latestPositionReport = flightData?.position_reports?.length
+    ? flightData.position_reports[flightData.position_reports.length - 1]
+    : null;
+  const journeyTelemetry = useMemo(() => {
+    const altitude = aircraftData?.altitude ?? latestPositionReport?.altitude;
+    const groundSpeed = aircraftData?.ground_speed ?? latestPositionReport?.ground_speed;
+    const heading = aircraftData?.heading ?? latestPositionReport?.heading;
+    const verticalSpeed = aircraftData?.vertical_speed ?? latestPositionReport?.vertical_speed;
+
+    return {
+      flightLevel: formatFlightLevel(altitude),
+      groundSpeed: groundSpeed == null || !Number.isFinite(groundSpeed) ? '--- kt' : `${Math.max(0, Math.round(groundSpeed)).toLocaleString('en-US')} kt`,
+      heading: formatHeading(heading),
+      verticalSpeed: formatVerticalSpeed(verticalSpeed),
+    };
+  }, [
+    aircraftData?.altitude,
+    aircraftData?.ground_speed,
+    aircraftData?.heading,
+    aircraftData?.vertical_speed,
+    latestPositionReport?.altitude,
+    latestPositionReport?.ground_speed,
+    latestPositionReport?.heading,
+    latestPositionReport?.vertical_speed,
+  ]);
 
   const welcomeName = pilot?.name || pilot?.username || 'Pilot';
   const currentAirport = pilot?.current_airport_icao || pilot?.location_airport_icao || '----';
@@ -3273,17 +5924,67 @@ export function HomeV2Page() {
     { label: 'Distance', value: '—', hint: '绕地球0圈', tone: 'blue' as const },
     { label: 'Avg LDG', value: '--', hint: '--', tone: 'blue' as const },
   ];
-  const lastFlightSince = '还未执飞';
+  const lastFlightSince = useMemo(() => {
+    if (lastFlightTimestampMs == null) return '还未执飞过航班';
+    const diff = Date.now() - lastFlightTimestampMs;
+    if (!Number.isFinite(diff) || diff < 0) return '刚刚';
+    const dayMs = 24 * 60 * 60 * 1000;
+    if (diff < dayMs) {
+      const hours = Math.max(1, Math.floor(diff / (60 * 60 * 1000)));
+      return `${hours}小时前`;
+    }
+    const days = Math.max(1, Math.floor(diff / dayMs));
+    return `${days}天前`;
+  }, [lastFlightTimestampMs]);
   const routeProgress = Math.min(100, Math.max(0, progress));
   const markerLeft = `${3 + routeProgress * 0.94}%`;
   const activeDistance = dispatch?.distanceNm ? `${Math.round(dispatch.distanceNm).toLocaleString('en-US')} nm` : '-- nm';
   const simconnectReady = simconnectStatus === 'connected';
   const simconnectLabel = simconnectReady ? 'CONNECTED' : 'DISCONNECTED';
   const localQuickDispatchActive = Boolean(dispatch?.localOnly) || quickDispatchPreflight;
+  const dispatchLocked = Boolean(acarsActivated || isTracking);
+  const activeRouteOverlayKey = navdataStructuredRouteKey(dispatch);
+  const activeResolvedRoute =
+    routeOverlay.status === 'resolved' && routeOverlay.key === activeRouteOverlayKey && resolvedRouteHasDrawablePath(routeOverlay.resolved)
+      ? routeOverlay.resolved
+      : null;
+
+  useEffect(() => {
+    if (!acarsActivated && !isTracking) {
+      setAcarsLogExpanded(false);
+    }
+  }, [acarsActivated, isTracking]);
+
+  const vccaMissingFields = useMemo(() => missingVccaDispatchFields(dispatch), [dispatch]);
+  const acarsEntryState = useMemo(() => {
+    if (!dispatch) return { canStart: false, hint: '先创建一个签派航班。', reason: 'no_dispatch' as const };
+    if (dispatchLocked) return { canStart: false, hint: 'ACARS 已进入执飞流程，签派信息已锁定。', reason: 'locked' as const };
+    if (vccaMissingFields.length > 0) {
+      return { canStart: false, hint: `请先补全 ${vccaMissingFields.join('、')}。`, reason: 'missing_required' as const };
+    }
+    if (!simconnectReady) return { canStart: false, hint: '等待 SimConnect 连接。', reason: 'simconnect' as const };
+    if (!aircraftData) return { canStart: false, hint: '等待飞机数据流。', reason: 'no_data' as const };
+    const depLat = departureAirport?.latitude ?? dispatch.localDepartureAirport?.latitude ?? null;
+    const depLon = departureAirport?.longitude ?? dispatch.localDepartureAirport?.longitude ?? null;
+    if (depLat == null || depLon == null || !Number.isFinite(depLat) || !Number.isFinite(depLon)) {
+      return { canStart: false, hint: '起飞机场坐标不可用，暂时不能进入 ACARS。', reason: 'coord_unavailable' as const };
+    }
+    if (!Number.isFinite(aircraftData.latitude) || !Number.isFinite(aircraftData.longitude)) {
+      return { canStart: false, hint: '未获取到游戏坐标。', reason: 'no_position' as const };
+    }
+    const distanceKm = distanceKmBetween(aircraftData.latitude, aircraftData.longitude, depLat, depLon);
+    if (distanceKm > 8) return { canStart: false, hint: `当前位置距离起飞机场约 ${distanceKm.toFixed(1)} km。`, reason: 'out_of_range' as const };
+    if (aircraftData.ground_speed > 1.8) return { canStart: false, hint: '飞机正在移动。', reason: 'moving' as const };
+    if (!aircraftData.on_ground || aircraftData.radio_altitude > 50) return { canStart: false, hint: '飞机不在地面。', reason: 'airborne' as const };
+    if (aircraftData.engines_running > 0) return { canStart: false, hint: '发动机已运转。', reason: 'engines_on' as const };
+    return { canStart: true, hint: '条件满足，正在进入 ACARS Preflight。', reason: 'ready' as const };
+  }, [acarsActivated, aircraftData, departureAirport?.latitude, departureAirport?.longitude, dispatch, dispatchLocked, isTracking, simconnectReady, vccaMissingFields]);
   const statusText = isTracking
     ? '正在执行航班，ACARS 正在记录飞行数据。'
+    : acarsActivated
+      ? 'ACARS Preflight 已建立，签派信息已锁定。'
     : localQuickDispatchActive
-      ? '等待您泊入机位...'
+      ? acarsEntryState.hint || '等待您泊入机位...'
     : !dispatch
       ? '暂无签派任务。'
       : !simconnectReady
@@ -3360,6 +6061,7 @@ export function HomeV2Page() {
         departureIcao: dep || null,
         arrivalIcao: arr || null,
         routeCount: 0,
+        routes: [],
       });
       return undefined;
     }
@@ -3370,16 +6072,18 @@ export function HomeV2Page() {
       departureIcao: dep,
       arrivalIcao: arr,
       routeCount: 0,
+      routes: [],
     });
 
-    fetchRouteAvailability(dep, arr, controller.signal)
-      .then((routeCount) => {
+    fetchRouteCandidates(dep, arr, controller.signal)
+      .then((routes) => {
         if (controller.signal.aborted) return;
         setRouteAvailability({
-          status: routeCount > 0 ? 'available' : 'empty',
+          status: routes.length > 0 ? 'available' : 'empty',
           departureIcao: dep,
           arrivalIcao: arr,
-          routeCount,
+          routeCount: routes.length,
+          routes,
         });
       })
       .catch(() => {
@@ -3389,6 +6093,7 @@ export function HomeV2Page() {
           departureIcao: dep,
           arrivalIcao: arr,
           routeCount: 0,
+          routes: [],
         });
       });
 
@@ -3485,8 +6190,121 @@ export function HomeV2Page() {
       setAirportSearchError(null);
       setAirportSearchLoading(false);
     }
+    setRouteOverlay({ status: 'idle', key: null, resolved: null, error: null });
     setQuickDispatchPreflight(false);
   }, [airportSearchRole]);
+
+  const resolveRouteOverlay = useCallback(async (routeText?: string, dispatchOverride?: DispatchedFlight | null) => {
+    const sourceDispatch = dispatchOverride ?? useDispatchStore.getState().dispatchedFlight;
+    const payload = navdataStructuredPayloadFromDispatch(sourceDispatch, routeText);
+    const key = payload ? JSON.stringify(payload) : null;
+    if (!key || !payload) {
+      setRouteOverlay({ status: 'idle', key: null, resolved: null, error: null });
+      return;
+    }
+
+    const cached = routeOverlayCacheRef.current.get(key);
+    if (cached) {
+      setRouteOverlay({ status: 'resolved', key, resolved: cached, error: null });
+      const inferredPatch = procedureSelectionsFromResolvedRoute(cached, departureProcedures, arrivalProcedures);
+      if (Object.keys(inferredPatch).length > 0 && !useDispatchStore.getState().acarsActivated && !useFlightStore.getState().isTracking) {
+        const current = useDispatchStore.getState().dispatchedFlight;
+        if (current?.localOnly && sourceDispatch?.id === current.id) {
+          const missingPatch = fillMissingProcedureSelections(current, inferredPatch);
+          if (Object.keys(missingPatch).length > 0) {
+            const patchedDispatch = { ...current, ...missingPatch };
+            setDispatch(patchedDispatch);
+            if (token && patchedDispatch.dispatchId && patchedDispatch.dispatchStatus !== 'IN_PROGRESS') {
+              void apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+                method: 'PATCH',
+                headers: { Authorization: `Bearer ${token}` },
+                body: dispatchMutationBody(patchedDispatch, {
+                  status: patchedDispatch.dispatchStatus ?? 'DRAFT',
+                  replace_dispatch_payload: true,
+                }),
+              }).catch(() => undefined);
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    const requestId = routeOverlayRequestRef.current + 1;
+    routeOverlayRequestRef.current = requestId;
+    setRouteOverlay({ status: 'resolving', key, resolved: null, error: null });
+
+    try {
+      const resolved = await invoke<NavdataResolvedRoute>('navdata_resolve_structured_route', { payload });
+      routeOverlayCacheRef.current.set(key, resolved);
+      if (routeOverlayRequestRef.current === requestId) {
+        setRouteOverlay({ status: 'resolved', key, resolved, error: null });
+        const inferredPatch = procedureSelectionsFromResolvedRoute(resolved, departureProcedures, arrivalProcedures);
+        if (Object.keys(inferredPatch).length > 0 && !useDispatchStore.getState().acarsActivated && !useFlightStore.getState().isTracking) {
+          const current = useDispatchStore.getState().dispatchedFlight;
+          if (current?.localOnly && sourceDispatch?.id === current.id) {
+            const missingPatch = fillMissingProcedureSelections(current, inferredPatch);
+            const currentSidKey = JSON.stringify(current.departureSid ?? null);
+            const nextSidKey = JSON.stringify(missingPatch.departureSid ?? current.departureSid ?? null);
+            const currentStarKey = JSON.stringify(current.arrivalStar ?? null);
+            const nextStarKey = JSON.stringify(missingPatch.arrivalStar ?? current.arrivalStar ?? null);
+            const hasChanged =
+              currentSidKey !== nextSidKey ||
+              currentStarKey !== nextStarKey ||
+              (missingPatch.departureRunway != null && missingPatch.departureRunway !== current.departureRunway) ||
+              (missingPatch.arrivalRunway != null && missingPatch.arrivalRunway !== current.arrivalRunway);
+            if (hasChanged) {
+              const patchedDispatch = {
+                ...current,
+                ...missingPatch,
+              };
+              setDispatch(patchedDispatch);
+              if (token && patchedDispatch.dispatchId && patchedDispatch.dispatchStatus !== 'IN_PROGRESS') {
+                void apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+                  method: 'PATCH',
+                  headers: { Authorization: `Bearer ${token}` },
+                  body: dispatchMutationBody(patchedDispatch, {
+                    status: patchedDispatch.dispatchStatus ?? 'DRAFT',
+                    replace_dispatch_payload: true,
+                  }),
+                }).catch(() => undefined);
+              }
+            }
+          }
+        }
+      }
+    } catch (error) {
+      if (routeOverlayRequestRef.current === requestId) {
+        setRouteOverlay({
+          status: 'error',
+          key,
+          resolved: null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }, [arrivalProcedures, departureProcedures, setDispatch, token]);
+
+  useEffect(() => {
+    if (!dispatch?.localOnly || !dispatch.route) return;
+    const key = navdataStructuredRouteKey(dispatch);
+    if (!key || routeOverlay.key === key || routeOverlay.status === 'resolving') return;
+    void resolveRouteOverlay(undefined, dispatch);
+  }, [
+    dispatch?.arrivalApproach,
+    dispatch?.arrivalIcao,
+    dispatch?.arrivalRunway,
+    dispatch?.arrivalStar,
+    dispatch?.departureIcao,
+    dispatch?.departureRunway,
+    dispatch?.departureSid,
+    dispatch?.localOnly,
+    dispatch?.route,
+    dispatch,
+    resolveRouteOverlay,
+    routeOverlay.key,
+    routeOverlay.status,
+  ]);
 
   const handleQuickDispatch = useCallback(() => {
     if (!departureAirport || !arrivalAirport) {
@@ -3505,20 +6323,335 @@ export function HomeV2Page() {
     setQuickDispatchHudOpen(true);
     setQuickDispatchHudCollapsed(false);
     setAirportSearchRole(null);
-  }, [arrivalAirport, departureAirport, routeAvailability, setCurrentAirportIcao, setDispatch]);
+    void resolveRouteOverlay(nextDispatch.route, nextDispatch);
+  }, [arrivalAirport, departureAirport, resolveRouteOverlay, routeAvailability, setCurrentAirportIcao, setDispatch]);
+
+  const handleVccaDispatch = useCallback(() => {
+    if (!departureAirport || !arrivalAirport) return;
+    const route = routeAvailability.routes[0];
+    if (!route) return;
+    const membership = pickAirlineMembership(memberships, routeOperatorCode(route));
+    const nextDispatch = createLocalVccaDispatch({
+      departureAirport,
+      arrivalAirport,
+      route,
+      membership,
+    });
+    setDispatch(nextDispatch);
+    setCurrentAirportIcao(nextDispatch.departureIcao);
+    setQuickDispatchPreflight(true);
+    setQuickDispatchHudOpen(true);
+    setQuickDispatchHudCollapsed(false);
+    setAirportSearchRole(null);
+    void resolveRouteOverlay(nextDispatch.route, nextDispatch);
+    if (!token) return;
+    void (async () => {
+      try {
+        const response = await apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: dispatchMutationBody(nextDispatch, { status: 'DRAFT' }),
+        });
+        const current = unwrapDispatch(response);
+        if (current.currentAirportIcao) setCurrentAirportIcao(current.currentAirportIcao);
+        setDispatch(mergeRemoteDispatch(nextDispatch, current.dispatch));
+      } catch (error) {
+        setAcarsStartNotice({
+          title: '签派草稿未同步',
+          body: `本地已进入 Preflight，但服务端签派创建失败：${formatUnknownError(error)}`,
+        });
+      }
+    })();
+  }, [arrivalAirport, departureAirport, memberships, resolveRouteOverlay, routeAvailability.routes, setCurrentAirportIcao, setDispatch, token]);
 
   const handleUpdateLocalDispatch = useCallback((patch: Partial<DispatchedFlight>) => {
     const current = useDispatchStore.getState().dispatchedFlight;
     if (!current?.localOnly) return;
-    setDispatch({
+    const sessionLocked = useDispatchStore.getState().acarsActivated || useFlightStore.getState().isTracking || current.dispatchStatus === 'IN_PROGRESS';
+    if (sessionLocked && isLockedDispatchIdentityPatch(patch)) return;
+    const nextDispatch = {
       ...current,
       ...patch,
+    };
+    setDispatch(nextDispatch);
+    if (!token || !nextDispatch.dispatchId || sessionLocked || nextDispatch.dispatchStatus === 'IN_PROGRESS') return;
+    if (dispatchPatchTimerRef.current != null) window.clearTimeout(dispatchPatchTimerRef.current);
+    dispatchPatchTimerRef.current = window.setTimeout(() => {
+      dispatchPatchTimerRef.current = null;
+      void (async () => {
+        try {
+          const response = await apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${token}` },
+            body: dispatchMutationBody(nextDispatch, {
+              status: nextDispatch.dispatchStatus ?? 'DRAFT',
+              replace_dispatch_payload: true,
+            }),
+          });
+          const current = unwrapDispatch(response);
+          if (current.currentAirportIcao) setCurrentAirportIcao(current.currentAirportIcao);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409) {
+            setAcarsStartNotice({
+              title: '签派已锁定',
+              body: '这条签派已经进入执飞流程，服务端不再接受草稿修改。',
+            });
+          }
+        }
+      })();
+    }, 450);
+  }, [setCurrentAirportIcao, setDispatch, token]);
+
+  useEffect(() => {
+    if (!dispatch || !acarsEntryState.canStart || acarsStarting || acarsActivated || isTracking) return;
+
+    setAcarsStarting(true);
+    void (async () => {
+      try {
+        let lockedDispatch = dispatch;
+        if (token && dispatch.dispatchId && dispatch.dispatchStatus !== 'IN_PROGRESS') {
+          const response = await apiRequest<DispatchCurrentApi>('/api/dispatch/current/lock', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+              dispatch_id: dispatch.dispatchId,
+              dispatch_scope: dispatchScopeFor(dispatch),
+              airline_membership_id: dispatch.airlineMembershipId ?? null,
+            },
+          });
+          const current = unwrapDispatch(response);
+          lockedDispatch = mergeRemoteDispatch(dispatch, current.dispatch);
+          setDispatch(lockedDispatch);
+        }
+        await startFlight({
+          flightNumber: dispatch.selectedFlight.callsign || dispatch.selectedFlight.flightNumber,
+          departureIcao: dispatch.departureIcao,
+          arrivalIcao: dispatch.arrivalIcao,
+          plannedCruiseAltitude: parseFlightLevelToFeet(dispatch.flightLevel),
+        });
+        activateAcars();
+      } catch (error) {
+        setAcarsStartNotice({
+          title: '无法进入 ACARS',
+          body: `执飞会话初始化失败：${formatUnknownError(error)}`,
+        });
+      } finally {
+        setAcarsStarting(false);
+      }
+    })();
+  }, [acarsActivated, acarsEntryState.canStart, acarsStarting, activateAcars, dispatch, isTracking, setDispatch, startFlight, token]);
+
+  useEffect(() => {
+    if (!dispatch || acarsEntryState.reason !== 'missing_required') return;
+    if (!simconnectReady || !aircraftData) return;
+    if (vccaMissingFields.length === 0 || missingRequiredNoticeKeyRef.current === 'shown') return;
+    missingRequiredNoticeKeyRef.current = 'shown';
+    setAcarsStartNotice({
+      title: '签派信息未完成',
+      body: `${acarsEntryState.hint}补全后才能进入 ACARS Preflight。`,
     });
-  }, [setDispatch]);
+  }, [acarsEntryState.hint, acarsEntryState.reason, aircraftData, dispatch, simconnectReady, vccaMissingFields]);
+
+  useEffect(() => {
+    if (!dispatch) {
+      missingRequiredNoticeKeyRef.current = null;
+    }
+  }, [dispatch]);
+
+  const handleDebugArriving = useCallback(() => {
+    if (!useFlightStore.getState().isTracking || !useFlightStore.getState().flightData) return;
+    if (autoStopInFlightRef.current) return;
+    setUploadMessage('');
+    void (async () => {
+      try {
+        await invoke('debug_force_arriving');
+        await refreshStatus();
+      } catch (error) {
+        setAcarsStartNotice({
+          title: 'DEBUG ARRIVING 失败',
+          body: formatUnknownError(error),
+        });
+      }
+    })();
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    if (!acarsActivated && !isTracking && !flightData) return;
+    const timer = window.setInterval(() => {
+      void refreshStatus();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [acarsActivated, flightData, isTracking, refreshStatus]);
+
+  useEffect(() => {
+    if (!isTracking || !flightData) return;
+    if (autoStopInFlightRef.current) return;
+    if (!isArrivingPhase(flightData.phase) && !isArrivingPhase(acarsPhase)) return;
+
+    autoStopInFlightRef.current = true;
+    void (async () => {
+      try {
+        const stoppedData = await stopFlight();
+        if (stoppedData) {
+          const deadlineAt = Date.now() + 60_000;
+          writeAcarsSummaryState(stoppedData.id, { deadlineAt, cancelled: false });
+          setShowAcarsSummary(true);
+          setAutoUploadCountdown(60);
+          setAutoUploadCancelled(false);
+          setUploadMessage('');
+        }
+      } finally {
+        autoStopInFlightRef.current = false;
+      }
+    })();
+  }, [acarsPhase, flightData, isTracking, stopFlight]);
+
+  const handleUploadPirep = useCallback(async () => {
+    if (!flightData) {
+      setUploadMessage('没有可上传的飞行日志。');
+      return;
+    }
+    if (!token) {
+      setUploadMessage('未登录，无法上传 PIREP。');
+      return;
+    }
+
+    setUploadingPirep(true);
+    setUploadMessage('');
+    try {
+      const pirepPayload = buildVamsysPirepPayload({
+        flightData,
+        events,
+        pilot,
+        dispatch,
+      });
+
+      const postPirep = async (body: unknown) =>
+        apiRequest<{
+          ok?: boolean;
+          pirep?: { id?: string | number };
+          current_airport_icao?: string | null;
+        }>('/api/pireps', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body,
+        });
+
+      let response;
+      try {
+        response = await postPirep({ data: pirepPayload });
+      } catch (error) {
+        if (error instanceof ApiError && [400, 404, 405, 415, 422].includes(error.status)) {
+          response = await postPirep(pirepPayload);
+        } else {
+          throw error;
+        }
+      }
+
+      const nextId = response?.pirep?.id;
+      setUploadedPirepId(nextId == null ? null : String(nextId));
+      clearAcarsSummaryState();
+      clearDispatch();
+      resetAcars();
+      setQuickDispatchPreflight(false);
+      setQuickDispatchHudOpen(false);
+      setQuickDispatchHudCollapsed(false);
+      setRouteOverlay({ status: 'idle', key: null, resolved: null, error: null });
+      if (response.current_airport_icao) {
+        setCurrentAirportIcao(response.current_airport_icao);
+      }
+      setUploadSuccessModalOpen(true);
+      setUploadMessage('');
+    } catch (error) {
+      const detail = (() => {
+        if (error instanceof ApiError) return `${error.message} (HTTP ${error.status})`;
+        if (error instanceof Error) {
+          const firstStackLine = error.stack?.split('\n')[0]?.trim();
+          return firstStackLine ? `${error.message} | ${firstStackLine}` : error.message;
+        }
+        try {
+          const json = JSON.stringify(error);
+          if (json && json !== '{}') return json;
+        } catch {
+          // ignore stringify failures
+        }
+        return String(error);
+      })();
+
+      console.error('PIREP upload failed', {
+        error,
+        dispatchId: dispatch?.dispatchId ?? null,
+        flightNumber: flightData.flight_number ?? dispatch?.selectedFlight.flightNumber ?? null,
+        departure: flightData.departure_icao ?? dispatch?.departureIcao ?? null,
+        arrival: flightData.arrival_icao ?? dispatch?.arrivalIcao ?? null,
+      });
+      setUploadMessage(`PIREP 上传失败：${detail}`);
+    } finally {
+      setUploadingPirep(false);
+    }
+  }, [clearDispatch, dispatch, events, flightData, pilot, resetAcars, setCurrentAirportIcao, token]);
+
+  const handleCancelAutoUpload = useCallback(() => {
+    setAutoUploadCancelled(true);
+    writeAcarsSummaryState(flightData?.id, { deadlineAt: null, cancelled: true });
+  }, [flightData?.id]);
+
+  const handleCloseUploadSuccessModal = useCallback(() => {
+    setUploadSuccessModalOpen(false);
+    clearAcarsSummaryState();
+    clearSession();
+    if (uploadedPirepId) {
+      try {
+        localStorage.setItem(PIREP_FOCUS_STORAGE_KEY, uploadedPirepId);
+      } catch {
+        // ignore storage failures
+      }
+    }
+    navigate('/pireps');
+  }, [clearSession, navigate, uploadedPirepId]);
+
+  const summaryVisible = !!flightData && !isTracking && showAcarsSummary;
+
+  useEffect(() => {
+    if (!flightData || isTracking || showAcarsSummary) return;
+    setShowAcarsSummary(true);
+    const stored = readAcarsSummaryState(flightData.id);
+    if (stored?.cancelled) {
+      setAutoUploadCancelled(true);
+      return;
+    }
+    if (stored?.deadlineAt) {
+      setAutoUploadCountdown(Math.max(0, Math.ceil((stored.deadlineAt - Date.now()) / 1000)));
+    }
+  }, [flightData, isTracking, showAcarsSummary]);
+
+  useEffect(() => {
+    if (!summaryVisible || autoUploadCancelled || uploadingPirep || uploadSuccessModalOpen) return;
+    if (autoUploadCountdown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setAutoUploadCountdown((value) => Math.max(0, value - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [autoUploadCancelled, autoUploadCountdown, summaryVisible, uploadSuccessModalOpen, uploadingPirep]);
+
+  useEffect(() => {
+    if (!summaryVisible || autoUploadCancelled || uploadingPirep || uploadSuccessModalOpen) return;
+    if (autoUploadCountdown !== 0) return;
+    setAutoUploadCountdown(-1);
+    void handleUploadPirep();
+  }, [autoUploadCancelled, autoUploadCountdown, handleUploadPirep, summaryVisible, uploadSuccessModalOpen, uploadingPirep]);
+
+  useEffect(() => {
+    if (!uploadSuccessModalOpen) return;
+    const timer = window.setTimeout(handleCloseUploadSuccessModal, 1200);
+    return () => window.clearTimeout(timer);
+  }, [handleCloseUploadSuccessModal, uploadSuccessModalOpen]);
 
   const handleImportSimbrief = useCallback(async () => {
     const current = useDispatchStore.getState().dispatchedFlight;
     if (!current?.localOnly) return;
+    const sessionLocked = useDispatchStore.getState().acarsActivated || useFlightStore.getState().isTracking || current.dispatchStatus === 'IN_PROGRESS';
+    const preserveIdentity = sessionLocked || current.localDispatchSource === 'vcca';
 
     if (!simbriefUsername.trim()) {
       setSimbriefNotice({
@@ -3559,19 +6692,21 @@ export function HomeV2Page() {
 
       const selectedFlight = current.selectedFlight;
       const nextFlightNumber = imported.flightNumber || selectedFlight.flightNumber;
-      setDispatch({
+      const nextDispatch = {
         ...current,
         departureRunway: imported.departureRunway || current.departureRunway,
         arrivalRunway: imported.arrivalRunway || current.arrivalRunway,
         estimatedTime: imported.estimatedTime || current.estimatedTime,
-        selectedFlight: {
-          ...selectedFlight,
-          flightNumber: nextFlightNumber,
-          callsign: imported.callsign || nextFlightNumber || selectedFlight.callsign,
-          operator: imported.operator || selectedFlight.operator,
-        },
-        selectedAircraftType: imported.aircraftType || current.selectedAircraftType,
-        selectedRegistration: imported.registration || current.selectedRegistration,
+        selectedFlight: preserveIdentity
+          ? selectedFlight
+          : {
+              ...selectedFlight,
+              flightNumber: nextFlightNumber,
+              callsign: imported.callsign || nextFlightNumber || selectedFlight.callsign,
+              operator: imported.operator || selectedFlight.operator,
+            },
+        selectedAircraftType: preserveIdentity ? current.selectedAircraftType : imported.aircraftType || current.selectedAircraftType,
+        selectedRegistration: preserveIdentity ? current.selectedRegistration : imported.registration || current.selectedRegistration,
         costIndex: Number(imported.costIndex) || current.costIndex,
         flightLevel: imported.flightLevel || current.flightLevel,
         route: imported.route || current.route,
@@ -3582,7 +6717,21 @@ export function HomeV2Page() {
         localFuelKg: imported.fuelKg || current.localFuelKg,
         localZfwKg: imported.zfwKg || current.localZfwKg,
         localTakeoffWeightKg: imported.towKg || current.localTakeoffWeightKg,
-      });
+      };
+      setDispatch(nextDispatch);
+      void resolveRouteOverlay(nextDispatch.route, nextDispatch);
+      if (token && nextDispatch.dispatchId && !sessionLocked && nextDispatch.dispatchStatus !== 'IN_PROGRESS') {
+        void apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}` },
+          body: dispatchMutationBody(nextDispatch, {
+            status: nextDispatch.dispatchStatus ?? 'DRAFT',
+            replace_dispatch_payload: true,
+          }),
+        }).catch(() => {
+          // SimBrief import stays local if the draft sync is temporarily unavailable.
+        });
+      }
     } catch (error) {
       setSimbriefNotice({
         title: 'SimBrief 导入失败',
@@ -3591,17 +6740,19 @@ export function HomeV2Page() {
     } finally {
       setSimbriefImporting(false);
     }
-  }, [setDispatch, simbriefUsername]);
+  }, [resolveRouteOverlay, setDispatch, simbriefUsername, token]);
 
   const handleDeleteDispatch = async () => {
     setConfirmingDelete(false);
+    const currentDispatch = useDispatchStore.getState().dispatchedFlight;
     clearDispatch();
     setQuickDispatchPreflight(false);
     setQuickDispatchHudOpen(false);
     setQuickDispatchHudCollapsed(false);
-    if (!token || dispatch?.localOnly) return;
+    setRouteOverlay({ status: 'idle', key: null, resolved: null, error: null });
+    if (!token || !currentDispatch?.dispatchId) return;
     try {
-      const response = await apiRequest<DispatchDeleteApi>('/api/dispatch/current', {
+      const response = await apiRequest<DispatchDeleteApi>(dispatchDeleteEndpoint(currentDispatch), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -3609,6 +6760,43 @@ export function HomeV2Page() {
       if (nextAirport) setCurrentAirportIcao(nextAirport);
   } catch {
       // Keep the dashboard responsive even if the remote cleanup is unavailable.
+    }
+  };
+
+  const handleConfirmCancelFlight = async () => {
+    setConfirmingFlightCancel(false);
+    const currentDispatch = useDispatchStore.getState().dispatchedFlight;
+    try {
+      if (useFlightStore.getState().isTracking) {
+        await stopFlight();
+      }
+    } catch {
+      // Even if backend stop fails, return the local workspace to an undispatched state.
+    }
+    clearSession();
+    resetAcars();
+    clearDispatch();
+    clearAcarsSummaryState();
+    setQuickDispatchPreflight(false);
+    setQuickDispatchHudOpen(false);
+    setQuickDispatchHudCollapsed(false);
+    setConfirmingDelete(false);
+    setShowAcarsSummary(false);
+    setUploadMessage('');
+    setUploadSuccessModalOpen(false);
+    setUploadedPirepId(null);
+    setAutoUploadCancelled(false);
+    setAutoUploadCountdown(60);
+    setRouteOverlay({ status: 'idle', key: null, resolved: null, error: null });
+    if (token && currentDispatch?.dispatchId) {
+      try {
+        await apiRequest<DispatchDeleteApi>(dispatchDeleteEndpoint(currentDispatch), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Remote cancellation is best-effort after the local flight workspace has been closed.
+      }
     }
   };
 
@@ -3622,6 +6810,10 @@ export function HomeV2Page() {
         simconnectStatus={simconnectStatus}
         departureAirport={departureAirport}
         arrivalAirport={arrivalAirport}
+        resolvedRoute={activeResolvedRoute}
+        trackPoints={flightData?.position_reports ?? []}
+        liveAircraft={aircraftData}
+        acarsActive={acarsActivated || isTracking}
         onAirportPick={localQuickDispatchActive || dispatch ? undefined : handleMapAirportPick}
       />
 
@@ -3640,11 +6832,30 @@ export function HomeV2Page() {
         departureMetar={departureMetar}
         arrivalMetar={arrivalMetar}
         routeAvailability={routeAvailability}
+        departureProcedures={departureProcedures}
+        arrivalProcedures={arrivalProcedures}
+        locked={dispatchLocked}
+        missingRequiredFields={vccaMissingFields}
         simbriefImporting={simbriefImporting}
         onImportSimbrief={() => void handleImportSimbrief()}
         onUpdateDispatch={handleUpdateLocalDispatch}
+        onRouteCommit={(routeText, patch) => {
+          const current = useDispatchStore.getState().dispatchedFlight;
+          void resolveRouteOverlay(routeText, current && patch ? { ...current, ...patch } : current);
+        }}
         onCollapse={() => setQuickDispatchHudCollapsed(true)}
         onExpand={() => setQuickDispatchHudCollapsed(false)}
+      />
+
+      <HomeJourneyProgress
+        visible={Boolean(acarsActivated || isTracking || flightData)}
+        departureIcao={(flightData?.departure_icao || dispatch?.departureIcao || departure || '----').toUpperCase()}
+        arrivalIcao={(flightData?.arrival_icao || dispatch?.arrivalIcao || arrival || '----').toUpperCase()}
+        progress={journeyProgress.progress}
+        remainingDistanceNm={journeyProgress.remainingDistanceNm}
+        remainingSeconds={journeyProgress.remainingSeconds}
+        telemetry={journeyTelemetry}
+        dockShifted={quickDispatchHudOpen && !quickDispatchHudCollapsed}
       />
 
       <MissionDock
@@ -3660,25 +6871,91 @@ export function HomeV2Page() {
         arrivalMetar={arrivalMetar}
         dispatch={dispatch}
         quickDispatchPreflight={localQuickDispatchActive}
-        isTracking={isTracking}
-        routeProgress={routeProgress}
+        isTracking={isTracking || acarsActivated}
         activeDistance={activeDistance}
-        markerLeft={markerLeft}
+        acarsEvents={events}
+        acarsPhase={acarsPhase}
         statusText={statusText}
         shouldUseWaitingText={shouldUseWaitingText}
         confirmingDelete={confirmingDelete}
         routeAvailability={routeAvailability}
         quickDispatchHudOpen={quickDispatchHudOpen}
         quickDispatchHudCollapsed={quickDispatchHudCollapsed}
+        acarsLogExpanded={acarsLogExpanded}
         onOpenAirportSearch={openAirportSearch}
         onClearAirport={handleClearAirport}
-        onPrimaryAction={() => navigate(isTracking ? '/acars' : '/')}
-        onSecondaryAction={dispatch || isTracking ? () => navigate(isTracking ? '/acars' : '/') : handleQuickDispatch}
-        onVccaDispatch={() => navigate('/')}
+        onPrimaryAction={() => setQuickDispatchHudOpen(true)}
+        onSecondaryAction={dispatch || isTracking ? () => setQuickDispatchHudOpen(true) : handleQuickDispatch}
+        onVccaDispatch={handleVccaDispatch}
+        onCancelFlight={() => setConfirmingFlightCancel(true)}
+        onDebugArriving={handleDebugArriving}
+        onToggleAcarsLog={() => setAcarsLogExpanded((value) => !value)}
         onDeleteDispatch={() => void handleDeleteDispatch()}
         onStartDelete={() => setConfirmingDelete(true)}
         onCancelDelete={() => setConfirmingDelete(false)}
       />
+
+      {summaryVisible ? (
+        <div className="pointer-events-none absolute bottom-[270px] right-5 z-[1500] flex justify-end">
+          <section className="pointer-events-auto w-[min(460px,calc(100vw-48px))] overflow-hidden rounded-[10px] border border-white/[0.1] bg-[#101010]/92 shadow-[0_20px_58px_rgba(0,0,0,0.52),inset_0_0_0_1px_rgba(255,255,255,0.05)] backdrop-blur-xl">
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#7f8794]">Flight Arrived</div>
+                <div className={cn('mt-1 text-[12px] leading-5', !autoUploadCancelled && !uploadingPirep && autoUploadCountdown >= 0 ? 'codex-waiting-text' : 'text-[#d8dee8]')}>
+                  {autoUploadCancelled
+                    ? '已暂停自动上传，当前飞行报告保留在本地会话中。'
+                    : uploadingPirep
+                      ? '正在自动上传 PIREP...'
+                      : autoUploadCountdown >= 0
+                        ? `将于 ${autoUploadCountdown}s 后自动上传 PIREP 并跳转到报告页。`
+                        : '自动上传已触发，正在等待服务器响应...'}
+                </div>
+                {uploadMessage ? <div className="mt-1 break-all font-mono text-[10px] leading-4 text-rose-100/85">{uploadMessage}</div> : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {!autoUploadCancelled && !uploadingPirep ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelAutoUpload}
+                    className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 font-mono text-[8px] uppercase tracking-[0.12em] text-[#cdd5e1] hover:bg-white/[0.05]"
+                  >
+                    Hold
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={uploadingPirep}
+                  onClick={() => void handleUploadPirep()}
+                  className="rounded-[6px] border border-rose-300/30 bg-rose-300/10 px-3 py-1.5 font-mono text-[8px] uppercase tracking-[0.12em] text-rose-100 hover:bg-rose-300/16 disabled:cursor-wait disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#7f8794]"
+                >
+                  Upload Now
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {uploadSuccessModalOpen ? (
+        <div className="absolute inset-0 z-[1750] flex items-center justify-center bg-black/30 px-6">
+          <section className="w-[min(360px,calc(100vw-48px))] overflow-hidden rounded-[10px] border border-emerald-200/16 bg-[#101010]/95 shadow-[0_22px_70px_rgba(0,0,0,0.52)] backdrop-blur-xl">
+            <div className="border-b border-white/[0.07] px-4 py-3">
+              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-emerald-100/70">PIREP Submitted</div>
+              <div className="mt-1 text-[14px] font-medium text-white">飞行报告已上传</div>
+            </div>
+            <div className="px-4 py-3 text-[12px] leading-5 text-[#b8c1ce]">正在跳转到报告页查看本次航班。</div>
+            <div className="flex justify-end border-t border-white/[0.07] px-4 py-3">
+              <button
+                type="button"
+                onClick={handleCloseUploadSuccessModal}
+                className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#d8dee8] hover:bg-white/[0.05]"
+              >
+                Open
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       <AirportSearchOverlay
         open={airportSearchRole != null}
@@ -3691,6 +6968,57 @@ export function HomeV2Page() {
         onSelect={handleSelectAirport}
         onClose={() => setAirportSearchRole(null)}
       />
+
+      {confirmingFlightCancel ? (
+        <div className="absolute inset-0 z-[1700] flex items-center justify-center bg-black/32 px-6">
+          <section className="w-[min(420px,calc(100vw-48px))] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/95 shadow-[0_22px_70px_rgba(0,0,0,0.52)] backdrop-blur-xl">
+            <div className="border-b border-white/[0.07] px-4 py-3">
+              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">Cancel Flight</div>
+              <div className="mt-1 text-[14px] font-medium text-white">确认退出当前 ACARS 会话？</div>
+            </div>
+            <div className="px-4 py-3 text-[12px] leading-5 text-[#b8c1ce]">
+              这会停止当前飞行记录，清空本地 ACARS 会话和签派任务，并回到未签派状态。
+            </div>
+            <div className="flex justify-end gap-2 border-t border-white/[0.07] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setConfirmingFlightCancel(false)}
+                className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#d8dee8] hover:bg-white/[0.05]"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCancelFlight()}
+                className="rounded-[6px] border border-rose-300/30 bg-rose-300/10 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-rose-100 hover:bg-rose-300/16"
+              >
+                Cancel Flight
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {acarsStartNotice ? (
+        <div className="absolute inset-0 z-[1700] flex items-center justify-center bg-black/28 px-6">
+          <section className="w-[min(420px,calc(100vw-48px))] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/95 shadow-[0_22px_70px_rgba(0,0,0,0.52)] backdrop-blur-xl">
+            <div className="border-b border-white/[0.07] px-4 py-3">
+              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">ACARS</div>
+              <div className="mt-1 text-[14px] font-medium text-white">{acarsStartNotice.title}</div>
+            </div>
+            <div className="px-4 py-3 text-[12px] leading-5 text-[#b8c1ce]">{acarsStartNotice.body}</div>
+            <div className="flex justify-end border-t border-white/[0.07] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setAcarsStartNotice(null)}
+                className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#d8dee8] hover:bg-white/[0.05]"
+              >
+                OK
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       {simbriefNotice ? (
         <div className="absolute inset-0 z-[1700] flex items-center justify-center bg-black/28 px-6">

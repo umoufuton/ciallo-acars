@@ -4,6 +4,8 @@ import type {
   AuthMeResponse,
   ExternalOauthPollResponse,
   ExternalOauthStartResponse,
+  AccountContext,
+  AirlineMembershipContext,
   LoginResponse,
   PrecheckResponse,
   PublicPilot,
@@ -18,6 +20,9 @@ type AuthStore = {
   status: AuthStatus;
   token: string | null;
   pilot: PublicPilot | null;
+  account: AccountContext | null;
+  memberships: AirlineMembershipContext[];
+  lastAuthDebug: unknown | null;
   hydrateSession: () => Promise<void>;
   precheck: (username: string) => Promise<PrecheckResponse>;
   loginWithPassword: (email: string, password: string) => Promise<void>;
@@ -78,11 +83,14 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   status: 'hydrating',
   token: null,
   pilot: null,
+  account: null,
+  memberships: [],
+  lastAuthDebug: null,
 
   hydrateSession: async () => {
     const token = readTokenFromStorage();
     if (!token) {
-      set({ status: 'unauthenticated', token: null, pilot: null });
+      set({ status: 'unauthenticated', token: null, pilot: null, account: null, memberships: [], lastAuthDebug: null });
       return;
     }
 
@@ -93,10 +101,18 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           Authorization: `Bearer ${token}`,
         },
       });
-      set({ status: 'authenticated', token, pilot: me.pilot });
+      console.log('[auth.hydrateSession]', me);
+      set({
+        status: 'authenticated',
+        token,
+        pilot: me.pilot,
+        account: me.account ?? null,
+        memberships: me.memberships ?? [],
+        lastAuthDebug: me,
+      });
     } catch {
       writeTokenToStorage(null);
-      set({ status: 'unauthenticated', token: null, pilot: null });
+      set({ status: 'unauthenticated', token: null, pilot: null, account: null, memberships: [], lastAuthDebug: null });
     }
   },
 
@@ -117,11 +133,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       },
     });
 
+    console.log('[auth.loginWithPassword]', data);
     writeTokenToStorage(data.token);
     set({
       status: 'authenticated',
       token: data.token,
       pilot: data.pilot,
+      account: data.account ?? null,
+      memberships: data.memberships ?? [],
+      lastAuthDebug: data,
     });
   },
 
@@ -134,11 +154,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         password,
       },
     });
+    console.log('[auth.registerLocal]', data);
     writeTokenToStorage(data.token);
     set({
       status: 'authenticated',
       token: data.token,
       pilot: data.pilot,
+      account: data.account ?? null,
+      memberships: data.memberships ?? [],
+      lastAuthDebug: data,
     });
   },
 
@@ -187,11 +211,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       },
     });
 
+    console.log('[auth.bootstrapAndSetPassword]', passwordSet);
     writeTokenToStorage(passwordSet.token);
     set({
       status: 'authenticated',
       token: passwordSet.token,
       pilot: passwordSet.pilot,
+      account: passwordSet.account ?? null,
+      memberships: passwordSet.memberships ?? [],
+      lastAuthDebug: passwordSet,
     });
   },
 
@@ -216,7 +244,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   logout: () => {
     writeTokenToStorage(null);
     if (get().status !== 'unauthenticated') {
-      set({ status: 'unauthenticated', token: null, pilot: null });
+      set({ status: 'unauthenticated', token: null, pilot: null, account: null, memberships: [], lastAuthDebug: null });
     }
   },
 }));

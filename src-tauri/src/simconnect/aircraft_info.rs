@@ -15,7 +15,9 @@ struct Str256 {
 impl Str256 {
     fn to_string_lossy(&self) -> String {
         let end = self.data.iter().position(|&b| b == 0).unwrap_or(256);
-        String::from_utf8_lossy(&self.data[..end]).trim().to_string()
+        String::from_utf8_lossy(&self.data[..end])
+            .trim()
+            .to_string()
     }
 }
 
@@ -31,12 +33,24 @@ pub fn read_aircraft_strings(conn: &mut SimConnector) -> (String, String) {
 
     // Request once (SIMCONNECT_PERIOD_ONCE = 0 triggers a single delivery)
     conn.request_data_on_sim_object(
-        DEFINE_AIRCRAFT_TITLE, DEFINE_AIRCRAFT_TITLE, 0,
-        simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_ONCE, 0, 0, 0, 0,
+        DEFINE_AIRCRAFT_TITLE,
+        DEFINE_AIRCRAFT_TITLE,
+        0,
+        simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_ONCE,
+        0,
+        0,
+        0,
+        0,
     );
     conn.request_data_on_sim_object(
-        DEFINE_AIRCRAFT_TYPE, DEFINE_AIRCRAFT_TYPE, 0,
-        simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_ONCE, 0, 0, 0, 0,
+        DEFINE_AIRCRAFT_TYPE,
+        DEFINE_AIRCRAFT_TYPE,
+        0,
+        simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_ONCE,
+        0,
+        0,
+        0,
+        0,
     );
 
     let mut title = String::new();

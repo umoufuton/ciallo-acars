@@ -115,7 +115,11 @@ impl FlightTracker {
         }
     }
 
-    fn event(kind: EventKind, description: impl Into<String>, payload: EventPayload) -> FlightEvent {
+    fn event(
+        kind: EventKind,
+        description: impl Into<String>,
+        payload: EventPayload,
+    ) -> FlightEvent {
         FlightEvent::new(kind, description, Utc::now(), payload)
     }
 
@@ -129,8 +133,10 @@ impl FlightTracker {
             let new_phase = self.phase_detector.current_phase();
             self.flight.phase = new_phase;
 
-            if matches!(old_phase, FlightPhase::Approaching | FlightPhase::Descending)
-                && new_phase == FlightPhase::Climbing
+            if matches!(
+                old_phase,
+                FlightPhase::Approaching | FlightPhase::Descending
+            ) && new_phase == FlightPhase::Climbing
             {
                 let lowest_ra = self
                     .phase_detector
@@ -170,8 +176,9 @@ impl FlightTracker {
                     self.flight.actual_on = Some(now);
 
                     let landing_distance_m = match (self.touchdown_lat, self.touchdown_lon) {
-                        (Some(td_lat), Some(td_lon)) =>
-                            haversine_m(td_lat, td_lon, data.latitude, data.longitude),
+                        (Some(td_lat), Some(td_lon)) => {
+                            haversine_m(td_lat, td_lon, data.latitude, data.longitude)
+                        }
                         _ => 0.0,
                     };
                     let fuel = data.fuel_on_board;
@@ -181,7 +188,10 @@ impl FlightTracker {
                             "Landed. Fuel remaining: {:.0} lbs. Landing roll: {:.0} m.",
                             fuel, landing_distance_m
                         ),
-                        EventPayload::Landed { fuel_remaining_lbs: fuel, landing_distance_m },
+                        EventPayload::Landed {
+                            fuel_remaining_lbs: fuel,
+                            landing_distance_m,
+                        },
                     ));
                 }
                 FlightPhase::Arriving => {
@@ -198,7 +208,10 @@ impl FlightTracker {
         }
 
         // ── Touchdown ────────────────────────────────────────────────────────
-        if self.prev_on_ground == Some(true) && !data.on_ground && self.flight.phase == FlightPhase::TakingOff {
+        if self.prev_on_ground == Some(true)
+            && !data.on_ground
+            && self.flight.phase == FlightPhase::TakingOff
+        {
             events.push(Self::event(
                 EventKind::Liftoff,
                 format!(
@@ -229,9 +242,8 @@ impl FlightTracker {
             self.flight.landing_vs = Some(data.vertical_speed);
             self.flight.landing_g = Some(data.g_force);
 
-            let seconds_since_last_touchdown = self
-                .last_touchdown_at
-                .map(|ts| (now - ts).num_seconds());
+            let seconds_since_last_touchdown =
+                self.last_touchdown_at.map(|ts| (now - ts).num_seconds());
             let is_bounce = seconds_since_last_touchdown
                 .map(|secs| secs >= 0 && secs <= BOUNCE_WINDOW_SECS)
                 .unwrap_or(false);
@@ -258,8 +270,11 @@ impl FlightTracker {
                     EventKind::Touchdown,
                     format!(
                         "Touchdown: {:.0} fpm, {:.2} G, pitch {:.1}°, flaps {}, {:.0} kts GS.",
-                        data.vertical_speed, data.g_force, data.pitch_angle,
-                        data.flaps_index, data.ground_speed
+                        data.vertical_speed,
+                        data.g_force,
+                        data.pitch_angle,
+                        data.flaps_index,
+                        data.ground_speed
                     ),
                     EventPayload::Touchdown {
                         vertical_speed_fpm: data.vertical_speed,
@@ -347,7 +362,10 @@ impl FlightTracker {
                     events.push(Self::event(
                         EventKind::EngineStart,
                         format!("Engine {} started (N1 {:.0}%).", eng, n1),
-                        EventPayload::EngineStart { engine_index: eng, n1_percent: n1 },
+                        EventPayload::EngineStart {
+                            engine_index: eng,
+                            n1_percent: n1,
+                        },
                     ));
                 } else if prev_n1 > ENGINE_RUNNING_THRESHOLD && n1 <= ENGINE_RUNNING_THRESHOLD {
                     events.push(Self::event(
@@ -364,9 +382,17 @@ impl FlightTracker {
         // ── Landing lights ───────────────────────────────────────────────────
         if let Some(prev) = self.prev_landing_lights {
             if !prev && data.landing_lights {
-                events.push(Self::event(EventKind::LandingLightsOn, "Landing lights turned on.", EventPayload::LandingLightsOn));
+                events.push(Self::event(
+                    EventKind::LandingLightsOn,
+                    "Landing lights turned on.",
+                    EventPayload::LandingLightsOn,
+                ));
             } else if prev && !data.landing_lights {
-                events.push(Self::event(EventKind::LandingLightsOff, "Landing lights turned off.", EventPayload::LandingLightsOff));
+                events.push(Self::event(
+                    EventKind::LandingLightsOff,
+                    "Landing lights turned off.",
+                    EventPayload::LandingLightsOff,
+                ));
             }
         }
         self.prev_landing_lights = Some(data.landing_lights);
@@ -374,18 +400,34 @@ impl FlightTracker {
         // ── Strobe lights ────────────────────────────────────────────────────
         if let Some(prev) = self.prev_strobe_lights {
             if !prev && data.strobe_lights {
-                events.push(Self::event(EventKind::StrobeOn, "Strobe lights turned on.", EventPayload::StrobeOn));
+                events.push(Self::event(
+                    EventKind::StrobeOn,
+                    "Strobe lights turned on.",
+                    EventPayload::StrobeOn,
+                ));
             } else if prev && !data.strobe_lights {
-                events.push(Self::event(EventKind::StrobeOff, "Strobe lights turned off.", EventPayload::StrobeOff));
+                events.push(Self::event(
+                    EventKind::StrobeOff,
+                    "Strobe lights turned off.",
+                    EventPayload::StrobeOff,
+                ));
             }
         }
         self.prev_strobe_lights = Some(data.strobe_lights);
 
         if let Some(prev) = self.prev_beacon_lights {
             if !prev && data.beacon_lights {
-                events.push(Self::event(EventKind::BeaconOn, "Beacon light turned on.", EventPayload::BeaconOn));
+                events.push(Self::event(
+                    EventKind::BeaconOn,
+                    "Beacon light turned on.",
+                    EventPayload::BeaconOn,
+                ));
             } else if prev && !data.beacon_lights {
-                events.push(Self::event(EventKind::BeaconOff, "Beacon light turned off.", EventPayload::BeaconOff));
+                events.push(Self::event(
+                    EventKind::BeaconOff,
+                    "Beacon light turned off.",
+                    EventPayload::BeaconOff,
+                ));
             }
         }
         self.prev_beacon_lights = Some(data.beacon_lights);
@@ -447,9 +489,17 @@ impl FlightTracker {
 
         if let Some(prev) = self.prev_spoilers_armed {
             if !prev && data.spoilers_armed {
-                events.push(Self::event(EventKind::SpoilersArmed, "Spoilers armed.", EventPayload::SpoilersArmed));
+                events.push(Self::event(
+                    EventKind::SpoilersArmed,
+                    "Spoilers armed.",
+                    EventPayload::SpoilersArmed,
+                ));
             } else if prev && !data.spoilers_armed {
-                events.push(Self::event(EventKind::SpoilersDisarmed, "Spoilers disarmed.", EventPayload::SpoilersDisarmed));
+                events.push(Self::event(
+                    EventKind::SpoilersDisarmed,
+                    "Spoilers disarmed.",
+                    EventPayload::SpoilersDisarmed,
+                ));
             }
         }
         self.prev_spoilers_armed = Some(data.spoilers_armed);
@@ -512,9 +562,7 @@ impl FlightTracker {
                     EventKind::ReverseDeployed,
                     format!(
                         "Reverse thrust deployed: max {:.0}%, GS {:.0} kts, RA {:.0} ft.",
-                        max_reverse_percent,
-                        data.ground_speed,
-                        data.radio_altitude,
+                        max_reverse_percent, data.ground_speed, data.radio_altitude,
                     ),
                     EventPayload::ReverseDeployed {
                         max_reverse_percent,
@@ -527,9 +575,7 @@ impl FlightTracker {
                     EventKind::ReverseStowed,
                     format!(
                         "Reverse thrust stowed: max {:.0}%, GS {:.0} kts, RA {:.0} ft.",
-                        max_reverse_percent,
-                        data.ground_speed,
-                        data.radio_altitude,
+                        max_reverse_percent, data.ground_speed, data.radio_altitude,
                     ),
                     EventPayload::ReverseStowed {
                         max_reverse_percent,
@@ -546,7 +592,9 @@ impl FlightTracker {
                 events.push(Self::event(
                     EventKind::SimRateChange,
                     format!("Simulation rate changed to {:.4}x.", data.sim_rate),
-                    EventPayload::SimRateChange { rate: data.sim_rate },
+                    EventPayload::SimRateChange {
+                        rate: data.sim_rate,
+                    },
                 ));
             }
         }
@@ -636,19 +684,27 @@ impl FlightTracker {
             return true;
         }
 
-        if data.ground_speed >= POSITION_REPORT_IDLE_GS_KTS || last.ground_speed >= POSITION_REPORT_IDLE_GS_KTS {
+        if data.ground_speed >= POSITION_REPORT_IDLE_GS_KTS
+            || last.ground_speed >= POSITION_REPORT_IDLE_GS_KTS
+        {
             return true;
         }
 
-        let altitude_changed = (data.altitude - last.altitude).abs() >= POSITION_REPORT_ALTITUDE_DELTA_FT;
-        let heading_changed = heading_delta_deg(data.heading, last.heading) >= POSITION_REPORT_HEADING_DELTA_DEG;
-        let fuel_changed = (data.fuel_on_board - last.fuel_on_board).abs() >= POSITION_REPORT_FUEL_DELTA_LBS;
+        let altitude_changed =
+            (data.altitude - last.altitude).abs() >= POSITION_REPORT_ALTITUDE_DELTA_FT;
+        let heading_changed =
+            heading_delta_deg(data.heading, last.heading) >= POSITION_REPORT_HEADING_DELTA_DEG;
+        let fuel_changed =
+            (data.fuel_on_board - last.fuel_on_board).abs() >= POSITION_REPORT_FUEL_DELTA_LBS;
 
         altitude_changed || heading_changed || fuel_changed
     }
 
     pub fn handle_pause_state(&mut self, pause_flags: u32) -> Option<FlightEvent> {
-        let was_paused = self.prev_pause_flags.map(is_any_pause_active).unwrap_or(false);
+        let was_paused = self
+            .prev_pause_flags
+            .map(is_any_pause_active)
+            .unwrap_or(false);
         let is_paused = is_any_pause_active(pause_flags);
         self.prev_pause_flags = Some(pause_flags);
 
@@ -670,7 +726,10 @@ impl FlightTracker {
                 .max(0.0);
             let event = Self::event(
                 EventKind::Unpause,
-                format!("Simulation resumed after {:.1} seconds paused.", duration_secs),
+                format!(
+                    "Simulation resumed after {:.1} seconds paused.",
+                    duration_secs
+                ),
                 EventPayload::Unpause { duration_secs },
             );
             self.flight.events.push(event.clone());
@@ -681,7 +740,11 @@ impl FlightTracker {
     }
 
     pub fn handle_crash(&mut self) -> FlightEvent {
-        let event = Self::event(EventKind::Crash, "Aircraft crash detected.", EventPayload::Crash);
+        let event = Self::event(
+            EventKind::Crash,
+            "Aircraft crash detected.",
+            EventPayload::Crash,
+        );
         self.flight.events.push(event.clone());
         event
     }
@@ -716,22 +779,23 @@ fn heading_delta_deg(a: f64, b: f64) -> f64 {
 
 fn phase_change_description(from: FlightPhase, to: FlightPhase) -> String {
     match to {
-        FlightPhase::PushingBack  => "Aircraft began pushback from stand.".into(),
-        FlightPhase::TaxiingOut   => "Engines running; taxiing out to runway.".into(),
-        FlightPhase::TakingOff    => "Takeoff roll commenced.".into(),
-        FlightPhase::Climbing     => "Aircraft airborne; climbing.".into(),
-        FlightPhase::Cruising     => "Aircraft reached cruise altitude and levelled off.".into(),
-        FlightPhase::StepClimb    => "Aircraft left cruise altitude for a planned step climb.".into(),
-        FlightPhase::Descending   => "Aircraft departed cruise altitude; descending.".into(),
-        FlightPhase::Approaching  => "Aircraft below 10,000 ft; on approach.".into(),
-        FlightPhase::TaxiingIn    => "Aircraft landed; vacating runway.".into(),
-        FlightPhase::Arriving     => "Engines shut down; aircraft on stand.".into(),
-        FlightPhase::Preflight    => format!("Reverted to preflight from {:?}.", from),
+        FlightPhase::PushingBack => "Aircraft began pushback from stand.".into(),
+        FlightPhase::TaxiingOut => "Engines running; taxiing out to runway.".into(),
+        FlightPhase::TakingOff => "Takeoff roll commenced.".into(),
+        FlightPhase::Climbing => "Aircraft airborne; climbing.".into(),
+        FlightPhase::Cruising => "Aircraft reached cruise altitude and levelled off.".into(),
+        FlightPhase::StepClimb => "Aircraft left cruise altitude for a planned step climb.".into(),
+        FlightPhase::Descending => "Aircraft departed cruise altitude; descending.".into(),
+        FlightPhase::Approaching => "Aircraft below 10,000 ft; on approach.".into(),
+        FlightPhase::TaxiingIn => "Aircraft landed; vacating runway.".into(),
+        FlightPhase::Arriving => "Engines shut down; aircraft on stand.".into(),
+        FlightPhase::Preflight => format!("Reverted to preflight from {:?}.", from),
     }
 }
 
 fn is_any_pause_active(flags: u32) -> bool {
-    flags & (PAUSE_STATE_FLAG_PAUSE | PAUSE_STATE_FLAG_ACTIVE_PAUSE | PAUSE_STATE_FLAG_SIM_PAUSE) != 0
+    flags & (PAUSE_STATE_FLAG_PAUSE | PAUSE_STATE_FLAG_ACTIVE_PAUSE | PAUSE_STATE_FLAG_SIM_PAUSE)
+        != 0
 }
 
 fn pause_description(flags: u32) -> String {

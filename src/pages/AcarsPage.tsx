@@ -713,7 +713,7 @@ function TrackMap({
   const windControlActive = windRequested;
   const shellClass = className
     ? cn('relative overflow-hidden', className)
-    : 'relative h-[56%] min-h-[320px] overflow-hidden rounded-[10px] bg-[#141414] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]';
+    : 'relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none';
   const focusCurrentTrack = useCallback(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
@@ -1281,11 +1281,11 @@ function TrackMap({
       }).addTo(layers);
       marker.bindTooltip(
         `<div class="track-tooltip-grid">
-          <div><span>缁忕含搴?/span><b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
-          <div><span>鏃堕棿</span><b>${formatHoverTime(point.timestamp, useUtcTime)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
-          <div><span>楂樺害</span><b>${Math.round(point.altitude)} ft</b></div>
-          <div><span>鍦伴€?/span><b>${Math.round(point.groundSpeed)} kt</b></div>
-          <div><span>鑸悜</span><b>${Math.round(point.heading)}掳</b></div>
+          <div><span>经纬度</span><b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
+          <div><span>时间</span><b>${formatHoverTime(point.timestamp, useUtcTime)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
+          <div><span>高度</span><b>${Math.round(point.altitude)} ft</b></div>
+          <div><span>地速</span><b>${Math.round(point.groundSpeed)} kt</b></div>
+          <div><span>航向</span><b>${Math.round(point.heading)}°</b></div>
         </div>`,
         {
           direction: 'top',
@@ -1734,6 +1734,12 @@ function formatDurationHm(totalSeconds: number | null): string {
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
+
+const REPORT_PANEL_CLASS = 'rounded-[6px] border border-[#2A2B2B] bg-[#161616] p-3 shadow-none';
+const REPORT_CELL_CLASS = 'rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5';
+const REPORT_LABEL_CLASS = 'text-[9px] uppercase tracking-[0.16em] text-[#888888]';
+const REPORT_SECTION_LABEL_CLASS = 'text-[10px] uppercase tracking-[0.2em] text-[#888888]';
+const REPORT_VALUE_CLASS = 'font-mono text-[#FEFEFE]';
 
 function haversineDistanceNm(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
   const earthRadiusNm = 3440.065;
@@ -2448,31 +2454,31 @@ function FlightSummaryView({
       <div className="flex min-h-0 flex-col gap-3">
         <TrackMap points={trackPoints} useUtcTime={useUtcTime} />
 
-        <section className="h-[44%] min-h-[250px] rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+        <section className={cn('h-[44%] min-h-[250px]', REPORT_PANEL_CLASS)}>
           <div className="mb-2 flex items-center justify-between">
             <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Flight Profile</div>
-              <div className="text-[11px] text-[#a7afbc]">Altitude + Ground Speed</div>
+              <div className={REPORT_SECTION_LABEL_CLASS}>Flight Profile</div>
+              <div className="text-[11px] text-[#888888]">Altitude + Ground Speed</div>
             </div>
           </div>
           <div className="h-[calc(100%-26px)]">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={chartData}>
-                <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                <XAxis dataKey="time" tick={{ fill: '#7c8492', fontSize: 10 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.1)' }} minTickGap={24} />
-                <YAxis yAxisId="left" tick={{ fill: '#7c8492', fontSize: 10 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.1)' }} width={42} />
-                <YAxis yAxisId="right" orientation="right" tick={{ fill: '#7c8492', fontSize: 10 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.1)' }} width={42} />
+                <CartesianGrid stroke="#2A2B2B" vertical={false} />
+                <XAxis dataKey="time" tick={{ fill: '#888888', fontSize: 10 }} tickLine={false} axisLine={{ stroke: '#2A2B2B' }} minTickGap={24} />
+                <YAxis yAxisId="left" tick={{ fill: '#888888', fontSize: 10 }} tickLine={false} axisLine={{ stroke: '#2A2B2B' }} width={42} />
+                <YAxis yAxisId="right" orientation="right" tick={{ fill: '#888888', fontSize: 10 }} tickLine={false} axisLine={{ stroke: '#2A2B2B' }} width={42} />
                 <Tooltip
                   contentStyle={{
-                    background: 'rgba(12,12,12,0.92)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: '8px',
-                    color: '#e5e7eb',
+                    background: '#0A0A0A',
+                    border: '1px solid #2A2B2B',
+                    borderRadius: '6px',
+                    color: '#FEFEFE',
                     fontSize: '11px',
                   }}
                 />
-                <Line yAxisId="left" type="monotone" dataKey="altitude" stroke="rgba(96,165,250,0.95)" strokeWidth={1.8} dot={false} name="Altitude(ft)" />
-                <Line yAxisId="right" type="monotone" dataKey="groundSpeed" stroke="rgba(248,113,113,0.92)" strokeWidth={1.6} dot={false} name="GS(kts)" />
+                <Line yAxisId="left" type="monotone" dataKey="altitude" stroke="#FF6363" strokeWidth={1.8} dot={false} name="Altitude(ft)" />
+                <Line yAxisId="right" type="monotone" dataKey="groundSpeed" stroke="#888888" strokeWidth={1.6} dot={false} name="GS(kts)" />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -2480,105 +2486,105 @@ function FlightSummaryView({
       </div>
 
       <div className="flex min-h-0 flex-col gap-3">
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Information</div>
-          <div className="mt-2 grid gap-1 text-[11px] text-[#a7afbc]">
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Information</div>
+          <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Pilot</span>
-              <span className="font-mono text-[#e5e7eb]">{pilotName || '--'}</span>
+              <span>Pilot</span>
+              <span className={REPORT_VALUE_CLASS}>{pilotName || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Flight</span>
-              <span className="font-mono text-[#e5e7eb]">{flightNumber}</span>
+              <span>Flight</span>
+              <span className={REPORT_VALUE_CLASS}>{flightNumber}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Route</span>
-              <span className="font-mono text-[#e5e7eb]">{departureIcao} 鈫?{arrivalIcao}</span>
+              <span>Route</span>
+              <span className={REPORT_VALUE_CLASS}>{departureIcao} → {arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Date</span>
-              <span className="font-mono text-[#e5e7eb]">{flightDateText}</span>
+              <span>Date</span>
+              <span className={REPORT_VALUE_CLASS}>{flightDateText}</span>
             </div>
           </div>
         </section>
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Time</div>
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Time</div>
           <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Airborne</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(airborneSeconds)}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Airborne</div>
+              <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(airborneSeconds)}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Block</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(blockSeconds)}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Block</div>
+              <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(blockSeconds)}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Scheduled</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(scheduledSeconds)}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Scheduled</div>
+              <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(scheduledSeconds)}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">Total</div>
-              <div className="mt-1 font-mono text-[#e5e7eb]">{formatDuration(totalSeconds)}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={REPORT_LABEL_CLASS}>Total</div>
+              <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(totalSeconds)}</div>
             </div>
           </div>
         </section>
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Route</div>
-          <div className="mt-2 grid gap-1 text-[11px] text-[#a7afbc]">
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Route</div>
+          <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Departure</span>
-              <span className="text-right text-[#e5e7eb]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
+              <span>Departure</span>
+              <span className="text-right text-[#FEFEFE]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Arrival</span>
-              <span className="text-right text-[#e5e7eb]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
+              <span>Arrival</span>
+              <span className="text-right text-[#FEFEFE]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Callsign</span>
-              <span className="font-mono text-[#e5e7eb]">{callsign}</span>
+              <span>Callsign</span>
+              <span className={REPORT_VALUE_CLASS}>{callsign}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#8f97a4]">Flight Number</span>
-              <span className="font-mono text-[#e5e7eb]">{flightNumber}</span>
+              <span>Flight Number</span>
+              <span className={REPORT_VALUE_CLASS}>{flightNumber}</span>
             </div>
           </div>
-          <div className="mt-2 rounded-[8px] border border-white/[0.07] bg-[#121212] px-2 py-1.5 text-[10px] leading-4 text-[#c1c7d2]">
+          <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5 text-[10px] leading-4 text-[#FEFEFE]/80">
             {routeText}
           </div>
         </section>
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Metar</div>
+        <section className={REPORT_PANEL_CLASS}>
+          <div className={REPORT_SECTION_LABEL_CLASS}>Metar</div>
           <div className="mt-2 grid gap-2 text-[10px] leading-4 text-[#c7ceda]">
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="mb-1 text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">{departureIcao}</div>
-              <div className="font-mono">{buildMockMetar(departureIcao, 'dep')}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={cn('mb-1', REPORT_LABEL_CLASS)}>{departureIcao}</div>
+              <div className="font-mono text-[#FEFEFE]/85">{buildMockMetar(departureIcao, 'dep')}</div>
             </div>
-            <div className="rounded-[8px] bg-[#121212] px-2 py-1.5">
-              <div className="mb-1 text-[9px] uppercase tracking-[0.16em] text-[#6b7280]">{arrivalIcao}</div>
-              <div className="font-mono">{buildMockMetar(arrivalIcao, 'arr')}</div>
+            <div className={REPORT_CELL_CLASS}>
+              <div className={cn('mb-1', REPORT_LABEL_CLASS)}>{arrivalIcao}</div>
+              <div className="font-mono text-[#FEFEFE]/85">{buildMockMetar(arrivalIcao, 'arr')}</div>
             </div>
           </div>
         </section>
 
-        <section className="rounded-[10px] bg-[#161616] p-3 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
+        <section className={REPORT_PANEL_CLASS}>
           <div className="flex items-center justify-between">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Log</div>
-            <div className="font-mono text-[10px] text-[#7b8390]">{reportEvents.length} entries</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>Log</div>
+            <div className="font-mono text-[10px] text-[#888888]">{reportEvents.length} entries</div>
           </div>
           {reportEvents.length === 0 ? (
-            <div className="mt-2 rounded-[8px] bg-[#121212] px-2 py-2 text-[10px] text-[#8e96a3]">暂无飞行日志。</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">暂无飞行日志。</div>
           ) : (
-            <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[8px] border border-white/[0.07] bg-[#121212] px-2 py-1.5">
+            <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5">
               {reportEvents.map((event, index) => (
                 <div key={`${event.timestamp}-${event.kind}-${index}`} className="relative pl-4">
-                  <div className="absolute bottom-0 left-[4px] top-0 w-px bg-white/[0.09]" />
-                  <span className="absolute left-0 top-[8px] h-2 w-2 rounded-full border border-sky-300/25 bg-sky-300/55" />
+                  <div className="absolute bottom-0 left-[4px] top-0 w-px bg-[#2A2B2B]" />
+                  <span className="absolute left-0 top-[8px] h-2 w-2 rounded-full border border-[#FF6363]/40 bg-[#FF6363]/70" />
                   <div className={cn('pb-2', index < reportEvents.length - 1 && 'mb-1')}>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-[#9ba3b0]">{event.kind}</span>
-                      <span className="font-mono text-[10px] text-[#6f7784]">{formatHoverTime(event.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</span>
+                      <span className="font-mono text-[10px] text-[#FEFEFE]/80">{event.kind}</span>
+                      <span className="font-mono text-[10px] text-[#888888]">{formatHoverTime(event.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</span>
                     </div>
-                    <div className="mt-0.5 text-[10px] leading-4 text-[#d1d7e2]">{event.description}</div>
+                    <div className="mt-0.5 text-[10px] leading-4 text-[#FEFEFE]/75">{event.description}</div>
                   </div>
                 </div>
               ))}
@@ -2757,7 +2763,7 @@ export function AcarsPage() {
         setAirportMetars((current) => ({
           ...current,
           loading: false,
-          error: error instanceof Error ? error.message : 'METAR 鏌ヨ澶辫触',
+          error: error instanceof Error ? error.message : 'METAR 查询失败',
         }));
       }
     };
@@ -2996,7 +3002,7 @@ export function AcarsPage() {
         }
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        setUploadMessage(`鏈湴宸茬粓姝紝浣嗕簯绔娲惧垹闄ゅけ璐ワ細${detail}`);
+        setUploadMessage(`本地已终止，但云端签派删除失败：${detail}`);
       }
     }
     clearSession();
@@ -3120,10 +3126,10 @@ export function AcarsPage() {
             {autoUploadCancelled
               ? '已取消自动上传，当前报告仅本地保留。'
               : uploadingPirep
-                ? '姝ｅ湪鑷姩涓婁紶 PIREP...'
+                ? '正在自动上传 PIREP...'
                 : autoUploadCountdown >= 0
                   ? `将于 ${autoUploadCountdown}s 后自动上传 PIREP 并跳转到报告页。`
-                  : '鑷姩涓婁紶宸茶Е鍙戯紝姝ｅ湪绛夊緟缁撴灉...'}
+                  : '自动上传已触发，正在等待结果...'}
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button

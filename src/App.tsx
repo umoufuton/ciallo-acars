@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
 import { TitleBar } from '@/components/TitleBar';
 import { HomePage } from '@/pages/HomePage';
+import { HomeV2Page } from '@/pages/HomeV2Page';
 import { AcarsPage } from '@/pages/AcarsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
@@ -33,8 +34,11 @@ function App() {
   const authStatus = useAuthStore((state) => state.status);
   const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
   const hydrateSession = useAuthStore((state) => state.hydrateSession);
+  const hydratePreferences = usePreferencesStore((state) => state.hydrate);
   const setCurrentUser = usePreferencesStore((state) => state.setCurrentUser);
   const isAuthenticated = authStatus === 'authenticated';
+  const normalizedPilotUsername = pilotUsername?.trim().toUpperCase() ?? '';
+  const canUseHomeV2 = normalizedPilotUsername === 'CCA0002' || normalizedPilotUsername === 'SAKANARCHE';
   const [updateDialog, setUpdateDialog] = useState<UpdateDialogState>({
     visible: false,
     checking: true,
@@ -76,6 +80,10 @@ function App() {
   useEffect(() => {
     void hydrateSession();
   }, [hydrateSession]);
+
+  useEffect(() => {
+    void hydratePreferences();
+  }, [hydratePreferences]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -198,12 +206,13 @@ function App() {
       <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
         <TitleBar />
         {isAuthenticated ? (
-          <div className="flex flex-1 overflow-hidden bg-[var(--app-bg)]">
+          <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--app-bg)]">
             <Sidebar />
-            <main className="flex-1 overflow-y-auto bg-[var(--app-bg)]">
+            <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[var(--app-bg)]">
               <Routes>
                 <Route path="/" element={<HomePage />} />
-                <Route path="/acars" element={<AcarsPage />} />
+                <Route path="/home-v2" element={canUseHomeV2 ? <HomeV2Page /> : <Navigate to="/" replace />} />
+                <Route path="/acars" element={canUseHomeV2 ? <Navigate to="/home-v2" replace /> : <AcarsPage />} />
                 <Route path="/pireps" element={<PirepsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>

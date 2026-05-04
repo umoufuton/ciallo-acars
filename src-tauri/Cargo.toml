@@ -1,8 +1,8 @@
 [package]
 name = "ciallo"
-version = "0.2.9"
-description = "CIALLO ACARS - Flight Tracking System"
-authors = ["you"]
+version = "0.3.2"
+description = "CIALLO - Virtual Airline Client"
+authors = ["JiaqiLin"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

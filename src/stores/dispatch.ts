@@ -16,6 +16,13 @@ export interface DispatchAircraftOption {
   registrations: string[];
 }
 
+export interface DispatchProcedureSelection {
+  name: string;
+  transitionName?: string | null;
+  runwayIdent?: string | null;
+  variantKey?: string | null;
+}
+
 export interface DispatchBaseInfo {
   departureIcao: string;
   arrivalIcao: string;
@@ -29,7 +36,17 @@ export interface DispatchBaseInfo {
 export interface DispatchedFlight {
   id: string;
   dispatchId?: number;
+  dispatchStatus?: 'DRAFT' | 'ACTIVE' | 'IN_PROGRESS' | 'CLEARED' | 'CANCELLED' | string;
+  dispatchScope?: 'OFFLINE' | 'AIRLINE' | 'CHARTER' | 'TRAINING' | 'FREE_FLIGHT' | string;
   localOnly?: boolean;
+  localDispatchSource?: 'quick' | 'vcca';
+  vccaRouteId?: string;
+  vccaFleetSourceIds?: number[];
+  airlineId?: number | null;
+  airlineMembershipId?: number | null;
+  routeId?: number | null;
+  fleetId?: number | null;
+  aircraftId?: number | null;
   localDepartureAirport?: {
     icao: string;
     iata: string | null;
@@ -61,6 +78,9 @@ export interface DispatchedFlight {
   arrivalIcao: string;
   departureRunway?: string;
   arrivalRunway?: string;
+  departureSid?: DispatchProcedureSelection | null;
+  arrivalStar?: DispatchProcedureSelection | null;
+  arrivalApproach?: DispatchProcedureSelection | null;
   operators: string[];
   estimatedTime: string;
   distanceNm: number;
@@ -93,7 +113,7 @@ export const useDispatchStore = create<DispatchStore>((set) => ({
   acarsActivated: false,
   currentAirportIcao: null,
 
-  setDispatch: (flight) => set({ dispatchedFlight: flight, acarsActivated: false }),
+  setDispatch: (flight) => set((state) => ({ dispatchedFlight: flight, acarsActivated: state.acarsActivated })),
   clearDispatch: () => set({ dispatchedFlight: null, acarsActivated: false }),
   setCurrentAirportIcao: (icao) =>
     set({
