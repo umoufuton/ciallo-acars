@@ -1,0 +1,299 @@
+import type { DispatchProcedureSelection, DispatchedFlight } from '@/stores/dispatch';
+import { cn } from '@/lib/utils';
+import type { NavdataProcedureSummary, NavdataProcedureVariant, ProcedureCatalogState } from '@/features/navdata/types';
+
+function normalizeRouteTokenForNavdata(token: string) {
+  return token.trim().toUpperCase().replace(/\/.*$/, '').replace(/[^A-Z0-9]/g, '');
+}
+
+function normalizeRunwayText(value: string | null | undefined) {
+  const raw = value?.trim().toUpperCase() || '';
+  if (!raw) return '';
+  return raw.replace(/^RWY\s*/i, '').replace(/^RUNWAY\s*/i, '');
+}
+
+function routeTokensForRecommendation(routeText: string | null | undefined, departureIcao?: string | null, arrivalIcao?: string | null) {
+  const dep = departureIcao?.trim().toUpperCase() || '';
+  const arr = arrivalIcao?.trim().toUpperCase() || '';
+  return (routeText ?? '')
+    .toUpperCase()
+    .split(/\s+/)
+    .map((token) => normalizeRouteTokenForNavdata(token))
+    .filter((token) => token && token !== 'DCT' && token !== 'DIRECT' && token !== dep && token !== arr);
+}
+
+function procedureSelectionFromVariant(procedure: NavdataProcedureSummary, variant?: NavdataProcedureVariant | null): DispatchProcedureSelection {
+  return {
+    name: procedure.name.toUpperCase(),
+    transitionName: variant?.transitionName ?? null,
+    runwayIdent: variant?.runwayIdent ?? null,
+    variantKey: variant?.variantKey ?? null,
+  };
+}
+
+function procedureSelectionFromProcedure(procedure: NavdataProcedureSummary, runway?: string | null): DispatchProcedureSelection {
+  const normalizedRunway = normalizeRunwayText(runway);
+  const matchingVariant = normalizedRunway
+    ? procedure.variants.find((variant) => normalizeRunwayText(variant.runwayIdent) === normalizedRunway)
+    : null;
+  const fallbackVariant = procedure.variants[0] ?? null;
+  return {
+    name: procedure.name.toUpperCase(),
+    transitionName: null,
+    runwayIdent: matchingVariant?.runwayIdent ?? fallbackVariant?.runwayIdent ?? normalizedRunway ?? null,
+    variantKey: null,
+  };
+}
+
+function findRecommendedProcedure(
+  procedures: NavdataProcedureSummary[],
+  routeText: string | null | undefined,
+  role: 'sid' | 'star',
+  departureIcao?: string | null,
+  arrivalIcao?: string | null,
+) {
+  const tokens = routeTokensForRecommendation(routeText, departureIcao, arrivalIcao);
+  const anchor = role === 'sid' ? tokens[0] : tokens[tokens.length - 1];
+  let best: { procedure: NavdataProcedureSummary; variant: NavdataProcedureVariant; score: number } | null = null;
+
+  for (const procedure of procedures) {
+    for (const variant of procedure.variants) {
+      let score = variant.minDistanceNm ?? 999;
+      if (anchor) {
+        const transition = normalizeRouteTokenForNavdata(variant.transitionName ?? '');
+        const first = normalizeRouteTokenForNavdata(variant.firstFix ?? '');
+        const last = normalizeRouteTokenForNavdata(variant.lastFix ?? '');
+        if (transition === anchor) score -= 500;
+        if (role === 'sid' && last === anchor) score -= 260;
+        if (role === 'sid' && first === anchor) score -= 80;
+        if (role === 'star' && first === anchor) score -= 260;
+        if (role === 'star' && last === anchor) score -= 80;
+        if (procedure.name.toUpperCase() === anchor) score -= 40;
+      }
+      score += Math.max(0, 12 - variant.pointCount) * 0.1;
+      if (!best || score < best.score) best = { procedure, variant, score };
+    }
+  }
+
+  return best;
+}
+
+function findRecommendedApproach(procedures: NavdataProcedureSummary[], arrivalRunway?: string | null) {
+  const runway = normalizeRunwayText(arrivalRunway);
+  if (!runway) return null;
+  const runwayDigits = runway.replace(/^0/, '');
+  const runwayPattern = new RegExp(`(?:ILS|RNAV|RNP|LOC|VOR).*0?${runwayDigits}$|0?${runwayDigits}$`, 'i');
+  return (
+    procedures.find((procedure) => procedure.variants.some((variant) => normalizeRunwayText(variant.runwayIdent) === runway)) ??
+    procedures.find((procedure) => runwayPattern.test(procedure.name)) ??
+    procedures.find((procedure) => procedure.name.toUpperCase().includes(runway)) ??
+    procedures.find((procedure) => /^(ILS|RNAV|RNP|LOC|VOR)/i.test(procedure.name)) ??
+    null
+  );
+}
+
+export function ProcedureSelectorOverlay({
+  open,
+  side,
+  catalog,
+  routeText,
+  departureIcao,
+  arrivalIcao,
+  runway,
+  procedure,
+  approach,
+  onPatch,
+  onClose,
+}: {
+  open: boolean;
+  side: 'departure' | 'arrival';
+  catalog: ProcedureCatalogState;
+  routeText: string;
+  departureIcao: string;
+  arrivalIcao: string;
+  runway: string;
+  procedure: DispatchProcedureSelection | null;
+  approach?: DispatchProcedureSelection | null;
+  onPatch: (patch: Partial<DispatchedFlight>) => void;
+  onClose: () => void;
+}) {
+  const procedures = side === 'departure' ? catalog.sids : catalog.stars;
+  const procedureRole = side === 'departure' ? 'sid' : 'star';
+  const activeProcedure = procedures.find((item) => item.name === procedure?.name) ?? procedures[0] ?? null;
+  const transitionOptions = activeProcedure
+    ? activeProcedure.variants.map((variant) => ({
+        key: `${activeProcedure.name}::${variant.variantKey}`,
+        label: variant.transitionName ?? variant.variantKey,
+        selection: procedureSelectionFromVariant(activeProcedure, variant),
+      }))
+    : [];
+  const selectedTransitionKey = procedure?.name ? `${procedure.name}::${procedure.variantKey ?? ''}` : '';
+  const normalizedArrivalRunway = normalizeRunwayText(runway);
+  const approachOptions = catalog.approaches
+    .filter((item) => {
+      if (!normalizedArrivalRunway) return true;
+      return item.variants.some((variant) => normalizeRunwayText(variant.runwayIdent) === normalizedArrivalRunway);
+    })
+    .map((item) => ({
+      key: item.name,
+      label: item.name,
+      selection: procedureSelectionFromProcedure(item, runway),
+      variants: item.variants.filter((variant) => !normalizedArrivalRunway || normalizeRunwayText(variant.runwayIdent) === normalizedArrivalRunway),
+    }));
+  const selectedApproachKey = approach?.name ? approach.name : '';
+
+  if (!open) return null;
+
+  const applyProcedure = (nextProcedure: NavdataProcedureSummary | null) => {
+    if (!nextProcedure) {
+      onPatch(side === 'departure' ? { departureSid: null } : { arrivalStar: null });
+      return;
+    }
+    const recommended = findRecommendedProcedure([nextProcedure], routeText, procedureRole, departureIcao, arrivalIcao);
+    const selection = procedureSelectionFromVariant(nextProcedure, recommended?.variant ?? nextProcedure.variants[0] ?? null);
+    onPatch(
+      side === 'departure'
+        ? { departureSid: selection, departureRunway: selection.runwayIdent ?? runway }
+        : { arrivalStar: selection, arrivalRunway: selection.runwayIdent ?? runway }
+    );
+  };
+
+  const applyTransition = (selection: DispatchProcedureSelection | null) => {
+    onPatch(
+      side === 'departure'
+        ? { departureSid: selection, departureRunway: selection?.runwayIdent ?? runway }
+        : { arrivalStar: selection, arrivalRunway: selection?.runwayIdent ?? runway }
+    );
+  };
+
+  const applyRunway = (ident: string) => {
+    if (side === 'departure') {
+      onPatch({ departureRunway: ident });
+      return;
+    }
+    const recommendedApproach = findRecommendedApproach(catalog.approaches, ident);
+    onPatch({
+      arrivalRunway: ident,
+      arrivalApproach: recommendedApproach ? procedureSelectionFromProcedure(recommendedApproach, ident) : null,
+    });
+  };
+
+  return (
+    <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[560px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+      <div className="border-b border-white/[0.07] px-3.5 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{side === 'departure' ? 'Departure Procedure' : 'Arrival Procedure'}</div>
+            <div className="mt-1 text-[13px] font-medium text-white">{side === 'departure' ? '选择离场跑道与 SID' : '选择进场跑道、STAR 与进近'}</div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
+            Close
+          </button>
+        </div>
+      </div>
+
+      <div className={cn('grid min-h-[360px]', side === 'departure' ? 'grid-cols-[108px_minmax(0,1fr)_150px]' : 'grid-cols-[96px_minmax(0,1fr)_132px_132px]')}>
+        <div className="border-r border-white/[0.07] bg-black/20 p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Runway</div>
+          <div className="max-h-[314px] space-y-1 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {catalog.loading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">Loading...</div> : null}
+            {!catalog.loading && catalog.runways.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">No runway</div> : null}
+            {catalog.runways.map((item) => (
+              <button
+                key={item.ident}
+                type="button"
+                onClick={() => applyRunway(item.ident)}
+                className={cn(
+                  'grid w-full grid-cols-[minmax(0,1fr)] rounded-[7px] border px-2 py-2 text-left transition-colors',
+                  runway === item.ident ? 'border-[#FF6363]/34 bg-[#FF6363]/10 text-white' : 'border-white/[0.06] bg-white/[0.02] text-[#9aa3af] hover:border-[#FF6363]/22 hover:bg-[#FF6363]/[0.05]'
+                )}
+              >
+                <span className="font-mono text-[10px]">{item.ident}</span>
+                <span className="mt-0.5 font-mono text-[8px] text-[#69707d]">{item.heading != null ? `${Math.round(item.heading)}°` : '--'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="min-w-0 border-r border-white/[0.07] p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{side === 'departure' ? 'SID' : 'STAR'}</div>
+          <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {catalog.loading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Loading procedures...</div> : null}
+            {!catalog.loading && procedures.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No procedure</div> : null}
+            {procedures.map((item) => {
+              const recommended = findRecommendedProcedure([item], routeText, procedureRole, departureIcao, arrivalIcao);
+              return (
+                <button
+                  key={item.name}
+                  type="button"
+                  onClick={() => applyProcedure(item)}
+                  className={cn(
+                    'grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                    procedure?.name === item.name ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                  )}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-[11px] text-white">{item.name}</span>
+                    <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">
+                      {recommended?.variant.transitionName ? `via ${recommended.variant.transitionName}` : `${item.variants.length} variants`}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{recommended ? 'Rec' : 'Select'}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="min-w-0 border-r border-white/[0.07] p-2">
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Transition</div>
+          <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+            {!activeProcedure ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select procedure</div> : null}
+            {transitionOptions.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                onClick={() => applyTransition(option.selection)}
+                className={cn(
+                  'grid w-full min-w-0 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                  selectedTransitionKey === option.key ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                )}
+              >
+                <span className="truncate font-mono text-[10px] text-white">{option.label}</span>
+                <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">{option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Common'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {side === 'arrival' ? (
+          <div className="min-w-0 p-2">
+            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Approach</div>
+            <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+              {!runway ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select runway first</div> : null}
+              {runway && !catalog.loading && approachOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No approach</div> : null}
+              {runway
+                ? approachOptions.map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      onClick={() => onPatch({ arrivalApproach: option.selection })}
+                      className={cn(
+                        'grid w-full min-w-0 rounded-[7px] border px-2.5 py-2 text-left transition-colors',
+                        selectedApproachKey === option.key ? 'border-[#FF6363]/34 bg-[#FF6363]/10' : 'border-white/[0.07] bg-white/[0.025] hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.055]'
+                      )}
+                    >
+                      <span className="truncate font-mono text-[10px] text-white">{option.selection.name}</span>
+                      <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">
+                        {option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Procedure'} · {option.variants.length || 1} variants
+                      </span>
+                    </button>
+                  ))
+                : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

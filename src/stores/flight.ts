@@ -76,6 +76,7 @@ interface FlightStore {
   }) => Promise<void>;
 
   stopFlight: () => Promise<FlightData | null>;
+  updatePlannedCruiseAltitude: (plannedCruiseAltitude: number) => Promise<FlightData | null>;
   clearSession: () => void;
   refreshStatus: () => Promise<void>;
   initListeners: () => void;
@@ -144,6 +145,14 @@ export const useFlightStore = create<FlightStore>((set, get) => ({
   stopFlight: async () => {
     const data = await invoke<FlightData>('stop_flight');
     set({ flightId: null, isTracking: false, flightData: data });
+    return data;
+  },
+
+  updatePlannedCruiseAltitude: async (plannedCruiseAltitude) => {
+    const data = await invoke<FlightData>('update_planned_cruise_altitude', {
+      plannedCruiseAltitude,
+    });
+    set({ flightData: data });
     return data;
   },
 

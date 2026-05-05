@@ -3,8 +3,20 @@ import { useCallback } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { createJourneyEteState, estimateJourneyRemainingSeconds } from '@/lib/journey-ete';
-import { API_BASE_URL, apiRequest, ApiError } from '@/lib/api';
-import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
+import { formatFlightLevel, formatHeading, parseDurationTextToSeconds } from '@/features/acars/lib/duration';
+import { computeAirborneSeconds, computeBlockSeconds, eventKey, eventTime, eventTone } from '@/features/acars/lib/events';
+import { isArrivingPhase, phaseTone, PHASE_LABELS } from '@/features/acars/lib/phase';
+import { haversineDistanceNm } from '@/features/maps/lib/routeGeometry';
+import { fetchAirportMapBbox, fetchAirportMapIndex } from '@/features/maps/api';
+import { pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
+import { createAirportChartIcon } from '@/features/maps/lib/leafletIcons';
+import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/features/maps/lib/weatherTiles';
+import type { AirportMapPoint } from '@/features/maps/types';
+import { fetchMetarByIcao } from '@/features/weather/api';
+import { extractWeatherSummary, type MetarHighlight } from '@/features/weather/lib/metarParser';
+import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
+import { apiRequest, ApiError } from '@/lib/api';
+import { useDispatchStore } from '@/stores/dispatch';
 import { useFlightStore, type FlightEvent, type FlightData, type PositionReport } from '@/stores/flight';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useAuthStore } from '@/stores/auth';
@@ -14,38 +26,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
-import type { PublicPilot } from '@/types/auth';
 import type { ConnectionStatus } from '@/types/aircraft';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
-const PHASE_LABELS: Record<string, string> = {
-  Preflight: '飞行前',
-  PREFLIGHT: '飞行前',
-  PushingBack: '推出',
-  PUSHING_BACK: '推出',
-  TaxiingOut: '滑出',
-  TAXIING_OUT: '滑出',
-  TakingOff: '起飞',
-  TAKING_OFF: '起飞',
-  Climbing: '爬升',
-  CLIMBING: '爬升',
-  Cruising: '巡航',
-  CRUISING: '巡航',
-  Descending: '下降',
-  DESCENDING: '下降',
-  Approaching: '进近',
-  APPROACHING: '进近',
-  TaxiingIn: '滑入',
-  TAXIING_IN: '滑入',
-  Arriving: '到达',
-  ARRIVING: '到达',
-};
-
-function isArrivingPhase(phase: string | null | undefined) {
-  return phase === 'Arriving' || phase === 'ARRIVING' || phase === 'ARRIVED';
-}
-
 function readAcarsSummaryState(flightId: string | null | undefined) {
   if (!flightId) return null;
   try {
@@ -86,54 +70,6 @@ function clearAcarsSummaryState() {
   }
 }
 
-function phaseTone(phase: string) {
-  switch (phase) {
-    case 'Cruising':
-    case 'CRUISING':
-      return 'border-emerald-300/10 bg-emerald-300/8 text-emerald-200/85';
-    case 'Descending':
-    case 'Approaching':
-    case 'DESCENDING':
-    case 'APPROACHING':
-      return 'border-amber-200/10 bg-amber-200/8 text-amber-100/80';
-    case 'TakingOff':
-    case 'Climbing':
-    case 'TAKING_OFF':
-    case 'CLIMBING':
-      return 'border-sky-200/10 bg-sky-200/8 text-sky-100/80';
-    case 'Arriving':
-    case 'ARRIVING':
-      return 'border-white/[0.05] bg-white/[0.05] text-[#d9dde4]';
-    default:
-      return 'border-white/[0.05] bg-white/[0.03] text-[#aab2be]';
-  }
-}
-
-function eventTone(kind: string) {
-  if (kind === 'METADATA') return { dot: 'bg-violet-300', label: 'Metadata' };
-  if (kind === 'PHASE_CHANGE') return { dot: 'bg-sky-400', label: '阶段切换' };
-  if (kind === 'LIFTOFF') return { dot: 'bg-cyan-300', label: '离地' };
-  if (kind === 'BOUNCE') return { dot: 'bg-amber-300', label: '弹跳' };
-  if (kind === 'TOUCHDOWN') return { dot: 'bg-emerald-400', label: '接地' };
-  if (kind === 'LANDED') return { dot: 'bg-emerald-500', label: '落地' };
-  if (kind === 'FINAL_APPROACH') return { dot: 'bg-amber-300', label: '进近' };
-  if (kind === 'ENGINE_START') return { dot: 'bg-lime-400', label: '引擎启动' };
-  if (kind === 'ENGINE_SHUTDOWN') return { dot: 'bg-neutral-400', label: '引擎关闭' };
-  if (kind === 'GEAR_DOWN') return { dot: 'bg-sky-300', label: '起落架放下' };
-  if (kind === 'GEAR_UP') return { dot: 'bg-sky-300', label: '起落架收起' };
-  if (kind === 'FLAPS_CHANGED') return { dot: 'bg-cyan-300', label: '襟翼变化' };
-  if (kind === 'LANDING_LIGHTS_ON') return { dot: 'bg-yellow-300', label: '着陆灯开' };
-  if (kind === 'LANDING_LIGHTS_OFF') return { dot: 'bg-neutral-300', label: '着陆灯关' };
-  if (kind === 'STROBE_ON') return { dot: 'bg-yellow-200', label: '频闪灯开' };
-  if (kind === 'STROBE_OFF') return { dot: 'bg-neutral-300', label: '频闪灯关' };
-  if (kind === 'PAUSE') return { dot: 'bg-neutral-400', label: '暂停' };
-  if (kind === 'UNPAUSE') return { dot: 'bg-neutral-400', label: '继续' };
-  if (kind === 'SLEW_MODE') return { dot: 'bg-orange-400', label: 'Slew' };
-  if (kind === 'MID_AIR_REFUELING') return { dot: 'bg-fuchsia-400', label: '空中加油' };
-  if (kind === 'CRASH') return { dot: 'bg-rose-500', label: '异常' };
-  return { dot: 'bg-white/30', label: kind };
-}
-
 function formatTime(iso: string, useUtc: boolean) {
   try {
     return new Date(iso).toLocaleTimeString('zh-CN', {
@@ -146,20 +82,6 @@ function formatTime(iso: string, useUtc: boolean) {
   } catch {
     return iso;
   }
-}
-
-function formatFlightLevel(altitude?: number) {
-  if (altitude == null || altitude <= 0) return 'FL---';
-  return `FL${String(Math.round(altitude / 100)).padStart(3, '0')}`;
-}
-
-function formatHeading(heading?: number) {
-  if (heading == null) return '---°';
-  return `${String(Math.round(heading)).padStart(3, '0')}°`;
-}
-
-function eventKey(event: FlightEvent) {
-  return `${event.timestamp}-${event.kind}-${event.description}`;
 }
 
 function EmptyState() {
@@ -496,58 +418,7 @@ type TrackPoint = {
   timestamp: string;
 };
 
-type RainViewerFrame = {
-  time?: number;
-  path?: string;
-};
-
-type RainViewerPayload = {
-  host?: string;
-  radar?: {
-    past?: RainViewerFrame[];
-    nowcast?: RainViewerFrame[];
-  };
-};
-
-type AirportMapApiRecord = {
-  icao?: string | null;
-  iata?: string | null;
-  icao_code?: string | null;
-  iata_code?: string | null;
-  name?: string | null;
-  lat?: number | string | null;
-  lon?: number | string | null;
-  latitude?: number | string | null;
-  longitude?: number | string | null;
-  base?: boolean | null;
-  is_base?: boolean | null;
-  category?: string | null;
-  updated_at?: string | null;
-};
-
-type AirportMapApiResponse = {
-  data?: AirportMapApiRecord[] | null;
-  count?: number;
-  version?: string | null;
-  updatedAt?: string | null;
-  truncated?: boolean;
-};
-
-type AirportMapPoint = {
-  icao: string;
-  iata: string | null;
-  name: string | null;
-  latitude: number;
-  longitude: number;
-  isBase: boolean;
-  category: string | null;
-  updatedAt: string | null;
-};
-
 const WEATHER_MAX_SUPPORTED_ZOOM = 6;
-const AIRPORT_MAP_INDEX_CACHE_KEY = 'ciallo_airport_map_index_v1';
-const AIRPORT_MAP_INDEX_ETAG_KEY = 'ciallo_airport_map_index_etag_v1';
-const AIRPORT_MAP_BBOX_LIMIT = 900;
 const ACARS_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
 const EMPTY_MAPTILER_STYLE = {
@@ -555,48 +426,6 @@ const EMPTY_MAPTILER_STYLE = {
   sources: {},
   layers: [],
 };
-
-function airportLayerGridSizeForZoom(zoom: number) {
-  if (zoom <= 3) return 118;
-  if (zoom <= 4) return 92;
-  if (zoom <= 5) return 70;
-  if (zoom <= 6) return 52;
-  if (zoom <= 7) return 36;
-  return 0;
-}
-
-function airportLayerMaxCountForZoom(zoom: number) {
-  if (zoom <= 3) return 90;
-  if (zoom <= 4) return 150;
-  if (zoom <= 5) return 260;
-  if (zoom <= 6) return 420;
-  return 900;
-}
-
-function acarsLeafletZoomToMapTilerZoom(leafletZoom: number) {
-  return leafletZoom - 1;
-}
-
-function resolveRainViewerLatestTile(payload: unknown): { url: string | null; frameTime: number | null } {
-  const root = (payload && typeof payload === 'object' ? (payload as RainViewerPayload) : {}) as RainViewerPayload;
-  const host = (typeof root.host === 'string' && root.host.trim().length > 0
-    ? root.host.trim()
-    : 'https://tilecache.rainviewer.com'
-  ).replace(/\/+$/, '');
-
-  const frames = [...(root.radar?.past ?? []), ...(root.radar?.nowcast ?? [])]
-    .filter((frame) => typeof frame?.path === 'string' && frame.path.length > 0)
-    .sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
-
-  const latest = frames[frames.length - 1];
-  if (!latest?.path) return { url: null, frameTime: null };
-  const framePath = latest.path.startsWith('/') ? latest.path : `/${latest.path}`;
-
-  return {
-    url: `${host}${framePath}/256/{z}/{x}/{y}/2/1_1.png`,
-    frameTime: typeof latest.time === 'number' ? latest.time * 1000 : null,
-  };
-}
 
 function toNumeric(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -739,7 +568,7 @@ function TrackMap({
     mapTiler.map.resize?.();
     mapTiler.map.jumpTo({
       center: [center.lng, center.lat],
-      zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
+      zoom: leafletZoomToMapTilerZoom(map.getZoom()),
     });
     mapTiler.map.triggerRepaint?.();
   }, []);
@@ -787,7 +616,7 @@ function TrackMap({
       leafletRef.current = L;
       const mapContainer = containerRef.current;
       const map = L.map(containerRef.current, {
-        zoomControl: true,
+        zoomControl: false,
         attributionControl: false,
         zoomAnimation: true,
         zoomAnimationThreshold: 4,
@@ -1120,7 +949,7 @@ function TrackMap({
             container,
             style: EMPTY_MAPTILER_STYLE,
             center: [center.lng, center.lat],
-            zoom: acarsLeafletZoomToMapTilerZoom(map.getZoom()),
+            zoom: leafletZoomToMapTilerZoom(map.getZoom()),
             projection: 'mercator',
             pitch: 0,
             bearing: 0,
@@ -1451,304 +1280,12 @@ function TrackMap({
   );
 }
 
-function parseDurationTextToSeconds(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const match = value.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  const seconds = Number(match[3] ?? '0');
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || !Number.isFinite(seconds)) return null;
-  return hours * 3600 + minutes * 60 + seconds;
-}
-
 function diffSeconds(start: string | null | undefined, end: string | null | undefined): number | null {
   if (!start || !end) return null;
   const startMs = new Date(start).getTime();
   const endMs = new Date(end).getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
   return Math.round((endMs - startMs) / 1000);
-}
-
-function eventTime(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const value = new Date(iso).getTime();
-  return Number.isFinite(value) ? value : null;
-}
-
-function computeAirborneSeconds(events: FlightEvent[]): number | null {
-  const sorted = [...events]
-    .filter((event) => eventTime(event.timestamp) != null)
-    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0));
-
-  const liftoff = sorted.find((event) => event.kind === 'LIFTOFF');
-  if (!liftoff) return null;
-  const liftoffMs = eventTime(liftoff.timestamp);
-  if (liftoffMs == null) return null;
-
-  const touchdown = sorted.find(
-    (event) => event.kind === 'TOUCHDOWN' && (eventTime(event.timestamp) ?? -1) >= liftoffMs
-  );
-  const touchdownMs = eventTime(touchdown?.timestamp);
-  if (touchdownMs == null || touchdownMs < liftoffMs) return null;
-
-  return Math.round((touchdownMs - liftoffMs) / 1000);
-}
-
-function computeBlockSeconds(events: FlightEvent[]): number | null {
-  const sorted = [...events]
-    .filter((event) => eventTime(event.timestamp) != null)
-    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0));
-
-  const engineStart = sorted.find((event) => event.kind === 'ENGINE_START');
-  if (!engineStart) return null;
-  const engineStartMs = eventTime(engineStart.timestamp);
-  if (engineStartMs == null) return null;
-
-  const touchdown = sorted.find((event) => event.kind === 'TOUCHDOWN');
-  const touchdownMs = eventTime(touchdown?.timestamp);
-  if (touchdownMs == null) return null;
-
-  const shutdownAfterTouchdown = sorted
-    .filter((event) => event.kind === 'ENGINE_SHUTDOWN' && (eventTime(event.timestamp) ?? -1) >= touchdownMs)
-    .pop();
-  const shutdownMs = eventTime(shutdownAfterTouchdown?.timestamp);
-  if (shutdownMs == null || shutdownMs < engineStartMs) return null;
-
-  return Math.round((shutdownMs - engineStartMs) / 1000);
-}
-
-function formatVamsysTimestamp(input: string | null | undefined): string | null {
-  if (!input) return null;
-  const date = new Date(input);
-  if (Number.isNaN(date.getTime())) return null;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
-}
-
-function pickPrimaryLandingRate(events: FlightEvent[], fallbackLandingVs: number | null): number | null {
-  const touchdown = [...events]
-    .filter((event) => event.kind === 'TOUCHDOWN' && eventTime(event.timestamp) != null)
-    .sort((a, b) => (eventTime(a.timestamp) ?? 0) - (eventTime(b.timestamp) ?? 0))[0];
-
-  if (touchdown) {
-    const payload = touchdown.payload as Record<string, unknown>;
-    const value = toNumeric(payload.vertical_speed_fpm);
-    if (value != null) return Math.round(value);
-  }
-
-  if (typeof fallbackLandingVs === 'number' && Number.isFinite(fallbackLandingVs)) {
-    return Math.round(fallbackLandingVs);
-  }
-
-  return null;
-}
-
-function buildVamsysPirepDataFromEvents(
-  flightData: FlightData,
-  events: FlightEvent[],
-  selectedRegistration: string | null
-) {
-  const takeoffs = events
-    .filter((event) => event.kind === 'LIFTOFF')
-    .map((event) => ({ time: formatVamsysTimestamp(event.timestamp) }))
-    .filter((row): row is { time: string } => Boolean(row.time));
-
-  const touchdowns = events
-    .filter((event) => event.kind === 'TOUCHDOWN')
-    .map((event) => {
-      const payload = event.payload as Record<string, unknown>;
-      return {
-        time: formatVamsysTimestamp(event.timestamp),
-        rate: payload.vertical_speed_fpm != null ? String(Math.round(Number(payload.vertical_speed_fpm))) : '',
-        pitch: payload.pitch_degrees != null ? String(Math.round(Number(payload.pitch_degrees))) : '',
-        speed: payload.ground_speed_kts != null ? String(Math.round(Number(payload.ground_speed_kts))) : '',
-        gear: 'down',
-      };
-    })
-    .filter((row): row is { time: string; rate: string; pitch: string; speed: string; gear: string } => Boolean(row.time));
-
-  const landings = events
-    .filter((event) => event.kind === 'LANDED')
-    .map((event) => {
-      const payload = event.payload as Record<string, unknown>;
-      return {
-        time: formatVamsysTimestamp(event.timestamp),
-        fuel: payload.fuel_remaining_lbs != null ? String(Math.round(Number(payload.fuel_remaining_lbs))) : '',
-        fuel_unit: 'lbs',
-      };
-    })
-    .filter((row): row is { time: string; fuel: string; fuel_unit: string } => Boolean(row.time));
-
-  const engines = events
-    .filter((event) => event.kind === 'ENGINE_START' || event.kind === 'ENGINE_SHUTDOWN')
-    .map((event) => {
-      const payload = event.payload as Record<string, unknown>;
-      return {
-        time: formatVamsysTimestamp(event.timestamp),
-        engine: payload.engine_index != null ? String(payload.engine_index) : '',
-        status: event.kind === 'ENGINE_START' ? 'on' : 'off',
-      };
-    })
-    .filter((row): row is { time: string; engine: string; status: string } => Boolean(row.time));
-
-  const pauses = events
-    .filter((event) => event.kind === 'PAUSE' || event.kind === 'UNPAUSE')
-    .map((event) => ({
-      time: formatVamsysTimestamp(event.timestamp),
-      action: event.kind === 'PAUSE' ? 'paused' : 'unpaused',
-    }))
-    .filter((row): row is { time: string; action: string } => Boolean(row.time));
-
-  const flapChanges = events
-    .filter((event) => event.kind === 'FLAPS_CHANGED')
-    .map((event) => {
-      const payload = event.payload as Record<string, unknown>;
-      return {
-        time: formatVamsysTimestamp(event.timestamp),
-        level: payload.flaps_index != null ? String(payload.flaps_index) : '',
-      };
-    })
-    .filter((row): row is { time: string; level: string } => Boolean(row.time));
-
-  const baseTime = formatVamsysTimestamp(flightData.scheduled_off || new Date().toISOString());
-  const simulators = baseTime
-    ? [{ time: baseTime, simulator: flightData.environment.simulator || '' }]
-    : [];
-  const aircrafts = baseTime
-    ? [
-        {
-          time: baseTime,
-          name: flightData.environment.aircraft_title || flightData.environment.aircraft_type || selectedRegistration || flightData.aircraft_icao || '',
-        },
-      ]
-    : [];
-
-  return {
-    takeoffs,
-    touchdowns,
-    landings,
-    engines,
-    pauses,
-    flap_changes: flapChanges,
-    simulators,
-    aircrafts,
-    scores: [] as Array<{ name: string; points: number }>,
-    bonus_scores: [] as Array<{ name: string; points: number }>,
-  };
-}
-
-function resolvePirepFlightDistance(flightData: FlightData, dispatch: DispatchedFlight | null) {
-  const reportedDistance = toNumeric(flightData.distance);
-  if (reportedDistance != null && reportedDistance > 1) {
-    return Math.round(reportedDistance);
-  }
-
-  const reports = flightData.position_reports ?? [];
-  let trackDistanceNm = 0;
-  let previous: { lat: number; lon: number } | null = null;
-  for (const report of reports) {
-    const latitude = toNumeric(report.latitude);
-    const longitude = toNumeric(report.longitude);
-    if (latitude == null || longitude == null) continue;
-    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
-    const current = { lat: latitude, lon: longitude };
-    if (previous) trackDistanceNm += haversineDistanceNm(previous, current);
-    previous = current;
-  }
-  if (trackDistanceNm > 1) return Math.round(trackDistanceNm);
-
-  const dispatchDistance = toNumeric(dispatch?.distanceNm);
-  if (dispatchDistance != null && dispatchDistance > 0) {
-    return Math.round(dispatchDistance);
-  }
-
-  return reportedDistance != null && reportedDistance > 0 ? Math.round(reportedDistance) : null;
-}
-
-function buildVamsysPirepPayload(params: {
-  flightData: FlightData;
-  events: FlightEvent[];
-  pilot: PublicPilot | null;
-  dispatch: DispatchedFlight | null;
-}) {
-  const { flightData, events, pilot, dispatch } = params;
-  const callsign = dispatch?.selectedFlight.callsign || flightData.flight_number || null;
-  const flightNumber = flightData.flight_number || dispatch?.selectedFlight.flightNumber || null;
-  const departureIcao = (flightData.departure_icao || dispatch?.departureIcao || '').toUpperCase() || null;
-  const arrivalIcao = (flightData.arrival_icao || dispatch?.arrivalIcao || '').toUpperCase() || null;
-  const selectedRegistration = dispatch?.selectedRegistration || null;
-  const aircraftType = dispatch?.selectedAircraftType || flightData.environment.aircraft_type || flightData.aircraft_icao || null;
-  const plannedRoute = dispatch?.route?.trim() || null;
-  const airborneSeconds = computeAirborneSeconds(events);
-  const blockSeconds = computeBlockSeconds(events);
-  const primaryLandingRate = pickPrimaryLandingRate(events, flightData.landing_vs);
-  const nowIso = new Date().toISOString();
-  const flightDistance = resolvePirepFlightDistance(flightData, dispatch);
-
-  return {
-    id: null,
-    airline_id: pilot?.airline_id ?? null,
-    pilot_id: pilot?.source_pilot_id ?? pilot?.id ?? null,
-    user_id: pilot?.user_id ?? null,
-    username: pilot?.username ?? null,
-    booking_id: dispatch?.dispatchId ?? null,
-    route_id: null,
-    departure_airport_id: null,
-    arrival_airport_id: null,
-    aircraft_id: null,
-    fleet_id: null,
-    livery_id: null,
-    callsign,
-    flight_number: flightNumber,
-    status: 'accepted',
-    type: dispatch ? 'scheduled' : 'manual',
-    need_reply: false,
-    route: plannedRoute,
-    pilot_route: plannedRoute,
-    landing_rate: primaryLandingRate,
-    landing_g: flightData.landing_g ?? null,
-    flight_distance: flightDistance,
-    flight_distance_nm: flightDistance,
-    flight_length: airborneSeconds,
-    block_length: blockSeconds,
-    credited_time: blockSeconds,
-    fuel_used: Number.isFinite(flightData.fuel_used) ? Math.round(flightData.fuel_used) : null,
-    points: 0,
-    bonus_sum: 0,
-    booking_type: dispatch ? 'scheduled' : 'manual',
-    network: dispatch?.network ?? 'Offline',
-    internal_note: null,
-    simulator_version: flightData.environment.simulator_version || flightData.environment.simulator || null,
-    acars_version: 'CialloACARS',
-    departure_icao: departureIcao,
-    arrival_icao: arrivalIcao,
-    departure_airport: departureIcao ? { icao: departureIcao } : null,
-    arrival_airport: arrivalIcao ? { icao: arrivalIcao } : null,
-    aircraft_type: aircraftType,
-    registration: selectedRegistration,
-    aircraft: {
-      registration: selectedRegistration,
-      icao: aircraftType,
-      name: flightData.environment.aircraft_title || null,
-    },
-    off_blocks_time: formatVamsysTimestamp(flightData.actual_off),
-    departure_time: formatVamsysTimestamp(flightData.actual_off),
-    landing_time: formatVamsysTimestamp(flightData.actual_on),
-    on_blocks_time: formatVamsysTimestamp(flightData.actual_in),
-    created_at: formatVamsysTimestamp(flightData.actual_in || flightData.actual_on || nowIso),
-    updated_at: formatVamsysTimestamp(nowIso),
-    position_reports: flightData.position_reports ?? [],
-    events: flightData.events ?? events ?? [],
-    log: (flightData.events ?? events ?? []).map((event) => ({
-      kind: event.kind,
-      description: event.description,
-      timestamp: event.timestamp,
-      payload: event.payload,
-    })),
-    pirep_data: buildVamsysPirepDataFromEvents(flightData, events, selectedRegistration),
-    dispatch_id: dispatch?.dispatchId ?? null,
-  };
 }
 
 function formatDuration(totalSeconds: number | null): string {
@@ -1772,19 +1309,6 @@ const REPORT_LABEL_CLASS = 'text-[9px] uppercase tracking-[0.16em] text-[#888888
 const REPORT_SECTION_LABEL_CLASS = 'text-[10px] uppercase tracking-[0.2em] text-[#888888]';
 const REPORT_VALUE_CLASS = 'font-mono text-[#FEFEFE]';
 
-function haversineDistanceNm(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
-  const earthRadiusNm = 3440.065;
-  const toRad = (value: number) => (value * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLon = toRad(b.lon - a.lon);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * earthRadiusNm * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 function buildMockMetar(icao: string, variant: 'dep' | 'arr'): string {
   const upper = (icao || '----').toUpperCase();
   const samples =
@@ -1794,16 +1318,6 @@ function buildMockMetar(icao: string, variant: 'dep' | 'arr'): string {
   const picked = samples[(upper.charCodeAt(0) + upper.charCodeAt(1)) % samples.length];
   return `${upper} ${new Date().toISOString().slice(8, 10)}${new Date().toISOString().slice(11, 13)}00Z ${picked}`;
 }
-
-type ApiProxyResponse = {
-  status: number;
-  body: string;
-};
-
-type MetarHighlight = {
-  label: string;
-  value: string;
-};
 
 function WeatherSummaryBlock({ label, icao, items }: { label: string; icao: string; items: MetarHighlight[] }) {
   return (
@@ -1832,58 +1346,6 @@ type AirportMetarState = {
   error: string | null;
 };
 
-function isTauriRuntime() {
-  if (typeof window === 'undefined') return false;
-  return '__TAURI_INTERNALS__' in window;
-}
-
-async function requestTextFromUrl(url: string): Promise<string> {
-  const headers = { Accept: 'text/plain' };
-
-  try {
-    const response = await fetch(url, { method: 'GET', headers });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${text || 'Request failed'}`);
-    return text;
-  } catch (error) {
-    if (!isTauriRuntime()) throw error;
-
-    const proxy = await invoke<ApiProxyResponse>('api_request', {
-      method: 'GET',
-      url,
-      headers,
-      body: null,
-    });
-
-    if (proxy.status < 200 || proxy.status >= 300) {
-      throw new Error(`HTTP ${proxy.status}: ${proxy.body || 'Request failed'}`);
-    }
-
-    return proxy.body;
-  }
-}
-
-async function fetchMetarByIcao(icao: string): Promise<string | null> {
-  const code = icao.trim().toUpperCase();
-  if (code.length !== 4 || code === '----') return null;
-  const text = await requestTextFromUrl(`https://aviationweather.gov/api/data/metar?ids=${encodeURIComponent(code)}`);
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return null;
-  return (lines.find((line) => line.toUpperCase().startsWith(code)) ?? lines[0]).replace(/\s+/g, ' ').trim();
-}
-
-function parseMetarVisibility(token: string | undefined): string | null {
-  if (!token) return null;
-  const upper = token.toUpperCase();
-  if (upper === '9999') return '10 km+';
-  if (/^\d{4}$/.test(upper)) return `${Number(upper) / 1000} km`;
-  if (/^\d+(?:\/\d+)?SM$/.test(upper)) return upper.replace('SM', ' sm');
-  return null;
-}
-
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, '&amp;')
@@ -1891,253 +1353,6 @@ function escapeHtml(value: string) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
-}
-
-function normalizeAirportMapRecords(records: AirportMapApiRecord[] | null | undefined): AirportMapPoint[] {
-  if (!Array.isArray(records)) return [];
-  const airports: AirportMapPoint[] = [];
-  const seen = new Set<string>();
-
-  for (const record of records) {
-    const icaoSource = record.icao ?? record.icao_code;
-    const iataSource = record.iata ?? record.iata_code;
-    const icao = typeof icaoSource === 'string' ? icaoSource.trim().toUpperCase() : '';
-    if (icao.length !== 4 || seen.has(icao)) continue;
-    const latitude = toNumeric(record.lat ?? record.latitude);
-    const longitude = toNumeric(record.lon ?? record.longitude);
-    if (latitude == null || longitude == null) continue;
-    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
-    seen.add(icao);
-    airports.push({
-      icao,
-      iata: typeof iataSource === 'string' && iataSource.trim() ? iataSource.trim().toUpperCase() : null,
-      name: typeof record.name === 'string' && record.name.trim() ? record.name.trim() : null,
-      latitude,
-      longitude,
-      isBase: record.base === true || record.is_base === true,
-      category: typeof record.category === 'string' && record.category.trim() ? record.category.trim() : null,
-      updatedAt: typeof record.updated_at === 'string' && record.updated_at.trim() ? record.updated_at.trim() : null,
-    });
-  }
-
-  return airports;
-}
-
-function createAirportChartIcon(L: LeafletModule, airport: AirportMapPoint) {
-  return L.divIcon({
-    className: 'airport-chart-marker-shell',
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
-    html: `<span class="airport-chart-marker${airport.isBase ? ' is-base' : ''}" aria-hidden="true"><span class="airport-chart-marker-runway"></span></span>`,
-  });
-}
-
-function airportDisplayPriority(airport: AirportMapPoint) {
-  let score = airport.isBase ? 120 : 0;
-  if (airport.category === 'large_airport') score += 40;
-  else if (airport.category === 'medium_airport') score += 24;
-  if (airport.iata) score += 18;
-  if (airport.name) score += 8;
-  if (airport.icao.startsWith('Z')) score += 3;
-  return score;
-}
-
-function pickVisibleAirportPoints(
-  airports: AirportMapPoint[],
-  map: import('leaflet').Map,
-  L: LeafletModule,
-  zoom: number
-) {
-  const bounds = map.getBounds().pad(0.12);
-  const inView = airports.filter((airport) => bounds.contains(L.latLng(airport.latitude, airport.longitude)));
-  const maxCount = airportLayerMaxCountForZoom(zoom);
-  const gridSize = airportLayerGridSizeForZoom(zoom);
-
-  if (gridSize <= 0) {
-    return inView.sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left)).slice(0, maxCount);
-  }
-
-  const cells = new Map<string, AirportMapPoint>();
-  for (const airport of inView) {
-    const point = map.latLngToContainerPoint([airport.latitude, airport.longitude]);
-    const key = `${Math.floor(point.x / gridSize)}:${Math.floor(point.y / gridSize)}`;
-    const current = cells.get(key);
-    if (!current || airportDisplayPriority(airport) > airportDisplayPriority(current)) {
-      cells.set(key, airport);
-    }
-  }
-
-  return Array.from(cells.values())
-    .sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left))
-    .slice(0, maxCount);
-}
-
-function readCachedAirportMapIndex(): { data: AirportMapApiRecord[]; etag: string | null } | null {
-  try {
-    const raw = localStorage.getItem(AIRPORT_MAP_INDEX_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AirportMapApiResponse;
-    if (!Array.isArray(parsed.data)) return null;
-    return {
-      data: parsed.data,
-      etag: localStorage.getItem(AIRPORT_MAP_INDEX_ETAG_KEY),
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function fetchAirportMapIndex(): Promise<AirportMapPoint[]> {
-  const cached = readCachedAirportMapIndex();
-  const headers: HeadersInit = { Accept: 'application/json' };
-  if (cached?.etag) headers['If-None-Match'] = cached.etag;
-
-  try {
-    const response = await fetch(`${API_BASE_URL}/api/airports/map-index`, { headers });
-    if (response.status === 304 && cached) {
-      return normalizeAirportMapRecords(cached.data);
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const payload = (await response.json()) as AirportMapApiResponse;
-    const etag = response.headers.get('ETag');
-    try {
-      localStorage.setItem(AIRPORT_MAP_INDEX_CACHE_KEY, JSON.stringify(payload));
-      if (etag) localStorage.setItem(AIRPORT_MAP_INDEX_ETAG_KEY, etag);
-    } catch {
-      // Cache is best-effort; rendering should continue without it.
-    }
-    return normalizeAirportMapRecords(payload.data);
-  } catch (error) {
-    if (cached) return normalizeAirportMapRecords(cached.data);
-    try {
-      const payload = await apiRequest<AirportMapApiResponse>('/api/airports/map-index', { method: 'GET' });
-      try {
-        localStorage.setItem(AIRPORT_MAP_INDEX_CACHE_KEY, JSON.stringify(payload));
-      } catch {
-        // Cache is best-effort; rendering should continue without it.
-      }
-      return normalizeAirportMapRecords(payload.data);
-    } catch {
-      throw error;
-    }
-  }
-}
-
-function normalizeLongitude(longitude: number) {
-  return ((((longitude + 180) % 360) + 360) % 360) - 180;
-}
-
-function buildAirportMapBbox(map: import('leaflet').Map) {
-  const bounds = map.getBounds().pad(0.18);
-  const south = Math.max(-90, bounds.getSouth());
-  const north = Math.min(90, bounds.getNorth());
-  const westRaw = bounds.getWest();
-  const eastRaw = bounds.getEast();
-
-  if (eastRaw - westRaw >= 360) return [-180, south, 180, north];
-  return [normalizeLongitude(westRaw), south, normalizeLongitude(eastRaw), north];
-}
-
-async function fetchAirportMapBbox(map: import('leaflet').Map, signal?: AbortSignal): Promise<AirportMapPoint[]> {
-  const bbox = buildAirportMapBbox(map);
-  const params = new URLSearchParams({
-    bbox: bbox.map((value) => value.toFixed(5)).join(','),
-    zoom: String(Math.round(map.getZoom())),
-    limit: String(AIRPORT_MAP_BBOX_LIMIT),
-  });
-  const response = await apiRequest<AirportMapApiResponse>(`/api/airports/map?${params.toString()}`, {
-    method: 'GET',
-    signal,
-  });
-  return normalizeAirportMapRecords(response.data);
-}
-
-function parseMetarClouds(tokens: string[]) {
-  const labels: Record<string, string> = {
-    FEW: '少云',
-    SCT: '疏云',
-    BKN: '多云',
-    OVC: '阴天',
-    VV: '垂直能见度',
-  };
-  const clouds = tokens.filter((token) => /^(FEW|SCT|BKN|OVC|VV)\d{3}/.test(token.toUpperCase()));
-  if (clouds.length === 0) return null;
-  return clouds
-    .slice(0, 2)
-    .map((token) => {
-      const upper = token.toUpperCase();
-      const prefix = upper.startsWith('VV') ? 'VV' : upper.slice(0, 3);
-      const height = Number(upper.slice(prefix.length, prefix.length + 3)) * 100;
-      return Number.isFinite(height) ? `${labels[prefix] ?? prefix} ${height.toLocaleString('zh-CN')} ft` : labels[prefix] ?? prefix;
-    })
-    .join(' / ');
-}
-
-function parseMetarWeather(tokens: string[]) {
-  const weatherCodes: Array<[string, string]> = [
-    ['TS', '雷暴'],
-    ['RA', '雨'],
-    ['DZ', '毛毛雨'],
-    ['SN', '雪'],
-    ['SH', '阵性降水'],
-    ['FZ', '冻降水'],
-    ['FG', '雾'],
-    ['BR', '轻雾'],
-    ['HZ', '霾'],
-  ];
-  const matched = weatherCodes
-    .filter(([code]) => tokens.some((token) => token.toUpperCase().includes(code)))
-    .map(([, label]) => label);
-  return matched.length > 0 ? matched.slice(0, 3).join(' / ') : '无显著天气';
-}
-
-function parseMetarWind(tokens: string[]) {
-  const token = tokens.find((item) => /^(VRB|\d{3})\d{2,3}(G\d{2,3})?(KT|MPS)$/.test(item.toUpperCase()));
-  if (!token) return null;
-  const match = token.toUpperCase().match(/^(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS)$/);
-  if (!match) return token.toUpperCase();
-  const direction = match[1] === 'VRB' ? 'VRB' : `${match[1]}°`;
-  const unit = match[5] === 'MPS' ? 'm/s' : 'kt';
-  const gust = match[4] ? ` G${Number(match[4])}` : '';
-  return `${direction} ${Number(match[2])}${gust} ${unit}`;
-}
-
-function parseMetarQnh(tokens: string[]) {
-  const qnh = tokens.find((token) => /^Q\d{4}$/.test(token.toUpperCase()));
-  if (qnh) return `${qnh.slice(1)} hPa`;
-  const altimeter = tokens.find((token) => /^A\d{4}$/.test(token.toUpperCase()));
-  if (altimeter) return `${altimeter.slice(1)} inHg`;
-  return null;
-}
-
-function extractMetarHighlights(rawMetar: string | null): MetarHighlight[] {
-  if (!rawMetar) return [];
-  const tokens = rawMetar.replace(/=/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-  const visibility = parseMetarVisibility(tokens.find((token) => /^\d{4}$/.test(token) || /SM$/i.test(token)));
-  const items: MetarHighlight[] = [];
-  const wind = parseMetarWind(tokens);
-  const weather = parseMetarWeather(tokens);
-  const clouds = parseMetarClouds(tokens);
-  const qnh = parseMetarQnh(tokens);
-
-  if (wind) items.push({ label: '风', value: wind });
-  if (visibility) items.push({ label: '能见度', value: visibility });
-  if (clouds) items.push({ label: '云量', value: clouds });
-  if (weather) items.push({ label: '天气', value: weather });
-  if (qnh) items.push({ label: '修压', value: qnh });
-  return items;
-}
-
-function extractWeatherSummary(rawMetar: string | null, runway?: string): MetarHighlight[] {
-  const base = extractMetarHighlights(rawMetar);
-  const pick = (label: string, fallback: string) => base.find((item) => item.label === label)?.value || fallback;
-  return [
-    { label: '风', value: pick('风', '--') },
-    { label: '修压', value: pick('修压', '--') },
-    { label: '天气', value: pick('天气', '--') },
-    { label: '跑道', value: runway?.trim() ? runway.trim().toUpperCase() : '--' },
-  ];
 }
 
 type AirportLookupApiResponse = {

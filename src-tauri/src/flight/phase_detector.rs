@@ -50,6 +50,20 @@ impl PhaseDetector {
         self.current_phase
     }
 
+    pub fn update_planned_cruise_altitude(&mut self, planned_cruise_altitude: f64) {
+        self.planned_cruise_altitude = planned_cruise_altitude;
+        self.reset_level_capture_tracking();
+        self.cruise_altitude = None;
+    }
+
+    pub fn force_cruising(&mut self, cruise_altitude: f64) {
+        self.current_phase = FlightPhase::Cruising;
+        self.reset_level_capture_tracking();
+        self.reset_step_climb_detection();
+        self.reset_approach_tracking();
+        self.cruise_altitude = Some(cruise_altitude);
+    }
+
     pub fn update(&mut self, data: &AircraftData) -> Option<FlightPhase> {
         let next = self.next_phase(data);
         if next != self.current_phase {

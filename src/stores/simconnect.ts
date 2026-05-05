@@ -11,7 +11,8 @@ let lastAircraftDataAt = 0;
 let lastSilentReconnectAt = 0;
 
 const AIRCRAFT_DATA_GRACE_MS = 6000;
-const AIRCRAFT_DATA_STALE_MS = 8000;
+const AIRCRAFT_DATA_UI_STALE_MS = 3000;
+const AIRCRAFT_DATA_STALE_MS = 5000;
 const SILENT_RECONNECT_COOLDOWN_MS = 12000;
 
 interface SimConnectStore {
@@ -116,8 +117,13 @@ export const useSimConnectStore = create<SimConnectStore>((set) => ({
         const now = Date.now();
         const connectedLongEnough = connectedSince > 0 && now - connectedSince > AIRCRAFT_DATA_GRACE_MS;
         const hasNeverReceivedData = !nextState.aircraftData && lastAircraftDataAt === 0;
+        const uiDataStale = lastAircraftDataAt > 0 && now - lastAircraftDataAt > AIRCRAFT_DATA_UI_STALE_MS;
         const dataStale = lastAircraftDataAt > 0 && now - lastAircraftDataAt > AIRCRAFT_DATA_STALE_MS;
         const canRetry = now - lastSilentReconnectAt > SILENT_RECONNECT_COOLDOWN_MS;
+
+        if (uiDataStale && nextState.aircraftData) {
+          set({ aircraftData: null });
+        }
 
         if (connectedLongEnough && canRetry && (hasNeverReceivedData || dataStale)) {
           lastSilentReconnectAt = now;

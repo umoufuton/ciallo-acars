@@ -5,7 +5,9 @@ use uuid::Uuid;
 use crate::models::{
     aircraft_data::AircraftData,
     flight::{Flight, NetworkType},
-    flight_event::{EventKind, EventPayload, FlightEvent, LandingRateEstimate, LandingTelemetrySample},
+    flight_event::{
+        EventKind, EventPayload, FlightEvent, LandingRateEstimate, LandingTelemetrySample,
+    },
     flight_phase::FlightPhase,
     position_report::PositionReport,
 };
@@ -132,6 +134,73 @@ impl FlightTracker {
         payload: EventPayload,
     ) -> FlightEvent {
         FlightEvent::new(kind, description, Utc::now(), payload)
+    }
+
+    pub fn update_planned_cruise_altitude(
+        &mut self,
+        planned_cruise_altitude: f64,
+    ) -> Result<FlightEvent, String> {
+        if !matches!(
+            self.flight.phase,
+            FlightPhase::Preflight
+                | FlightPhase::PushingBack
+                | FlightPhase::TaxiingOut
+                | FlightPhase::TakingOff
+                | FlightPhase::Climbing
+        ) {
+            return Err(format!(
+                "Planned cruise altitude is locked after reaching {:?}",
+                self.flight.phase
+            ));
+        }
+
+        if !planned_cruise_altitude.is_finite() || planned_cruise_altitude <= 0.0 {
+            return Err("Invalid planned cruise altitude".into());
+        }
+
+        let previous = self.flight.planned_cruise_altitude;
+        self.flight.planned_cruise_altitude = planned_cruise_altitude;
+        self.phase_detector
+            .update_planned_cruise_altitude(planned_cruise_altitude);
+
+        let event = Self::event(
+            EventKind::PlannedCruiseAltitudeChanged,
+            format!(
+                "Planned cruise altitude updated from FL{:.0} to FL{:.0}.",
+                previous / 100.0,
+                planned_cruise_altitude / 100.0
+            ),
+            EventPayload::PlannedCruiseAltitudeChanged {
+                previous_planned_cruise_altitude: previous,
+                planned_cruise_altitude,
+            },
+        );
+        self.flight.events.push(event.clone());
+        Ok(event)
+    }
+
+    pub fn force_cruising(&mut self) -> FlightEvent {
+        let from = self.flight.phase;
+        let to = FlightPhase::Cruising;
+        let cruise_altitude = if self.flight.planned_cruise_altitude.is_finite()
+            && self.flight.planned_cruise_altitude > 0.0
+        {
+            self.flight.planned_cruise_altitude
+        } else {
+            self.flight.max_altitude.max(0.0)
+        };
+
+        self.flight.phase = to;
+        self.flight.cruise_altitude = cruise_altitude;
+        self.phase_detector.force_cruising(cruise_altitude);
+
+        let event = Self::event(
+            EventKind::PhaseChange,
+            phase_change_description(from, to),
+            EventPayload::PhaseChange { from, to },
+        );
+        self.flight.events.push(event.clone());
+        event
     }
 
     fn record_landing_telemetry(&mut self, data: &AircraftData) {
@@ -858,8 +927,8 @@ impl FlightTracker {
                 self.paused_flags = None;
                 return Vec::new();
             };
-            let duration_secs = ((Utc::now() - paused_since).num_milliseconds() as f64 / 1000.0)
-                .max(0.0);
+            let duration_secs =
+                ((Utc::now() - paused_since).num_milliseconds() as f64 / 1000.0).max(0.0);
             let paused_flags = self.paused_flags.take().unwrap_or(PAUSE_STATE_FLAG_PAUSE);
             if duration_secs < MIN_LOGGED_PAUSE_DURATION_SECS {
                 return Vec::new();

@@ -38,6 +38,7 @@ pub enum EventKind {
     SpoilersRetracted,
     ReverseDeployed,
     ReverseStowed,
+    PlannedCruiseAltitudeChanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,5 +251,9 @@ pub enum EventPayload {
         max_reverse_percent: f64,
         ground_speed_kts: f64,
         radio_altitude_ft: f64,
+    },
+    PlannedCruiseAltitudeChanged {
+        previous_planned_cruise_altitude: f64,
+        planned_cruise_altitude: f64,
     },
 }

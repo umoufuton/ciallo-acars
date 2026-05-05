@@ -3,7 +3,7 @@
 基础地址：
 
 ```text
-http://47.98.212.205/api
+https://api.virtualcca.org/api
 ```
 
 ---
@@ -217,7 +217,7 @@ GET /api/aircraft/32885
 获取机队列表：
 
 ```ts
-const res = await fetch("http://47.98.212.205/api/fleets?typeCode=B77W");
+const res = await fetch(`${API_BASE_URL}/api/fleets?typeCode=B77W`);
 const json = await res.json();
 console.log(json.data);
 ```
@@ -225,7 +225,7 @@ console.log(json.data);
 按注册号获取飞机：
 
 ```ts
-const res = await fetch("http://47.98.212.205/api/aircraft/B-8490");
+const res = await fetch(`${API_BASE_URL}/api/aircraft/B-8490`);
 const json = await res.json();
 console.log(json.data);
 ```
@@ -233,7 +233,7 @@ console.log(json.data);
 按机队筛飞机：
 
 ```ts
-const res = await fetch("http://47.98.212.205/api/aircraft?sourceFleetId=8855&limit=100");
+const res = await fetch(`${API_BASE_URL}/api/aircraft?sourceFleetId=8855&limit=100`);
 const json = await res.json();
 console.log(json.data);
 ```

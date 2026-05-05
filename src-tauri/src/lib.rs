@@ -501,6 +501,39 @@ fn debug_force_arriving(
 }
 
 #[tauri::command]
+fn debug_force_cruising(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let mut tracker = state.flight_tracker.lock();
+    let tracker = tracker
+        .as_mut()
+        .ok_or_else(|| "No flight in progress".to_string())?;
+
+    let event = tracker.force_cruising();
+    let _ = app_handle.emit("flight-event", &event);
+
+    serde_json::to_value(&tracker.flight).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn update_planned_cruise_altitude(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    planned_cruise_altitude: f64,
+) -> Result<serde_json::Value, String> {
+    let mut tracker = state.flight_tracker.lock();
+    let tracker = tracker
+        .as_mut()
+        .ok_or_else(|| "No flight in progress".to_string())?;
+
+    let event = tracker.update_planned_cruise_altitude(planned_cruise_altitude)?;
+    let _ = app_handle.emit("flight-event", &event);
+
+    serde_json::to_value(&tracker.flight).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 async fn lookup_airport(code: String) -> Result<Option<AirportLookupData>, String> {
     let url = format!(
         "{}/airports/{}",
@@ -978,6 +1011,8 @@ pub fn run() {
             stop_flight,
             get_flight_status,
             debug_force_arriving,
+            debug_force_cruising,
+            update_planned_cruise_altitude,
             lookup_airport,
             lookup_airport_by_location_id,
             lookup_route_base_info,

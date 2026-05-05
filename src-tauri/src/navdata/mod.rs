@@ -502,7 +502,9 @@ pub fn navdata_status(app_handle: tauri::AppHandle) -> Result<NavdataStatus, Str
 }
 
 #[tauri::command]
-pub fn navdata_delete_index(app_handle: tauri::AppHandle) -> Result<NavdataDeleteIndexResult, String> {
+pub fn navdata_delete_index(
+    app_handle: tauri::AppHandle,
+) -> Result<NavdataDeleteIndexResult, String> {
     let _write_guard = navdata_write_lock()
         .lock()
         .map_err(|_| "Navdata write lock is poisoned.".to_string())?;

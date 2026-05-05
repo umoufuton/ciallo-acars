@@ -226,8 +226,7 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
     .reverse()
     .find((event) => {
       const kind = event.kind?.toUpperCase();
-      const payload = readObject(event.payload);
-      return (kind === 'TOUCHDOWN' || kind === 'BOUNCE') && Array.isArray(payload?.landing_telemetry);
+      return kind === 'TOUCHDOWN' || kind === 'BOUNCE';
     });
   if (!touchdownEvent) return null;
 
@@ -244,6 +243,7 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
   const touchdownTelemetry = Array.isArray(touchdownPayload?.landing_telemetry) ? touchdownPayload.landing_telemetry : [];
   const landedTelemetry = Array.isArray(landedPayload?.landing_telemetry) ? landedPayload.landing_telemetry : [];
   const rawTelemetry = landedTelemetry.length > touchdownTelemetry.length ? landedTelemetry : touchdownTelemetry;
+  if (rawTelemetry.length < 2) return null;
   const firstGroundSample = rawTelemetry
     .map((item) => readObject(item))
     .filter((item): item is Record<string, unknown> => Boolean(item))
@@ -874,6 +874,7 @@ function ReadonlyFlightReport(props: {
                     }}
                   />
                   <ReferenceLine
+                    yAxisId="left"
                     x={0}
                     stroke="#FF6363"
                     strokeOpacity={0.78}
