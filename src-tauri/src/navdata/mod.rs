@@ -7,11 +7,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use tauri::Manager;
 
 const NAVDATA_SCHEMA_VERSION: &str = "8";
 const MAX_PARSE_FILE_BYTES: u64 = 80 * 1024 * 1024;
 const MAX_UNSUPPORTED_DCT_DISTANCE_NM: f64 = 2_200.0;
+const NAVDATA_SQLITE_BUSY_TIMEOUT_MS: u64 = 250;
+
+static NAVDATA_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +103,15 @@ pub struct NavdataIndexResult {
     database_path: String,
     indexed_at: String,
     counts: NavdataIndexCounts,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavdataDeleteIndexResult {
+    deleted: bool,
+    database_path: String,
+    removed_files: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -432,26 +446,21 @@ struct BackendAirportMapResponse {
 #[tauri::command]
 pub fn navdata_status(app_handle: tauri::AppHandle) -> Result<NavdataStatus, String> {
     let db_path = navdata_db_path(&app_handle)?;
+    let Ok(_status_guard) = navdata_write_lock().try_lock() else {
+        return Ok(navdata_unavailable_status(
+            &db_path,
+            "Navdata index is currently being built. Status will refresh after the build completes.",
+        ));
+    };
+
     if !db_path.exists() {
-        return Ok(NavdataStatus {
-            available: false,
-            source: NavdataSourceKind::None,
-            cycle: None,
-            packages_path: None,
-            indexed_at: None,
-            database_path: db_path.display().to_string(),
-            source_package: None,
-            schema_version: None,
-            airports: 0,
-            waypoints: 0,
-            navaids: 0,
-            airways: 0,
-            warnings: vec!["Navdata index has not been built yet.".to_string()],
-        });
+        return Ok(navdata_unavailable_status(
+            &db_path,
+            "Navdata index has not been built yet.",
+        ));
     }
 
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let source = meta_get(&conn, "source")
@@ -488,6 +497,54 @@ pub fn navdata_status(app_handle: tauri::AppHandle) -> Result<NavdataStatus, Str
         waypoints,
         navaids,
         airways,
+        warnings,
+    })
+}
+
+#[tauri::command]
+pub fn navdata_delete_index(app_handle: tauri::AppHandle) -> Result<NavdataDeleteIndexResult, String> {
+    let _write_guard = navdata_write_lock()
+        .lock()
+        .map_err(|_| "Navdata write lock is poisoned.".to_string())?;
+    let db_path = navdata_db_path(&app_handle)?;
+    let mut removed_files = Vec::new();
+    let mut warnings = Vec::new();
+
+    for path in [
+        db_path.clone(),
+        db_path.with_file_name(format!(
+            "{}-wal",
+            db_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("navdata.sqlite")
+        )),
+        db_path.with_file_name(format!(
+            "{}-shm",
+            db_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("navdata.sqlite")
+        )),
+    ] {
+        if !path.exists() {
+            continue;
+        }
+
+        match fs::remove_file(&path) {
+            Ok(()) => removed_files.push(path.display().to_string()),
+            Err(err) => warnings.push(format!("Failed to remove {}: {err}", path.display())),
+        }
+    }
+
+    if !warnings.is_empty() {
+        return Err(warnings.join("; "));
+    }
+
+    Ok(NavdataDeleteIndexResult {
+        deleted: !removed_files.is_empty(),
+        database_path: db_path.display().to_string(),
+        removed_files,
         warnings,
     })
 }
@@ -548,6 +605,9 @@ fn navdata_rebuild_index_inner(
     app_handle: tauri::AppHandle,
     packages_path: Option<String>,
 ) -> Result<NavdataIndexResult, String> {
+    let _write_guard = navdata_write_lock()
+        .lock()
+        .map_err(|_| "Navdata write lock is poisoned.".to_string())?;
     let mut warnings = Vec::new();
     let db_path = navdata_db_path(&app_handle)?;
     if let Some(parent) = db_path.parent() {
@@ -579,8 +639,7 @@ fn navdata_rebuild_index_inner(
     packages.sort_by(compare_packages);
     let selected = packages.first().cloned();
 
-    let mut conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let mut conn = open_navdata_connection(&db_path)?;
     rebuild_schema(&conn).map_err(|err| format!("Failed to rebuild navdata schema: {err}"))?;
 
     let indexed_at = Utc::now().to_rfc3339();
@@ -706,8 +765,7 @@ pub fn navdata_search_fix(
     }
 
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let limit = limit.unwrap_or(20).clamp(1, 100);
@@ -821,8 +879,7 @@ pub fn navdata_debug_airway(
 ) -> Result<AirwayDebugResult, String> {
     let name = airway.trim().to_uppercase();
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let edge_count = conn
@@ -908,8 +965,7 @@ pub fn navdata_debug_procedure(
 ) -> Result<ProcedureDebugResult, String> {
     let name = procedure.trim().to_uppercase();
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let procedure_type = conn
@@ -1014,8 +1070,7 @@ fn navdata_list_procedures_inner(
     procedure_type: String,
 ) -> Result<NavdataProcedureListResult, String> {
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
     ensure_navdata_schema_current_for_procedures(&conn)?;
 
@@ -1092,8 +1147,7 @@ pub fn navdata_list_runways(
     airport_icao: String,
 ) -> Result<NavdataRunwayListResult, String> {
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let airport_icao = normalize_route_token(&airport_icao);
@@ -1146,8 +1200,7 @@ pub fn navdata_resolve_route(
     route: String,
 ) -> Result<ResolvedRoute, String> {
     let db_path = navdata_db_path(&app_handle)?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
 
     let source = meta_get(&conn, "source")
@@ -1489,8 +1542,7 @@ pub fn navdata_resolve_structured_route(
     }
 
     let mut result = navdata_resolve_route(app_handle, route_parts.join(" "))?;
-    let conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
     if payload.sid.is_some() || payload.star.is_some() || payload.approach.is_some() {
         ensure_navdata_schema_current_for_procedures(&conn)?;
@@ -1533,8 +1585,10 @@ pub async fn navdata_prefetch_backend_airports(
     };
 
     let db_path = navdata_db_path(&app_handle)?;
-    let mut conn = Connection::open(&db_path)
-        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    let _write_guard = navdata_write_lock()
+        .lock()
+        .map_err(|_| "Navdata write lock is poisoned.".to_string())?;
+    let mut conn = open_navdata_connection(&db_path)?;
     ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
     let tx = conn
         .transaction()
@@ -1719,6 +1773,36 @@ fn navdata_db_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
     path.push("navdata");
     path.push("navdata.sqlite");
     Ok(path)
+}
+
+fn navdata_unavailable_status(db_path: &Path, warning: &str) -> NavdataStatus {
+    NavdataStatus {
+        available: false,
+        source: NavdataSourceKind::None,
+        cycle: None,
+        packages_path: None,
+        indexed_at: None,
+        database_path: db_path.display().to_string(),
+        source_package: None,
+        schema_version: None,
+        airports: 0,
+        waypoints: 0,
+        navaids: 0,
+        airways: 0,
+        warnings: vec![warning.to_string()],
+    }
+}
+
+fn open_navdata_connection(db_path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(db_path)
+        .map_err(|err| format!("Failed to open navdata database: {err}"))?;
+    conn.busy_timeout(Duration::from_millis(NAVDATA_SQLITE_BUSY_TIMEOUT_MS))
+        .map_err(|err| format!("Failed to configure navdata database lock timeout: {err}"))?;
+    Ok(conn)
+}
+
+fn navdata_write_lock() -> &'static Mutex<()> {
+    NAVDATA_WRITE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 #[derive(Debug, Default)]

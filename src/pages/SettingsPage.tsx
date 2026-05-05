@@ -24,19 +24,6 @@ type UpdateCheckState = {
 
 type NavdataSource = 'navigraph' | 'msfs_stock' | 'third_party' | 'none';
 
-type NavdataPackage = {
-  path: string;
-  folderName: string;
-  title?: string | null;
-  creator?: string | null;
-  source: NavdataSource;
-  cycle?: string | null;
-  manifestPath?: string | null;
-  layoutPath?: string | null;
-  supportedFiles: number;
-  unsupportedFiles: number;
-};
-
 type NavdataStatus = {
   available: boolean;
   source: NavdataSource;
@@ -50,13 +37,6 @@ type NavdataStatus = {
   waypoints: number;
   navaids: number;
   airways: number;
-  warnings: string[];
-};
-
-type NavdataScanResult = {
-  packagesPaths: string[];
-  selectedPackagesPath?: string | null;
-  packages: NavdataPackage[];
   warnings: string[];
 };
 
@@ -80,45 +60,11 @@ type NavdataIndexResult = {
   warnings: string[];
 };
 
-type NavdataFixResult = {
-  ident: string;
-  kind: string;
-  region?: string | null;
-  name?: string | null;
-  lat: number;
-  lon: number;
-  source?: string | null;
-  cycle?: string | null;
-};
-
-type NavdataResolvedRoute = {
-  ok: boolean;
-  source: NavdataSource;
-  cycle?: string | null;
-  points: Array<{ ident: string; kind: string; lat: number; lon: number }>;
-  segments: Array<{ kind: string; name?: string | null; from: string; to: string; points: unknown[] }>;
-  warnings: Array<{ code: string; token?: string | null; message: string }>;
-};
-
-type NavdataAirwayDebugResult = {
-  name: string;
-  edgeCount: number;
-  relatedEdges: Array<{ from: string; to: string }>;
-};
-
-type NavdataProcedureDebugResult = {
-  name: string;
-  procedureType?: string | null;
-  pointCount: number;
-  points: Array<{ sequence: number; fixIdent: string; resolved: boolean }>;
-  variants?: Array<{
-    variantKey: string;
-    transitionName?: string | null;
-    runwayIdent?: string | null;
-    routeKind: string;
-    pointCount: number;
-    points: Array<{ sequence: number; fixIdent: string; resolved: boolean }>;
-  }>;
+type NavdataDeleteIndexResult = {
+  deleted: boolean;
+  databasePath: string;
+  removedFiles: string[];
+  warnings: string[];
 };
 
 type NavdataDiagnosticsState = {
@@ -126,23 +72,12 @@ type NavdataDiagnosticsState = {
   action: string | null;
   error: string | null;
   status: NavdataStatus | null;
-  scan: NavdataScanResult | null;
   index: NavdataIndexResult | null;
-  search: NavdataFixResult[] | null;
-  airwayDebug: NavdataAirwayDebugResult | null;
-  procedureDebug: NavdataProcedureDebugResult | null;
-  route: NavdataResolvedRoute | null;
 };
 
 export function SettingsPage() {
   const navigate = useNavigate();
   const logout = useAuthStore((state) => state.logout);
-  const authStatus = useAuthStore((state) => state.status);
-  const token = useAuthStore((state) => state.token);
-  const pilot = useAuthStore((state) => state.pilot);
-  const account = useAuthStore((state) => state.account);
-  const memberships = useAuthStore((state) => state.memberships);
-  const lastAuthDebug = useAuthStore((state) => state.lastAuthDebug);
   const pilotUsername = useAuthStore((state) => state.pilot?.username ?? '');
   const simconnectStatus = useSimConnectStore((state) => state.status);
   const { isTracking, startFlight } = useFlightStore();
@@ -163,23 +98,14 @@ export function SettingsPage() {
   const [simbriefSaved, setSimbriefSaved] = useState(false);
   const [debugMessage, setDebugMessage] = useState<string | null>(null);
   const [debugStarting, setDebugStarting] = useState(false);
+  const [navdataDeleteConfirmOpen, setNavdataDeleteConfirmOpen] = useState(false);
   const [navdataState, setNavdataState] = useState<NavdataDiagnosticsState>({
     loading: false,
     action: null,
     error: null,
     status: null,
-    scan: null,
     index: null,
-    search: null,
-    airwayDebug: null,
-    procedureDebug: null,
-    route: null,
   });
-  const [navdataSearchQuery, setNavdataSearchQuery] = useState('ZBAA');
-  const [navdataAirwayQuery, setNavdataAirwayQuery] = useState('W131');
-  const [navdataAirwayFixes, setNavdataAirwayFixes] = useState('NXD AKDIM');
-  const [navdataProcedureQuery, setNavdataProcedureQuery] = useState('LAM82D');
-  const [navdataRouteText, setNavdataRouteText] = useState('ZBAA DCT SADLI A461 LAMEN DCT ZSPD');
 
   const isDebugPilot = pilotUsername.trim().toUpperCase() === 'CCA0002';
 
@@ -309,20 +235,6 @@ export function SettingsPage() {
     }
   };
 
-  const handleNavdataStatus = async () => {
-    const status = await runNavdataAction('status', () => invoke<NavdataStatus>('navdata_status'));
-    if (status) {
-      setNavdataState((prev) => ({ ...prev, status }));
-    }
-  };
-
-  const handleNavdataScan = async () => {
-    const scan = await runNavdataAction('scan', () => invoke<NavdataScanResult>('navdata_scan'));
-    if (scan) {
-      setNavdataState((prev) => ({ ...prev, scan }));
-    }
-  };
-
   const handleNavdataRebuild = async () => {
     const index = await runNavdataAction('rebuild', () =>
       invoke<NavdataIndexResult>('navdata_rebuild_index', { packagesPath: null }),
@@ -334,53 +246,39 @@ export function SettingsPage() {
     }
   };
 
-  const handleNavdataSearch = async () => {
-    const search = await runNavdataAction('search', () =>
-      invoke<NavdataFixResult[]>('navdata_search_fix', {
-        query: navdataSearchQuery,
-        limit: 20,
-      }),
-    );
-    if (search) {
-      setNavdataState((prev) => ({ ...prev, search }));
+  const handleNavdataStatus = async () => {
+    const status = await runNavdataAction('status', () => invoke<NavdataStatus>('navdata_status'));
+    if (status) {
+      setNavdataState((prev) => ({ ...prev, status }));
     }
   };
 
-  const handleNavdataDebugAirway = async () => {
-    const fixes = navdataAirwayFixes
-      .split(/[,\s]+/)
-      .map((value) => value.trim().toUpperCase())
-      .filter(Boolean);
-    const airwayDebug = await runNavdataAction('airway-debug', () =>
-      invoke<NavdataAirwayDebugResult>('navdata_debug_airway', {
-        airway: navdataAirwayQuery,
-        fixes,
-      }),
+  const handleConfirmNavdataDeleteIndex = async () => {
+    const result = await runNavdataAction('delete-index', () =>
+      invoke<NavdataDeleteIndexResult>('navdata_delete_index'),
     );
-    if (airwayDebug) {
-      setNavdataState((prev) => ({ ...prev, airwayDebug }));
-    }
-  };
-
-  const handleNavdataDebugProcedure = async () => {
-    const procedureDebug = await runNavdataAction('procedure-debug', () =>
-      invoke<NavdataProcedureDebugResult>('navdata_debug_procedure', {
-        procedure: navdataProcedureQuery,
-      }),
-    );
-    if (procedureDebug) {
-      setNavdataState((prev) => ({ ...prev, procedureDebug }));
-    }
-  };
-
-  const handleNavdataResolveRoute = async () => {
-    const route = await runNavdataAction('resolve', () =>
-      invoke<NavdataResolvedRoute>('navdata_resolve_route', {
-        route: navdataRouteText,
-      }),
-    );
-    if (route) {
-      setNavdataState((prev) => ({ ...prev, route }));
+    if (result) {
+      setNavdataDeleteConfirmOpen(false);
+      const status = await invoke<NavdataStatus>('navdata_status').catch(() => null);
+      setNavdataState((prev) => ({
+        ...prev,
+        index: null,
+        status: status ?? {
+          available: false,
+          source: 'none',
+          cycle: null,
+          packagesPath: null,
+          indexedAt: null,
+          databasePath: result.databasePath,
+          sourcePackage: null,
+          schemaVersion: null,
+          airports: 0,
+          waypoints: 0,
+          navaids: 0,
+          airways: 0,
+          warnings: result.deleted ? [] : ['Navdata index was already empty.'],
+        },
+      }));
     }
   };
 
@@ -390,17 +288,6 @@ export function SettingsPage() {
   };
 
   const simbriefDirty = simbriefInput.trim() !== simbriefUsername.trim();
-  const authDebugPayload = useMemo(
-    () => ({
-      status: authStatus,
-      tokenPreview: token ? `${token.slice(0, 18)}...${token.slice(-10)}` : null,
-      account,
-      memberships,
-      pilot,
-      lastAuthDebug,
-    }),
-    [account, authStatus, lastAuthDebug, memberships, pilot, token],
-  );
 
   const parseFlightLevelToFeet = (flightLevelText: string | null | undefined) => {
     const normalized = (flightLevelText || '').trim().toUpperCase();
@@ -440,7 +327,7 @@ export function SettingsPage() {
         // ignore storage failures
       }
       activateAcars();
-      navigate('/acars');
+      navigate('/');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setDebugMessage(`Debug 执飞启动失败：${message}`);
@@ -449,12 +336,33 @@ export function SettingsPage() {
     }
   };
 
+  const navdataStatus = navdataState.status;
+  const navdataAvailable = navdataStatus?.available === true;
+  const navdataSourceLabel =
+    navdataStatus?.source === 'navigraph'
+      ? 'Navigraph'
+      : navdataStatus?.source === 'third_party'
+        ? 'Third-party'
+        : navdataStatus?.source === 'msfs_stock'
+          ? 'MSFS stock'
+          : 'Not indexed';
+  const navdataTotalFixes = navdataStatus
+    ? navdataStatus.airports + navdataStatus.waypoints + navdataStatus.navaids
+    : 0;
+  const navdataIndexedAt = navdataStatus?.indexedAt
+    ? new Date(navdataStatus.indexedAt).toLocaleString('zh-CN')
+    : '--';
+  const navdataLastRebuild = navdataState.index?.indexedAt
+    ? new Date(navdataState.index.indexedAt).toLocaleString('zh-CN')
+    : null;
+  const navdataStatusWarning = navdataStatus?.warnings?.[0] ?? null;
+
   return (
     <div className="mx-auto max-w-4xl bg-[var(--app-bg)] p-10">
       <div className="mb-10">
         <p className="text-[10px] uppercase tracking-[0.29em] text-[#6b7280]">Settings</p>
         <h1 className="mt-2 text-[24px] font-semibold text-[#e5e7eb]">Settings</h1>
-        <p className="mt-1 text-[12px] text-[#8b93a1]">Application preferences, update diagnostics, and account actions.</p>
+        <p className="mt-1 text-[12px] text-[#8b93a1]">Application preferences, local navigation data, and account actions.</p>
       </div>
 
       <div className="mb-4 rounded-[10px] bg-[#161616] px-10 py-8 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
@@ -464,40 +372,6 @@ export function SettingsPage() {
             {renderModeButton('local', 'Local')}
             {renderModeButton('utc', 'UTC')}
           </div>
-        </div>
-      </div>
-
-      <div className="mb-4 rounded-[10px] bg-[#161616] px-10 py-8 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-        <div className="flex flex-col gap-4">
-          <div>
-            <p className="text-[12px] text-[#8b93a1]">Account Context Debug</p>
-            <p className="mt-1 text-[12px] text-[#69707d]">
-              临时调试信息：用于确认服务端迁移后的 account / memberships 是否已下发到客户端。
-            </p>
-          </div>
-
-          <div className="grid gap-3 text-[12px] text-[#c9d1dc] md:grid-cols-3">
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Account</div>
-              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">
-                {account ? `${account.id} / ${account.username}` : 'null'}
-              </div>
-            </div>
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Memberships</div>
-              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{memberships.length}</div>
-            </div>
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Legacy Pilot</div>
-              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">
-                {pilot ? `${pilot.id} / ${pilot.username}` : 'null'}
-              </div>
-            </div>
-          </div>
-
-          <pre className="max-h-[360px] overflow-auto rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] leading-5 text-[#aab4c3]">
-            {JSON.stringify(authDebugPayload, null, 2)}
-          </pre>
         </div>
       </div>
 
@@ -585,12 +459,6 @@ export function SettingsPage() {
             </div>
           ) : null}
 
-          {updateState.result?.debug ? (
-            <div className="rounded-[8px] border border-amber-300/20 bg-amber-300/10 px-3 py-2 text-[12px] text-amber-100">
-              Debug: {updateState.result.debug}
-            </div>
-          ) : null}
-
           {updateState.error ? (
             <div className="rounded-[8px] border border-rose-300/20 bg-rose-300/10 px-3 py-2 text-[12px] text-rose-100">
               {updateState.error}
@@ -609,237 +477,103 @@ export function SettingsPage() {
 
       <div className="mb-4 rounded-[10px] bg-[#161616] px-10 py-8 shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
         <div className="flex flex-col gap-4">
-          <div>
-            <p className="text-[12px] text-[#8b93a1]">Navigation Data Diagnostics</p>
-            <p className="mt-1 text-[12px] text-[#69707d]">
-              扫描本机 MSFS / Navigraph 导航数据，构建本地 SQLite 索引。数据只保存在本机，不上传服务器。
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="text-[12px] text-[#8b93a1]">Navdata</p>
+              <p className="mt-1 text-[12px] text-[#69707d]">
+                本地导航数据库用于地图航路、进离场程序和航路点解析。数据只保存在本机。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleNavdataStatus()}
+                disabled={navdataState.loading}
+                className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-4 py-2 text-[12px] text-[#e5e7eb] transition-colors hover:bg-[#252525] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {navdataState.loading && navdataState.action === 'status' ? 'Checking...' : 'Refresh Status'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNavdataDeleteConfirmOpen(true)}
+                disabled={navdataState.loading}
+                className="rounded-[6px] border border-rose-300/25 bg-rose-300/8 px-4 py-2 text-[12px] text-rose-100 transition-colors hover:bg-rose-300/15 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {navdataState.loading && navdataState.action === 'delete-index' ? 'Deleting...' : 'Delete Index'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleNavdataRebuild()}
+                disabled={navdataState.loading}
+                className="rounded-[6px] border border-sky-300/30 bg-sky-300/10 px-4 py-2 text-[12px] text-sky-100 transition-colors hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {navdataState.loading && navdataState.action === 'rebuild' ? 'Rebuilding...' : 'Rebuild Index'}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleNavdataStatus()}
-              disabled={navdataState.loading}
-              className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-4 py-2 text-[12px] text-[#e5e7eb] transition-colors hover:bg-[#252525] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Status
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleNavdataScan()}
-              disabled={navdataState.loading}
-              className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-4 py-2 text-[12px] text-[#e5e7eb] transition-colors hover:bg-[#252525] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Scan Packages
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleNavdataRebuild()}
-              disabled={navdataState.loading}
-              className="rounded-[6px] border border-sky-300/30 bg-sky-300/10 px-4 py-2 text-[12px] text-sky-100 transition-colors hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Rebuild Index
-            </button>
-            {navdataState.loading ? (
-              <span className="text-[12px] text-[#8b93a1]">Running {navdataState.action}...</span>
-            ) : null}
+          <div className="grid gap-3 text-[12px] text-[#c9d1dc] md:grid-cols-4">
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Status</div>
+              <div className={navdataAvailable ? 'mt-1 font-mono text-[12px] text-emerald-100' : 'mt-1 font-mono text-[12px] text-amber-100'}>
+                {navdataState.loading && navdataState.action === 'status'
+                  ? 'Checking...'
+                  : navdataStatus
+                    ? navdataAvailable
+                      ? 'Ready'
+                      : 'Needs Index'
+                    : 'Not checked'}
+              </div>
+            </div>
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Source</div>
+              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataSourceLabel}</div>
+            </div>
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Cycle</div>
+              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataStatus?.cycle ?? '--'}</div>
+            </div>
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Indexed</div>
+              <div className="mt-1 truncate font-mono text-[12px] text-[#e5e7eb]">{navdataIndexedAt}</div>
+            </div>
           </div>
 
-          {navdataState.status ? (
-            <div className="grid gap-3 text-[12px] text-[#c9d1dc] md:grid-cols-4">
-              <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Source</div>
-                <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataState.status.source}</div>
-              </div>
-              <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Cycle</div>
-                <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataState.status.cycle ?? '--'}</div>
-              </div>
-              <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Fixes</div>
-                <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">
-                  {navdataState.status.airports + navdataState.status.waypoints + navdataState.status.navaids}
-                </div>
-              </div>
-              <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Airways</div>
-                <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataState.status.airways}</div>
-              </div>
+          <div className="grid gap-3 text-[12px] text-[#c9d1dc] md:grid-cols-3">
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Airports</div>
+              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{(navdataStatus?.airports ?? 0).toLocaleString('en-US')}</div>
             </div>
-          ) : null}
-
-          {navdataState.status ? (
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-3 text-[11px] leading-5 text-[#aab4c3]">
-              <div>DB: {navdataState.status.databasePath}</div>
-              <div>Packages: {navdataState.status.packagesPath ?? '--'}</div>
-              <div>Package: {navdataState.status.sourcePackage ?? '--'}</div>
-              <div>Indexed: {navdataState.status.indexedAt ?? '--'}</div>
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Fixes</div>
+              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{navdataTotalFixes.toLocaleString('en-US')}</div>
             </div>
-          ) : null}
-
-          {navdataState.index ? (
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-3 text-[11px] leading-5 text-[#aab4c3]">
-              <div>
-                Indexed files: {navdataState.index.counts.parsedFiles} parsed / {navdataState.index.counts.unsupportedFiles}{' '}
-                unsupported
-              </div>
-              <div>
-                Rows: {navdataState.index.counts.airports} airports / {navdataState.index.counts.waypoints} waypoints /{' '}
-                {navdataState.index.counts.navaids} navaids / {navdataState.index.counts.airways} airway points
-              </div>
+            <div className="rounded-[8px] border border-white/[0.06] bg-[#111214] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Airway Points</div>
+              <div className="mt-1 font-mono text-[12px] text-[#e5e7eb]">{(navdataStatus?.airways ?? 0).toLocaleString('en-US')}</div>
             </div>
-          ) : null}
-
-          {navdataState.scan ? (
-            <div className="rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] text-[#aab4c3]">
-              <div className="mb-2 text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">
-                Found Packages: {navdataState.scan.packages.length}
-              </div>
-              <div className="max-h-[220px] space-y-2 overflow-auto">
-                {navdataState.scan.packages.length > 0 ? (
-                  navdataState.scan.packages.map((pkg) => (
-                    <div key={pkg.path} className="rounded-[6px] border border-white/[0.06] bg-white/[0.02] px-3 py-2">
-                      <div className="font-mono text-[#e5e7eb]">
-                        {pkg.source} / {pkg.cycle ?? '--'} / {pkg.folderName}
-                      </div>
-                      <div className="mt-1 truncate text-[#7f8794]">{pkg.title ?? pkg.creator ?? pkg.path}</div>
-                      <div className="mt-1 text-[#69707d]">
-                        supported={pkg.supportedFiles} unsupported={pkg.unsupportedFiles}
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="text-[#7f8794]">没有发现可识别的导航数据包。</div>
-                )}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <label className="block rounded-[10px] bg-[#111214] px-4 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Search Fix</span>
-              <div className="mt-2 flex gap-2">
-                <input
-                  type="text"
-                  value={navdataSearchQuery}
-                  onChange={(event) => setNavdataSearchQuery(event.target.value.toUpperCase())}
-                  className="h-8 min-w-0 flex-1 rounded-[6px] border border-white/[0.08] bg-[#0b0c0e] px-3 text-[12px] text-[#e5e7eb] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleNavdataSearch()}
-                  disabled={navdataState.loading}
-                  className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-3 text-[12px] text-[#e5e7eb] disabled:opacity-60"
-                >
-                  Run
-                </button>
-              </div>
-            </label>
-            <label className="block rounded-[10px] bg-[#111214] px-4 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Query Airway</span>
-              <div className="mt-2 grid grid-cols-[0.55fr_1fr_auto] gap-2">
-                <input
-                  type="text"
-                  value={navdataAirwayQuery}
-                  onChange={(event) => setNavdataAirwayQuery(event.target.value.toUpperCase())}
-                  placeholder="W131"
-                  className="h-8 min-w-0 rounded-[6px] border border-white/[0.08] bg-[#0b0c0e] px-3 text-[12px] text-[#e5e7eb] outline-none"
-                />
-                <input
-                  type="text"
-                  value={navdataAirwayFixes}
-                  onChange={(event) => setNavdataAirwayFixes(event.target.value.toUpperCase())}
-                  placeholder="NXD AKDIM"
-                  className="h-8 min-w-0 rounded-[6px] border border-white/[0.08] bg-[#0b0c0e] px-3 text-[12px] text-[#e5e7eb] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleNavdataDebugAirway()}
-                  disabled={navdataState.loading}
-                  className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-3 text-[12px] text-[#e5e7eb] disabled:opacity-60"
-                >
-                  Run
-                </button>
-              </div>
-            </label>
-            <label className="block rounded-[10px] bg-[#111214] px-4 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Resolve Route</span>
-              <div className="mt-2 flex gap-2">
-                <input
-                  type="text"
-                  value={navdataRouteText}
-                  onChange={(event) => setNavdataRouteText(event.target.value.toUpperCase())}
-                  className="h-8 min-w-0 flex-1 rounded-[6px] border border-white/[0.08] bg-[#0b0c0e] px-3 text-[12px] text-[#e5e7eb] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleNavdataResolveRoute()}
-                  disabled={navdataState.loading}
-                  className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-3 text-[12px] text-[#e5e7eb] disabled:opacity-60"
-                >
-                  Run
-                </button>
-              </div>
-            </label>
-            <label className="block rounded-[10px] bg-[#111214] px-4 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]">
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-[#6b7280]">Query Procedure</span>
-              <div className="mt-2 flex gap-2">
-                <input
-                  type="text"
-                  value={navdataProcedureQuery}
-                  onChange={(event) => setNavdataProcedureQuery(event.target.value.toUpperCase())}
-                  placeholder="LAM82D"
-                  className="h-8 min-w-0 flex-1 rounded-[6px] border border-white/[0.08] bg-[#0b0c0e] px-3 text-[12px] text-[#e5e7eb] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleNavdataDebugProcedure()}
-                  disabled={navdataState.loading}
-                  className="rounded-[6px] border border-white/[0.12] bg-[#1c1c1c] px-3 text-[12px] text-[#e5e7eb] disabled:opacity-60"
-                >
-                  Run
-                </button>
-              </div>
-            </label>
           </div>
 
-          {navdataState.search ? (
-            <pre className="max-h-[180px] overflow-auto rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] leading-5 text-[#aab4c3]">
-              {JSON.stringify(navdataState.search, null, 2)}
-            </pre>
+          {navdataLastRebuild ? (
+            <div className="rounded-[8px] border border-emerald-300/14 bg-emerald-300/8 px-3 py-2 text-[12px] text-emerald-100">
+              Rebuild completed at {navdataLastRebuild}.
+            </div>
           ) : null}
 
-          {navdataState.airwayDebug ? (
-            <pre className="max-h-[180px] overflow-auto rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] leading-5 text-[#aab4c3]">
-              {JSON.stringify(navdataState.airwayDebug, null, 2)}
-            </pre>
+          {navdataStatusWarning ? (
+            <div className="rounded-[8px] border border-amber-300/16 bg-amber-300/8 px-3 py-2 text-[12px] text-amber-100/90">
+              {navdataStatusWarning}
+            </div>
           ) : null}
 
-          {navdataState.procedureDebug ? (
-            <pre className="max-h-[180px] overflow-auto rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] leading-5 text-[#aab4c3]">
-              {JSON.stringify(navdataState.procedureDebug, null, 2)}
-            </pre>
-          ) : null}
-
-          {navdataState.route ? (
-            <pre className="max-h-[220px] overflow-auto rounded-[8px] border border-white/[0.06] bg-[#0b0c0e] p-3 text-[11px] leading-5 text-[#aab4c3]">
-              {JSON.stringify(navdataState.route, null, 2)}
-            </pre>
-          ) : null}
-
-          {navdataState.scan?.warnings?.length || navdataState.index?.warnings?.length || navdataState.status?.warnings?.length ? (
-            <pre className="max-h-[180px] overflow-auto rounded-[8px] border border-amber-300/20 bg-amber-300/10 p-3 text-[11px] leading-5 text-amber-100">
-              {JSON.stringify(
-                {
-                  status: navdataState.status?.warnings ?? [],
-                  scan: navdataState.scan?.warnings ?? [],
-                  index: navdataState.index?.warnings ?? [],
-                },
-                null,
-                2,
-              )}
-            </pre>
+          {navdataState.loading && navdataState.action !== 'status' ? (
+            <div className="rounded-[8px] border border-sky-300/20 bg-sky-300/10 px-3 py-2 text-[12px] text-sky-100">
+              {navdataState.action === 'airport-cache'
+                ? 'Updating airport cache...'
+                : navdataState.action === 'delete-index'
+                  ? 'Deleting local navdata index...'
+                  : 'Building local navdata index...'}
+            </div>
           ) : null}
 
           {navdataState.error ? (
@@ -856,7 +590,7 @@ export function SettingsPage() {
             <div>
               <p className="text-[12px] text-[#8b93a1]">Debug</p>
               <p className="mt-1 text-[12px] text-[#69707d]">
-                仅 CCA0002 可见。SimConnect ONLINE 时可直接进入 ACARS 执飞，跳过主页前置条件判断。
+                仅 CCA0002 可见。SimConnect ONLINE 时可直接进入 Home ACARS 执飞，跳过主页前置条件判断。
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -893,6 +627,40 @@ export function SettingsPage() {
           </button>
         </div>
       </div>
+
+      {navdataDeleteConfirmOpen ? (
+        <div className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/55 px-6 backdrop-blur-[2px]">
+          <div className="w-[min(92vw,460px)] rounded-[12px] border border-rose-300/16 bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+            <div className="text-[10px] uppercase tracking-[0.22em] text-rose-200/70">Delete Navdata Index</div>
+            <div className="mt-2 text-[16px] font-medium text-[#f3f4f6]">删除本地 Navdata Index？</div>
+            <p className="mt-2 text-[12px] leading-5 text-[#9ca3af]">
+              这只会删除本机的导航数据索引，不会影响 Navigraph/MSFS 原始数据。当前会话不会立刻重建；下次启动客户端时会自动检测并重新 build。
+            </p>
+            <div className="mt-3 rounded-[8px] border border-amber-300/16 bg-amber-300/8 px-3 py-2 text-[12px] leading-5 text-amber-100/90">
+              删除后，依赖航路解析、进离场程序和航路点查询的功能会在重建完成前暂时不可用。
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNavdataDeleteConfirmOpen(false)}
+                disabled={navdataState.loading && navdataState.action === 'delete-index'}
+                className="rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-[12px] text-[#cbd5e1] transition-colors hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmNavdataDeleteIndex()}
+                disabled={navdataState.loading}
+                className="rounded-[8px] border border-rose-300/25 bg-rose-300/12 px-3 py-1.5 text-[12px] text-rose-100 transition-colors hover:bg-rose-300/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {navdataState.loading && navdataState.action === 'delete-index' ? 'Deleting...' : 'Delete Index'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

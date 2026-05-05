@@ -1,15 +1,11 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Home, LayoutDashboard, Radio, Settings, ScrollText } from 'lucide-react';
+import { Home, Settings, ScrollText } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/stores/auth';
 
 export function Sidebar() {
   const [appVersion, setAppVersion] = useState('0.0.0');
-  const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
-  const normalizedPilotUsername = pilotUsername?.trim().toUpperCase() ?? '';
-  const canUseHomeV2 = normalizedPilotUsername === 'CCA0002' || normalizedPilotUsername === 'SAKANARCHE';
 
   useEffect(() => {
     let cancelled = false;
@@ -35,8 +31,6 @@ export function Sidebar() {
 
   const navItems = [
     { to: '/', icon: Home, label: '主页' },
-    ...(canUseHomeV2 ? [{ to: '/home-v2', icon: LayoutDashboard, label: '新主页' }] : []),
-    { to: '/acars', icon: Radio, label: 'ACARS' },
     { to: '/pireps', icon: ScrollText, label: 'PIREPs' },
     { to: '/settings', icon: Settings, label: '设置' },
   ];

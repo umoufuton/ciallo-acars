@@ -294,6 +294,7 @@ type AirportMetarStatus = {
   raw: string | null;
   summary: string | null;
   error: string | null;
+  updatedAt: number | null;
 };
 
 type MetarHighlight = {
@@ -449,7 +450,10 @@ const EMPTY_AIRPORT_METAR: AirportMetarStatus = {
   raw: null,
   summary: null,
   error: null,
+  updatedAt: null,
 };
+
+const METAR_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 const EMPTY_PROCEDURE_CATALOG: ProcedureCatalogState = {
   airportIcao: null,
@@ -746,6 +750,34 @@ function buildVamsysPirepDataFromEvents(
   };
 }
 
+function resolvePirepFlightDistance(flightData: FlightData, dispatch: DispatchedFlight | null) {
+  const reportedDistance = toNumber(flightData.distance, Number.NaN);
+  if (Number.isFinite(reportedDistance) && reportedDistance > 1) {
+    return Math.round(reportedDistance);
+  }
+
+  const reports = flightData.position_reports ?? [];
+  let trackDistanceNm = 0;
+  let previous: { lat: number; lon: number } | null = null;
+  for (const report of reports) {
+    const latitude = toNumber(report.latitude, Number.NaN);
+    const longitude = toNumber(report.longitude, Number.NaN);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
+    const current = { lat: latitude, lon: longitude };
+    if (previous) trackDistanceNm += haversineDistanceNm(previous, current);
+    previous = current;
+  }
+  if (trackDistanceNm > 1) return Math.round(trackDistanceNm);
+
+  const dispatchDistance = toNumber(dispatch?.distanceNm, Number.NaN);
+  if (Number.isFinite(dispatchDistance) && dispatchDistance > 0) {
+    return Math.round(dispatchDistance);
+  }
+
+  return Number.isFinite(reportedDistance) && reportedDistance > 0 ? Math.round(reportedDistance) : null;
+}
+
 function buildVamsysPirepPayload(params: {
   flightData: FlightData;
   events: FlightEvent[];
@@ -765,6 +797,7 @@ function buildVamsysPirepPayload(params: {
   const primaryLandingRate = pickPrimaryLandingRate(events, flightData.landing_vs);
   const nowIso = new Date().toISOString();
   const flightScope = dispatch ? dispatchScopeFor(dispatch) : 'OFFLINE';
+  const flightDistance = resolvePirepFlightDistance(flightData, dispatch);
 
   return {
     id: null,
@@ -792,7 +825,8 @@ function buildVamsysPirepPayload(params: {
     pilot_route: plannedRoute,
     landing_rate: primaryLandingRate,
     landing_g: flightData.landing_g ?? null,
-    flight_distance: Number.isFinite(flightData.distance) ? Math.round(flightData.distance) : null,
+    flight_distance: flightDistance,
+    flight_distance_nm: flightDistance,
     flight_length: airborneSeconds,
     block_length: blockSeconds,
     credited_time: blockSeconds,
@@ -926,6 +960,18 @@ function distanceNmBetweenAirports(
   return Math.round(distanceKm / 1.852);
 }
 
+function haversineDistanceNm(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const earthRadiusNm = 3440.065;
+  const dLat = toRadians(b.lat - a.lat);
+  const dLon = toRadians(b.lon - a.lon);
+  const lat1 = toRadians(a.lat);
+  const lat2 = toRadians(b.lat);
+  const haversine =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * earthRadiusNm * Math.asin(Math.min(1, Math.sqrt(haversine)));
+}
+
 function buildGreatCirclePoints(
   departure: Pick<SelectedAirport, 'latitude' | 'longitude'>,
   arrival: Pick<SelectedAirport, 'latitude' | 'longitude'>,
@@ -1000,6 +1046,17 @@ function navdataPointsToCoordinates(points: NavdataRoutePoint[]) {
       .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lon))
       .map((point) => [point.lat, point.lon] as [number, number])
   );
+}
+
+function airportToRouteCoordinate(airport: Pick<SelectedAirport, 'latitude' | 'longitude'> | null | undefined) {
+  const lat = airport?.latitude;
+  const lon = airport?.longitude;
+  if (lat == null || lon == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  return [lat, lon] as [number, number];
+}
+
+function routeCoordinateDistanceNm(a: [number, number], b: [number, number]) {
+  return haversineDistanceNm({ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] });
 }
 
 function routeTokensForRecommendation(routeText: string | null | undefined, departureIcao?: string | null, arrivalIcao?: string | null) {
@@ -1283,6 +1340,22 @@ function createAirportChartIcon(L: LeafletModule, airport: AirportMapPoint) {
     iconSize: [18, 18],
     iconAnchor: [9, 9],
     html: `<span class="airport-chart-marker${airport.isBase ? ' is-base' : ''}" aria-hidden="true"><span class="airport-chart-marker-runway"></span></span>`,
+  });
+}
+
+function createLiveAircraftIcon(L: LeafletModule, heading: number) {
+  const normalizedHeading = Number.isFinite(heading) ? ((heading % 360) + 360) % 360 : 0;
+  return L.divIcon({
+    className: 'home-acars-aircraft-marker-shell',
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+    html: `
+      <span class="home-acars-aircraft-marker" aria-hidden="true">
+        <svg class="home-acars-aircraft-icon" viewBox="0 0 24 24" style="transform: rotate(${normalizedHeading}deg)">
+          <path d="M12 2.75 14.35 10.05 21 13.25v2.05l-6.5-.9-1.55 6.1h-1.9l-1.55-6.1-6.5.9v-2.05l6.65-3.2L12 2.75Z" />
+        </svg>
+      </span>
+    `,
   });
 }
 
@@ -1806,6 +1879,13 @@ function formatEventTime(iso: string) {
   }
 }
 
+function formatMetarUpdatedAt(timestamp: number | null | undefined) {
+  if (!timestamp) return 'Updated --:--';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Updated --:--';
+  return `Updated ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+}
+
 function eventKey(event: FlightEvent) {
   return `${event.timestamp}-${event.kind}-${event.description}`;
 }
@@ -1834,6 +1914,13 @@ function formatDurationCompact(seconds: number | null | undefined) {
 function formatFlightLevel(altitude?: number) {
   if (altitude == null || !Number.isFinite(altitude) || altitude <= 0) return 'FL---';
   return `FL${String(Math.round(altitude / 100)).padStart(3, '0')}`;
+}
+
+function altitudeTrackColor(altitude: number, minAltitude: number, maxAltitude: number) {
+  const range = Math.max(maxAltitude - minAltitude, 1);
+  const ratio = Math.min(1, Math.max(0, (altitude - minAltitude) / range));
+  const hue = 190 + ratio * 120;
+  return `hsl(${hue}, 84%, 62%)`;
 }
 
 function formatHeading(heading?: number) {
@@ -2451,11 +2538,33 @@ function isLockedDispatchIdentityPatch(patch: Partial<DispatchedFlight>) {
   );
 }
 
+function isPlaceholderAircraftType(value: string | null | undefined) {
+  const normalized = value?.trim().toUpperCase() ?? '';
+  return !normalized || normalized === 'TBD' || normalized === 'UNK';
+}
+
+function isPlaceholderRegistration(value: string | null | undefined) {
+  const normalized = value?.trim().toUpperCase() ?? '';
+  return !normalized || normalized === '--';
+}
+
 function mergeRemoteDispatch(local: DispatchedFlight, remote: DispatchApiRecord | null | undefined): DispatchedFlight {
   if (!remote) return local;
+  const remoteFlight = toDispatchedFlight(remote);
   return {
     ...local,
-    ...toDispatchedFlight(remote),
+    ...remoteFlight,
+    selectedAircraftType:
+      isPlaceholderAircraftType(remoteFlight.selectedAircraftType) && !isPlaceholderAircraftType(local.selectedAircraftType)
+        ? local.selectedAircraftType
+        : remoteFlight.selectedAircraftType,
+    selectedRegistration:
+      isPlaceholderRegistration(remoteFlight.selectedRegistration) && !isPlaceholderRegistration(local.selectedRegistration)
+        ? local.selectedRegistration
+        : remoteFlight.selectedRegistration,
+    aircraftId: remoteFlight.aircraftId ?? local.aircraftId,
+    fleetId: remoteFlight.fleetId ?? local.fleetId,
+    accountAircraftId: remoteFlight.accountAircraftId ?? local.accountAircraftId,
     localDepartureAirport: local.localDepartureAirport,
     localArrivalAirport: local.localArrivalAirport,
   };
@@ -2940,6 +3049,39 @@ function AirlineOperationsMap({
       }
 
       const resolvedPoints = navdataPointsToCoordinates(resolvedRoute?.points ?? []);
+      const departureCoordinate = airportToRouteCoordinate(departureAirport);
+      const arrivalCoordinate = airportToRouteCoordinate(arrivalAirport);
+      const firstResolvedPoint = resolvedPoints[0] ?? null;
+      const lastResolvedPoint = resolvedPoints[resolvedPoints.length - 1] ?? null;
+
+      if (
+        departureCoordinate &&
+        firstResolvedPoint &&
+        routeCoordinateDistanceNm(departureCoordinate, firstResolvedPoint) > 0.25
+      ) {
+        drawLineCopies([departureCoordinate, firstResolvedPoint], {
+          color: '#F2B6AF',
+          opacity: 0.58,
+          weight: 1.6,
+          glowColor: '#FFE4DF',
+          glowOpacity: 0.045,
+        });
+      }
+
+      if (
+        arrivalCoordinate &&
+        lastResolvedPoint &&
+        routeCoordinateDistanceNm(lastResolvedPoint, arrivalCoordinate) > 0.25
+      ) {
+        drawLineCopies([lastResolvedPoint, arrivalCoordinate], {
+          color: '#F2B6AF',
+          opacity: 0.58,
+          weight: 1.6,
+          glowColor: '#FFE4DF',
+          glowOpacity: 0.045,
+        });
+      }
+
       if (resolvedPoints.length > 1 && (resolvedRoute?.segments ?? []).length === 0) {
         drawLineCopies(resolvedPoints, {
           color: '#FF746D',
@@ -2952,7 +3094,12 @@ function AirlineOperationsMap({
           drawRoutePointHoverCopies(resolvedRoute?.points ?? []);
         }
       }
-      endpointPoints = resolvedPoints.length > 1 ? [resolvedPoints[0], resolvedPoints[resolvedPoints.length - 1]] : [];
+      endpointPoints =
+        departureCoordinate && arrivalCoordinate
+          ? [departureCoordinate, arrivalCoordinate]
+          : resolvedPoints.length > 1
+            ? [resolvedPoints[0], resolvedPoints[resolvedPoints.length - 1]]
+            : [];
     } else {
       const points = buildGreatCirclePoints(departureAirport, arrivalAirport);
       if (points.length <= 1) return;
@@ -3127,31 +3274,39 @@ function AirlineOperationsMap({
 
     const validPoints = trackPoints.filter((point) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude));
     if (validPoints.length > 1) {
+      const altitudes = validPoints.map((point) => toNumber(point.altitude, 0));
+      const minAltitude = Math.min(...altitudes);
+      const maxAltitude = Math.max(...altitudes);
       for (const longitudeOffset of [-360, 0, 360]) {
-        L.polyline(
-          validPoints.map((point) => [point.latitude, point.longitude + longitudeOffset] as [number, number]),
-          {
+        for (let index = 1; index < validPoints.length; index += 1) {
+          const previous = validPoints[index - 1];
+          const current = validPoints[index];
+          const segmentAltitude = (toNumber(previous.altitude, 0) + toNumber(current.altitude, 0)) / 2;
+          const segmentColor = altitudeTrackColor(segmentAltitude, minAltitude, maxAltitude);
+          const segmentLatLngs = [
+            [previous.latitude, previous.longitude + longitudeOffset],
+            [current.latitude, current.longitude + longitudeOffset],
+          ] as [number, number][];
+
+          L.polyline(segmentLatLngs, {
             pane: 'home-route-overlay',
-            color: '#8FE8FF',
-            weight: 2,
-            opacity: 0.78,
-            lineCap: 'round',
-            lineJoin: 'round',
-            interactive: false,
-          }
-        ).addTo(group);
-        L.polyline(
-          validPoints.map((point) => [point.latitude, point.longitude + longitudeOffset] as [number, number]),
-          {
-            pane: 'home-route-overlay',
-            color: '#8FE8FF',
+            color: segmentColor,
             weight: 7,
-            opacity: 0.08,
+            opacity: 0.1,
             lineCap: 'round',
             lineJoin: 'round',
             interactive: false,
-          }
-        ).addTo(group);
+          }).addTo(group);
+          L.polyline(segmentLatLngs, {
+            pane: 'home-route-overlay',
+            color: segmentColor,
+            weight: 3.2,
+            opacity: 0.92,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+          }).addTo(group);
+        }
       }
     }
 
@@ -3159,21 +3314,19 @@ function AirlineOperationsMap({
       ? liveAircraft
       : validPoints[validPoints.length - 1];
     if (!latest) return;
+    const latestHeading = toNumber(latest.heading, 0);
     for (const longitudeOffset of [-360, 0, 360]) {
-      const marker = L.circleMarker([latest.latitude, latest.longitude + longitudeOffset], {
+      const marker = L.marker([latest.latitude, latest.longitude + longitudeOffset], {
         pane: 'home-route-overlay',
-        radius: 5.5,
-        color: '#DDF9FF',
-        weight: 1.25,
-        fillColor: '#67E8F9',
-        fillOpacity: 0.82,
-        opacity: 0.95,
+        icon: createLiveAircraftIcon(L, latestHeading),
         interactive: false,
+        keyboard: false,
+        zIndexOffset: 900,
       }).addTo(group);
-      marker.bindTooltip('ACARS', {
+      marker.bindTooltip(`ACARS · ${formatHeading(latestHeading)}`, {
         className: 'airport-chart-tooltip',
         direction: 'top',
-        offset: [0, -8],
+        offset: [0, -12],
         opacity: 1,
       });
     }
@@ -3263,7 +3416,7 @@ function AirlineOperationsMap({
           )}
         >
           <MapPin className="h-3 w-3" />
-          {labelsEnabled ? '城市标注 ON' : '城市标注 OFF'}
+          {labelsEnabled ? '地图标注 ON' : '地图标注 OFF'}
         </button>
       </div>
       <div className="pointer-events-none absolute right-3 top-[3.85rem] z-[1200] flex items-center gap-2 rounded-[8px] border border-white/[0.08] bg-black/45 px-2 py-1 text-[9px] text-[#cbd5e1] backdrop-blur-sm">
@@ -3301,14 +3454,12 @@ function AcarsDockLog({
   events,
   phase,
   onCancelFlight,
-  onDebugArriving,
   expanded,
   onToggleExpanded,
 }: {
   events: FlightEvent[];
   phase: string;
   onCancelFlight: () => void;
-  onDebugArriving: () => void;
   expanded: boolean;
   onToggleExpanded: () => void;
 }) {
@@ -3332,13 +3483,6 @@ function AcarsDockLog({
         <div className="mt-1.5 truncate font-mono text-[18px] leading-none text-[#FEFEFE]">{phaseLabel}</div>
         <div className="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-[#8A8A8A]">{events.length} log entries</div>
         <div className="mt-auto grid gap-1.5">
-          <button
-            type="button"
-            onClick={onDebugArriving}
-            className="inline-flex h-7 items-center justify-center rounded-[5px] border border-cyan-300/24 bg-cyan-300/[0.075] font-mono text-[8px] uppercase tracking-[0.12em] text-cyan-100/90 transition-colors hover:border-cyan-300/40 hover:bg-cyan-300/12"
-          >
-            Debug Arriving
-          </button>
           <button
             type="button"
             onClick={onCancelFlight}
@@ -4089,14 +4233,18 @@ function ProcedureSelectorOverlay({
 
 function WeatherHudBlock({ label, icao, metar }: { label: string; icao: string; metar: AirportMetarStatus }) {
   const highlights = extractMetarHighlights(metar.raw);
+  const updatedLabel = metar.loading && metar.updatedAt == null ? 'Updating...' : formatMetarUpdatedAt(metar.updatedAt);
   return (
     <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <span className="text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{label}</span>
-        <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-mono text-[8px] uppercase tracking-[0.12em] text-[#697383]">{updatedLabel}</span>
+          <span className="font-mono text-[10px] text-[#e5e7eb]">{icao}</span>
+        </span>
       </div>
       <div className="mb-2 rounded-[7px] bg-white/[0.03] px-2 py-1.5 font-mono text-[9px] leading-4 text-[#b9c4d3]">
-        {metar.loading ? 'METAR LOADING' : metar.raw ?? metar.error ?? 'METAR PENDING'}
+        {metar.loading && !metar.raw ? 'METAR LOADING' : metar.raw ?? metar.error ?? 'METAR PENDING'}
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         {highlights.map((item) => (
@@ -5153,7 +5301,6 @@ function MissionDock({
   onSecondaryAction,
   onVccaDispatch,
   onCancelFlight,
-  onDebugArriving,
   onToggleAcarsLog,
   onDeleteDispatch,
   onStartDelete,
@@ -5188,7 +5335,6 @@ function MissionDock({
   onSecondaryAction: () => void;
   onVccaDispatch: () => void;
   onCancelFlight: () => void;
-  onDebugArriving: () => void;
   onToggleAcarsLog: () => void;
   onDeleteDispatch: () => void;
   onStartDelete: () => void;
@@ -5204,7 +5350,7 @@ function MissionDock({
         ? 'Dispatch Ready'
         : mode === 'route-draft'
           ? 'Route Draft'
-          : 'Mission Standby';
+          : 'Flight Standby';
   const primaryLabel = mode === 'preflight' ? 'Review Dispatch' : mode === 'route-draft' ? 'Continue Dispatch' : 'Create Dispatch';
   const secondaryLabel = mode === 'preflight' ? 'Full Edit' : 'Full Dispatch';
   const isLocalQuickPreflight = quickDispatchPreflight && !isTracking;
@@ -5321,7 +5467,6 @@ function MissionDock({
               events={acarsEvents}
               phase={acarsPhase}
               onCancelFlight={onCancelFlight}
-              onDebugArriving={onDebugArriving}
               expanded={acarsLogExpanded}
               onToggleExpanded={onToggleAcarsLog}
             />
@@ -5618,6 +5763,7 @@ export function HomeV2Page() {
   const [arrivalAirport, setArrivalAirport] = useState<SelectedAirport | null>(null);
   const [departureMetar, setDepartureMetar] = useState<AirportMetarStatus>(EMPTY_AIRPORT_METAR);
   const [arrivalMetar, setArrivalMetar] = useState<AirportMetarStatus>(EMPTY_AIRPORT_METAR);
+  const metarRequestSeqRef = useRef<Record<AirportPickerRole, number>>({ departure: 0, arrival: 0 });
   const [airportSearchRole, setAirportSearchRole] = useState<AirportPickerRole | null>(null);
   const [airportSearchQuery, setAirportSearchQuery] = useState('');
   const [airportSearchResults, setAirportSearchResults] = useState<SelectedAirport[]>([]);
@@ -5857,39 +6003,73 @@ export function HomeV2Page() {
     };
   }, [dispatch?.arrivalIcao, dispatch?.localOnly]);
 
-  const progress = useMemo(() => {
-    if (!dispatch) return 0;
-    if (!isTracking || !flightData) return 0;
-    const distance = Math.max(1, dispatch.distanceNm || 1);
-    return Math.min(100, Math.max(0, Math.round((flightData.distance / distance) * 100)));
-  }, [dispatch, flightData, isTracking]);
   const acarsPhase = flightData?.phase ?? (acarsActivated ? 'Preflight' : 'Standby');
   const journeyProgress = useMemo(() => {
     const totalDistance =
       typeof dispatch?.distanceNm === 'number' && dispatch.distanceNm > 0
         ? dispatch.distanceNm
-        : typeof flightData?.distance === 'number' && flightData.distance > 0
-          ? flightData.distance
-          : null;
-    const flownDistance = Math.max(0, flightData?.distance ?? 0);
-    const progressValue = totalDistance ? Math.min(1, Math.max(0, flownDistance / totalDistance)) : 0;
+        : departureAirport && arrivalAirport
+          ? distanceNmBetweenAirports(departureAirport, arrivalAirport)
+          : typeof flightData?.distance === 'number' && flightData.distance > 0
+            ? flightData.distance
+            : null;
     const latestPoint = flightData?.position_reports?.length
       ? flightData.position_reports[flightData.position_reports.length - 1]
       : null;
-    const remainingDistanceNm = totalDistance == null ? null : Math.max(0, totalDistance - flownDistance);
+    const currentPosition =
+      aircraftData && Number.isFinite(aircraftData.latitude) && Number.isFinite(aircraftData.longitude)
+        ? { lat: aircraftData.latitude, lon: aircraftData.longitude }
+        : latestPoint && Number.isFinite(latestPoint.latitude) && Number.isFinite(latestPoint.longitude)
+          ? { lat: latestPoint.latitude, lon: latestPoint.longitude }
+          : null;
+    const arrivalPosition =
+      arrivalAirport?.latitude != null &&
+      arrivalAirport.longitude != null &&
+      Number.isFinite(arrivalAirport.latitude) &&
+      Number.isFinite(arrivalAirport.longitude)
+        ? { lat: arrivalAirport.latitude, lon: arrivalAirport.longitude }
+        : dispatch?.localArrivalAirport?.latitude != null &&
+            dispatch.localArrivalAirport.longitude != null &&
+            Number.isFinite(dispatch.localArrivalAirport.latitude) &&
+            Number.isFinite(dispatch.localArrivalAirport.longitude)
+          ? { lat: dispatch.localArrivalAirport.latitude, lon: dispatch.localArrivalAirport.longitude }
+          : null;
+    const flownDistance = Math.max(0, flightData?.distance ?? 0);
+    const realtimeRemainingDistanceNm =
+      totalDistance && currentPosition && arrivalPosition
+        ? Math.min(totalDistance, haversineDistanceNm(currentPosition, arrivalPosition))
+        : null;
+    const remainingDistanceNm =
+      realtimeRemainingDistanceNm ??
+      (totalDistance == null ? null : Math.max(0, totalDistance - flownDistance));
+    const progressValue =
+      totalDistance && remainingDistanceNm != null
+        ? Math.min(1, Math.max(0, 1 - remainingDistanceNm / totalDistance))
+        : 0;
+    const groundSpeed = aircraftData?.ground_speed ?? latestPoint?.ground_speed ?? 0;
     const scheduledSeconds = parseDurationTextToSeconds(dispatch?.estimatedTime);
     const remainingSeconds =
-      scheduledSeconds == null
-        ? null
-        : Math.max(0, Math.round(scheduledSeconds * (1 - progressValue)));
+      groundSpeed > 30 && remainingDistanceNm != null
+        ? Math.round((remainingDistanceNm / groundSpeed) * 3600)
+        : scheduledSeconds == null || remainingDistanceNm == null || !totalDistance
+          ? null
+          : Math.max(0, Math.round(scheduledSeconds * Math.max(0, remainingDistanceNm / totalDistance)));
     return {
       progress: progressValue,
       remainingDistanceNm,
-      remainingSeconds: latestPoint?.ground_speed && latestPoint.ground_speed > 40 && remainingDistanceNm != null
-      ? Math.round((remainingDistanceNm / latestPoint.ground_speed) * 3600)
-        : remainingSeconds,
+      remainingSeconds,
     };
-  }, [dispatch?.distanceNm, dispatch?.estimatedTime, flightData?.distance, flightData?.position_reports]);
+  }, [
+    aircraftData,
+    arrivalAirport,
+    departureAirport,
+    dispatch?.distanceNm,
+    dispatch?.estimatedTime,
+    dispatch?.localArrivalAirport,
+    flightData?.distance,
+    flightData?.position_reports,
+  ]);
+  const routeProgress = Math.round(Math.min(1, Math.max(0, journeyProgress.progress)) * 100);
   const latestPositionReport = flightData?.position_reports?.length
     ? flightData.position_reports[flightData.position_reports.length - 1]
     : null;
@@ -5936,7 +6116,6 @@ export function HomeV2Page() {
     const days = Math.max(1, Math.floor(diff / dayMs));
     return `${days}天前`;
   }, [lastFlightTimestampMs]);
-  const routeProgress = Math.min(100, Math.max(0, progress));
   const markerLeft = `${3 + routeProgress * 0.94}%`;
   const activeDistance = dispatch?.distanceNm ? `${Math.round(dispatch.distanceNm).toLocaleString('en-US')} nm` : '-- nm';
   const simconnectReady = simconnectStatus === 'connected';
@@ -6102,43 +6281,57 @@ export function HomeV2Page() {
 
   const loadMetarForAirport = useCallback((role: AirportPickerRole, airport: SelectedAirport) => {
     const setMetar = role === 'departure' ? setDepartureMetar : setArrivalMetar;
-    setMetar({ loading: true, raw: null, summary: null, error: null });
+    const requestId = metarRequestSeqRef.current[role] + 1;
+    metarRequestSeqRef.current[role] = requestId;
+    setMetar((current) => ({ ...current, loading: true, error: null }));
     void fetchMetarByIcao(airport.icao)
       .then((raw) => {
+        if (metarRequestSeqRef.current[role] !== requestId) return;
         setMetar({
           loading: false,
           raw,
           summary: summarizeMetar(raw),
           error: raw ? null : 'METAR unavailable',
+          updatedAt: Date.now(),
         });
       })
       .catch((error) => {
-        setMetar({
+        if (metarRequestSeqRef.current[role] !== requestId) return;
+        setMetar((current) => ({
           loading: false,
-          raw: null,
-          summary: null,
+          raw: current.raw,
+          summary: current.summary,
           error: error instanceof Error ? error.message : 'METAR 查询失败',
-        });
+          updatedAt: current.updatedAt,
+        }));
       });
   }, []);
 
   useEffect(() => {
     if (!departureAirport) {
+      metarRequestSeqRef.current.departure += 1;
       setDepartureMetar(EMPTY_AIRPORT_METAR);
       return;
     }
-    if (departureMetar.loading || departureMetar.raw || departureMetar.error) return;
     loadMetarForAirport('departure', departureAirport);
-  }, [departureAirport, departureMetar.error, departureMetar.loading, departureMetar.raw, loadMetarForAirport]);
+    const timer = window.setInterval(() => {
+      loadMetarForAirport('departure', departureAirport);
+    }, METAR_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [departureAirport, loadMetarForAirport]);
 
   useEffect(() => {
     if (!arrivalAirport) {
+      metarRequestSeqRef.current.arrival += 1;
       setArrivalMetar(EMPTY_AIRPORT_METAR);
       return;
     }
-    if (arrivalMetar.loading || arrivalMetar.raw || arrivalMetar.error) return;
     loadMetarForAirport('arrival', arrivalAirport);
-  }, [arrivalAirport, arrivalMetar.error, arrivalMetar.loading, arrivalMetar.raw, loadMetarForAirport]);
+    const timer = window.setInterval(() => {
+      loadMetarForAirport('arrival', arrivalAirport);
+    }, METAR_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [arrivalAirport, loadMetarForAirport]);
 
   const openAirportSearch = useCallback((role: AirportPickerRole) => {
     if (localQuickDispatchActive || dispatch) return;
@@ -6410,6 +6603,18 @@ export function HomeV2Page() {
       try {
         let lockedDispatch = dispatch;
         if (token && dispatch.dispatchId && dispatch.dispatchStatus !== 'IN_PROGRESS') {
+          if (dispatchPatchTimerRef.current != null) {
+            window.clearTimeout(dispatchPatchTimerRef.current);
+            dispatchPatchTimerRef.current = null;
+          }
+          await apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${token}` },
+            body: dispatchMutationBody(dispatch, {
+              status: dispatch.dispatchStatus ?? 'DRAFT',
+              replace_dispatch_payload: true,
+            }),
+          });
           const response = await apiRequest<DispatchCurrentApi>('/api/dispatch/current/lock', {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}` },
@@ -6424,10 +6629,10 @@ export function HomeV2Page() {
           setDispatch(lockedDispatch);
         }
         await startFlight({
-          flightNumber: dispatch.selectedFlight.callsign || dispatch.selectedFlight.flightNumber,
-          departureIcao: dispatch.departureIcao,
-          arrivalIcao: dispatch.arrivalIcao,
-          plannedCruiseAltitude: parseFlightLevelToFeet(dispatch.flightLevel),
+          flightNumber: lockedDispatch.selectedFlight.callsign || lockedDispatch.selectedFlight.flightNumber,
+          departureIcao: lockedDispatch.departureIcao,
+          arrivalIcao: lockedDispatch.arrivalIcao,
+          plannedCruiseAltitude: parseFlightLevelToFeet(lockedDispatch.flightLevel),
         });
         activateAcars();
       } catch (error) {
@@ -6457,23 +6662,6 @@ export function HomeV2Page() {
       missingRequiredNoticeKeyRef.current = null;
     }
   }, [dispatch]);
-
-  const handleDebugArriving = useCallback(() => {
-    if (!useFlightStore.getState().isTracking || !useFlightStore.getState().flightData) return;
-    if (autoStopInFlightRef.current) return;
-    setUploadMessage('');
-    void (async () => {
-      try {
-        await invoke('debug_force_arriving');
-        await refreshStatus();
-      } catch (error) {
-        setAcarsStartNotice({
-          title: 'DEBUG ARRIVING 失败',
-          body: formatUnknownError(error),
-        });
-      }
-    })();
-  }, [refreshStatus]);
 
   useEffect(() => {
     if (!acarsActivated && !isTracking && !flightData) return;
@@ -6888,7 +7076,6 @@ export function HomeV2Page() {
         onSecondaryAction={dispatch || isTracking ? () => setQuickDispatchHudOpen(true) : handleQuickDispatch}
         onVccaDispatch={handleVccaDispatch}
         onCancelFlight={() => setConfirmingFlightCancel(true)}
-        onDebugArriving={handleDebugArriving}
         onToggleAcarsLog={() => setAcarsLogExpanded((value) => !value)}
         onDeleteDispatch={() => void handleDeleteDispatch()}
         onStartDelete={() => setConfirmingDelete(true)}
@@ -7189,7 +7376,7 @@ export function HomeV2Page() {
                         )
                       ) : null}
                       <button
-                        onClick={() => navigate(isTracking ? '/acars' : '/')}
+                        onClick={() => navigate('/')}
                         className="whitespace-nowrap rounded-[5px] border border-white/[0.08] bg-white/[0.025] px-2.5 py-1.5 font-mono text-[8px] uppercase tracking-[0.12em] text-[#DADADA] hover:border-white/[0.14] hover:bg-white/[0.05] active:scale-[0.98]"
                       >
                         {dispatchActionLabel}

@@ -992,6 +992,7 @@ pub fn run() {
             navdata::navdata_status,
             navdata::navdata_scan,
             navdata::navdata_rebuild_index,
+            navdata::navdata_delete_index,
             navdata::navdata_prefetch_backend_airports,
             navdata::navdata_search_fix,
             navdata::navdata_debug_airway,

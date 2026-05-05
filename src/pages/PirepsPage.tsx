@@ -198,6 +198,26 @@ function normalizeTrackPoints(points: PositionReport[]): TrackPoint[] {
     .filter((point): point is TrackPoint => Boolean(point));
 }
 
+function trackDistanceNm(points: TrackPoint[]): number | null {
+  if (points.length < 2) return null;
+  const earthRadiusNm = 3440.065;
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  let distance = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const previous = points[index - 1];
+    const current = points[index];
+    const dLat = toRad(current.latitude - previous.latitude);
+    const dLon = toRad(current.longitude - previous.longitude);
+    const lat1 = toRad(previous.latitude);
+    const lat2 = toRad(current.latitude);
+    const haversine =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+    distance += 2 * earthRadiusNm * Math.asin(Math.min(1, Math.sqrt(haversine)));
+  }
+  return distance > 1 ? distance : null;
+}
+
 function formatStatusLabel(status: string | null | undefined): string {
   const normalized = (status ?? 'unknown').trim().toUpperCase();
   if (normalized === 'ACCEPTED') return 'Accept';
@@ -244,7 +264,7 @@ function displayAircraft(row: Pick<PirepListRow, 'aircraft_registration' | 'airc
 }
 
 function displaySubmittedAt(row: Pick<PirepListRow, 'source_created_at' | 'created_at'>): string {
-  return row.source_created_at || row.created_at;
+  return row.created_at || row.source_created_at || '';
 }
 
 function parseLocalDateTimeInputToMs(input: string): number | null {
@@ -539,6 +559,9 @@ function ReadonlyFlightReport(props: {
 
   const totalSeconds = diffSeconds(effectiveSummary.departure_time, effectiveSummary.on_blocks_time);
   const blockSeconds = diffSeconds(effectiveSummary.off_blocks_time, effectiveSummary.on_blocks_time);
+  const summaryDistanceNm = toFiniteNumber(effectiveSummary.flight_distance);
+  const displayDistanceNm =
+    summaryDistanceNm != null && summaryDistanceNm > 0 ? summaryDistanceNm : trackDistanceNm(normalizedTrack);
   const aircraftDisplay = displayAircraft(effectiveSummary);
   const routeText = resolveRouteText(effectiveSummary);
   const departureIcao = (effectiveSummary.departure_airport_code || '--').toUpperCase();
@@ -686,7 +709,7 @@ function ReadonlyFlightReport(props: {
             <div className="flex items-center justify-between">
               <span>Submitted</span>
               <span className={REPORT_VALUE_CLASS}>
-                {formatDateTime(effectiveSummary.source_created_at || effectiveSummary.created_at, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
+                {formatDateTime(effectiveSummary.created_at || effectiveSummary.source_created_at, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
               </span>
             </div>
           </div>
@@ -706,7 +729,7 @@ function ReadonlyFlightReport(props: {
             <div className={REPORT_CELL_CLASS}>
               <div className={REPORT_LABEL_CLASS}>Distance</div>
               <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>
-                {effectiveSummary.flight_distance == null ? '--' : `${Math.round(effectiveSummary.flight_distance)} nm`}
+                {displayDistanceNm == null ? '--' : `${Math.round(displayDistanceNm)} nm`}
               </div>
             </div>
             <div className={REPORT_CELL_CLASS}>
@@ -772,6 +795,30 @@ function ReadonlyFlightReport(props: {
             </div>
           )}
         </section>
+      </div>
+    </div>
+  );
+}
+
+function PirepListSkeleton() {
+  const columns = ['w-28', 'w-14', 'w-14', 'w-20', 'w-36', 'w-16', 'w-14'];
+  return (
+    <div className="px-4 py-3">
+      <div className="rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A]/78">
+        {Array.from({ length: 8 }).map((_, rowIndex) => (
+          <div
+            key={rowIndex}
+            className="grid grid-cols-[1.2fr_0.72fr_0.72fr_1fr_1.35fr_0.85fr_0.85fr] items-center gap-4 border-t border-[#2A2B2B] px-3 py-3 first:border-t-0"
+          >
+            {columns.map((width, columnIndex) => (
+              <span
+                key={`${rowIndex}-${columnIndex}`}
+                className={`pirep-list-skeleton-block h-3 max-w-full rounded-full ${width}`}
+                style={{ animationDelay: `${(rowIndex * 0.08 + columnIndex * 0.035).toFixed(2)}s` }}
+              />
+            ))}
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -1228,9 +1275,7 @@ export function PirepsPage() {
             </div>
 
             {loading ? (
-              <div className="flex h-full items-center justify-center px-4 py-10">
-                <div className="codex-waiting-text text-[12px]">正在加载飞行报告...</div>
-              </div>
+              <PirepListSkeleton />
             ) : error ? (
               <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-rose-200/85">{error}</div>
             ) : rows.length === 0 ? (

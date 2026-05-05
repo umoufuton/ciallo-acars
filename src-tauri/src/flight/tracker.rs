@@ -701,6 +701,12 @@ impl FlightTracker {
     }
 
     pub fn handle_pause_state(&mut self, pause_flags: u32) -> Option<FlightEvent> {
+        if self.flight.phase == FlightPhase::Preflight {
+            self.prev_pause_flags = Some(pause_flags);
+            self.paused_since = None;
+            return None;
+        }
+
         let was_paused = self
             .prev_pause_flags
             .map(is_any_pause_active)
@@ -718,11 +724,10 @@ impl FlightTracker {
             self.flight.events.push(event.clone());
             Some(event)
         } else if was_paused && !is_paused {
-            let duration_secs = self
-                .paused_since
-                .take()
-                .map(|started| (Utc::now() - started).num_milliseconds() as f64 / 1000.0)
-                .unwrap_or(0.0)
+            let Some(paused_since) = self.paused_since.take() else {
+                return None;
+            };
+            let duration_secs = ((Utc::now() - paused_since).num_milliseconds() as f64 / 1000.0)
                 .max(0.0);
             let event = Self::event(
                 EventKind::Unpause,

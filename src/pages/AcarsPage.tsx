@@ -1637,6 +1637,34 @@ function buildVamsysPirepDataFromEvents(
   };
 }
 
+function resolvePirepFlightDistance(flightData: FlightData, dispatch: DispatchedFlight | null) {
+  const reportedDistance = toNumeric(flightData.distance);
+  if (reportedDistance != null && reportedDistance > 1) {
+    return Math.round(reportedDistance);
+  }
+
+  const reports = flightData.position_reports ?? [];
+  let trackDistanceNm = 0;
+  let previous: { lat: number; lon: number } | null = null;
+  for (const report of reports) {
+    const latitude = toNumeric(report.latitude);
+    const longitude = toNumeric(report.longitude);
+    if (latitude == null || longitude == null) continue;
+    if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
+    const current = { lat: latitude, lon: longitude };
+    if (previous) trackDistanceNm += haversineDistanceNm(previous, current);
+    previous = current;
+  }
+  if (trackDistanceNm > 1) return Math.round(trackDistanceNm);
+
+  const dispatchDistance = toNumeric(dispatch?.distanceNm);
+  if (dispatchDistance != null && dispatchDistance > 0) {
+    return Math.round(dispatchDistance);
+  }
+
+  return reportedDistance != null && reportedDistance > 0 ? Math.round(reportedDistance) : null;
+}
+
 function buildVamsysPirepPayload(params: {
   flightData: FlightData;
   events: FlightEvent[];
@@ -1655,6 +1683,7 @@ function buildVamsysPirepPayload(params: {
   const blockSeconds = computeBlockSeconds(events);
   const primaryLandingRate = pickPrimaryLandingRate(events, flightData.landing_vs);
   const nowIso = new Date().toISOString();
+  const flightDistance = resolvePirepFlightDistance(flightData, dispatch);
 
   return {
     id: null,
@@ -1678,7 +1707,8 @@ function buildVamsysPirepPayload(params: {
     pilot_route: plannedRoute,
     landing_rate: primaryLandingRate,
     landing_g: flightData.landing_g ?? null,
-    flight_distance: Number.isFinite(flightData.distance) ? Math.round(flightData.distance) : null,
+    flight_distance: flightDistance,
+    flight_distance_nm: flightDistance,
     flight_length: airborneSeconds,
     block_length: blockSeconds,
     credited_time: blockSeconds,

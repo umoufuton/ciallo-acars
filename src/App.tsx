@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
 import { TitleBar } from '@/components/TitleBar';
-import { HomePage } from '@/pages/HomePage';
 import { HomeV2Page } from '@/pages/HomeV2Page';
-import { AcarsPage } from '@/pages/AcarsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
 import { LoginPage } from '@/pages/LoginPage';
@@ -28,6 +27,54 @@ type UpdateDialogState = {
   payload: Extract<ClientUpdateCheckResponse, { hasUpdate: true }> | null;
 };
 
+type NavdataSource = 'navigraph' | 'msfs_stock' | 'third_party' | 'none';
+
+type NavdataStatus = {
+  available: boolean;
+  source: NavdataSource;
+  cycle?: string | null;
+  schemaVersion?: string | null;
+  warnings?: string[];
+};
+
+type NavdataPackage = {
+  path: string;
+  source: NavdataSource;
+  cycle?: string | null;
+};
+
+type NavdataScanResult = {
+  selectedPackagesPath?: string | null;
+  packages?: NavdataPackage[];
+  warnings?: string[];
+};
+
+function normalizeNavdataCycle(value: string | null | undefined) {
+  const normalized = value?.trim().toUpperCase();
+  return normalized ? normalized : null;
+}
+
+function pickAutoNavdataPackage(scan: NavdataScanResult) {
+  const packages = Array.isArray(scan.packages) ? scan.packages : [];
+  if (packages.length === 0) return null;
+
+  const selectedRoot = scan.selectedPackagesPath?.trim().toLowerCase();
+  if (!selectedRoot) return packages[0] ?? null;
+
+  return (
+    packages.find((pkg) => {
+      const packagePath = pkg.path.trim().toLowerCase();
+      return (
+        packagePath === selectedRoot ||
+        packagePath.startsWith(selectedRoot) ||
+        selectedRoot.startsWith(packagePath)
+      );
+    }) ??
+    packages[0] ??
+    null
+  );
+}
+
 function App() {
   const initSimListeners = useSimConnectStore((state) => state.initListeners);
   const initFlightListeners = useFlightStore((state) => state.initListeners);
@@ -37,8 +84,7 @@ function App() {
   const hydratePreferences = usePreferencesStore((state) => state.hydrate);
   const setCurrentUser = usePreferencesStore((state) => state.setCurrentUser);
   const isAuthenticated = authStatus === 'authenticated';
-  const normalizedPilotUsername = pilotUsername?.trim().toUpperCase() ?? '';
-  const canUseHomeV2 = normalizedPilotUsername === 'CCA0002' || normalizedPilotUsername === 'SAKANARCHE';
+  const navdataAutoCheckStartedRef = useRef(false);
   const [updateDialog, setUpdateDialog] = useState<UpdateDialogState>({
     visible: false,
     checking: true,
@@ -94,6 +140,68 @@ function App() {
   useEffect(() => {
     setCurrentUser(pilotUsername);
   }, [pilotUsername, setCurrentUser]);
+
+  useEffect(() => {
+    if (!isAuthenticated || navdataAutoCheckStartedRef.current) return;
+
+    navdataAutoCheckStartedRef.current = true;
+    let cancelled = false;
+
+    const run = async () => {
+      try {
+        const [status, scan] = await Promise.all([
+          invoke<NavdataStatus>('navdata_status'),
+          invoke<NavdataScanResult>('navdata_scan').catch((error) => {
+            console.warn('[navdata] auto scan failed', error);
+            return { packages: [], warnings: [] } satisfies NavdataScanResult;
+          }),
+        ]);
+        if (cancelled) return;
+
+        const selectedPackage = pickAutoNavdataPackage(scan);
+        const indexCycle = normalizeNavdataCycle(status.cycle);
+        const packageCycle = normalizeNavdataCycle(selectedPackage?.cycle);
+        const missingIndex = !status.available || status.source === 'none';
+        const schemaNeedsRebuild = (status.warnings ?? []).some((warning) => {
+          const normalized = warning.toLowerCase();
+          return normalized.includes('schema') && normalized.includes('rebuild');
+        });
+        const cycleMismatch = Boolean(packageCycle && indexCycle !== packageCycle);
+
+        if (!missingIndex && !schemaNeedsRebuild && !cycleMismatch) {
+          console.info('[navdata] auto check skipped', {
+            cycle: indexCycle,
+            source: status.source,
+          });
+          return;
+        }
+
+        console.info('[navdata] auto rebuild started', {
+          missingIndex,
+          schemaNeedsRebuild,
+          indexCycle,
+          packageCycle,
+          packagePath: selectedPackage?.path ?? null,
+        });
+
+        await invoke('navdata_rebuild_index', { packagesPath: null });
+        if (cancelled) return;
+
+        await invoke('navdata_prefetch_backend_airports').catch((error) => {
+          console.warn('[navdata] airport cache prefetch failed after auto rebuild', error);
+        });
+
+        console.info('[navdata] auto rebuild completed');
+      } catch (error) {
+        console.warn('[navdata] auto check failed', error);
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -210,9 +318,9 @@ function App() {
             <Sidebar />
             <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[var(--app-bg)]">
               <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/home-v2" element={canUseHomeV2 ? <HomeV2Page /> : <Navigate to="/" replace />} />
-                <Route path="/acars" element={canUseHomeV2 ? <Navigate to="/home-v2" replace /> : <AcarsPage />} />
+                <Route path="/" element={<HomeV2Page />} />
+                <Route path="/home-v2" element={<Navigate to="/" replace />} />
+                <Route path="/acars" element={<Navigate to="/" replace />} />
                 <Route path="/pireps" element={<PirepsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>
