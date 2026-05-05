@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PositionReport } from '@/stores/flight';
 import { cn } from '@/lib/utils';
+import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import { HomeMapControls } from '@/features/maps/components/HomeMapControls';
 import type { SelectedAirport } from '@/features/dispatch/uiTypes';
 import { fetchAirportMapIndex } from '@/features/maps/api';
@@ -90,42 +91,70 @@ export function AirlineOperationsMap({
   const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
   const airportIndexLoadedRef = useRef(false);
   const [mapReadyTick, setMapReadyTick] = useState(0);
-  const [mapZoom, setMapZoom] = useState(4);
-  const [weatherEnabled, setWeatherEnabled] = useState(true);
+  const mapView = useHomeV2UiStore((state) => state.mapView);
+  const setMapView = useHomeV2UiStore((state) => state.setMapView);
+  const weatherEnabled = useHomeV2UiStore((state) => state.weatherEnabled);
+  const setWeatherEnabled = useHomeV2UiStore((state) => state.setWeatherEnabled);
   const [weatherTileUrl, setWeatherTileUrl] = useState<string | null>(null);
   const [weatherBlockedFromZoom, setWeatherBlockedFromZoom] = useState<number | null>(null);
-  const [windRequested, setWindRequested] = useState(false);
-  const [windEnabled, setWindEnabled] = useState(false);
-  const [windOpacity, setWindOpacity] = useState(50);
+  const windRequested = useHomeV2UiStore((state) => state.windRequested);
+  const setWindRequested = useHomeV2UiStore((state) => state.setWindRequested);
+  const windOpacity = useHomeV2UiStore((state) => state.windOpacity);
+  const setWindOpacity = useHomeV2UiStore((state) => state.setWindOpacity);
   const [windLayerVisible, setWindLayerVisible] = useState(false);
   const [windLayerReadyTick, setWindLayerReadyTick] = useState(0);
-  const [labelsEnabled, setLabelsEnabled] = useState(false);
-  const [airportLayerEnabled, setAirportLayerEnabled] = useState(true);
-  const [routePointInfoEnabled, setRoutePointInfoEnabled] = useState(true);
+  const [windInitRetryTick, setWindInitRetryTick] = useState(0);
+  const windInitRetryCountRef = useRef(0);
+  const labelsEnabled = useHomeV2UiStore((state) => state.labelsEnabled);
+  const setLabelsEnabled = useHomeV2UiStore((state) => state.setLabelsEnabled);
+  const airportLayerEnabled = useHomeV2UiStore((state) => state.airportLayerEnabled);
+  const setAirportLayerEnabled = useHomeV2UiStore((state) => state.setAirportLayerEnabled);
+  const routePointInfoEnabled = useHomeV2UiStore((state) => state.routePointInfoEnabled);
+  const setRoutePointInfoEnabled = useHomeV2UiStore((state) => state.setRoutePointInfoEnabled);
   const [airportPoints, setAirportPoints] = useState<AirportMapPoint[]>([]);
   const [airportViewportTick, setAirportViewportTick] = useState(0);
+  const mapZoom = mapView.zoom;
 
   const syncMapTilerToLeaflet = useCallback((mapTiler = mapTilerRef.current) => {
     const map = mapRef.current;
     if (!map || !mapTiler) return;
-    const center = map.getCenter();
-    mapTiler.map.resize?.();
-    mapTiler.map.jumpTo({
-      center: [center.lng, center.lat],
-      zoom: leafletZoomToMapTilerZoom(map.getZoom()),
-    });
-    mapTiler.map.triggerRepaint?.();
+    try {
+      const center = map.getCenter();
+      mapTiler.map.resize?.();
+      mapTiler.map.jumpTo({
+        center: [center.lng, center.lat],
+        zoom: leafletZoomToMapTilerZoom(map.getZoom()),
+      });
+      mapTiler.map.triggerRepaint?.();
+    } catch (error) {
+      console.warn('[home-v2] wind layer sync failed', error);
+    }
   }, []);
 
   const handleWindToggle = useCallback(() => {
-    if (windRequested) {
-      setWindRequested(false);
-      setWindEnabled(false);
+    setWindRequested(!windRequested);
+  }, [setWindRequested, windRequested]);
+
+  const disposeWindLayer = useCallback(() => {
+    const mapTiler = mapTilerRef.current;
+    mapTilerRef.current = null;
+    if (!mapTiler) {
+      setWindLayerVisible(false);
       return;
     }
-    setWindRequested(true);
-    setWindEnabled(true);
-  }, [windRequested]);
+    try {
+      mapTiler.windLayer?.animate?.(0);
+      mapTiler.windLayer?.setOpacity?.(0);
+    } catch (error) {
+      console.warn('[home-v2] wind layer stop failed', error);
+    }
+    try {
+      mapTiler.map?.remove?.();
+    } catch (error) {
+      console.warn('[home-v2] wind map dispose failed', error);
+    }
+    setWindLayerVisible(false);
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -135,6 +164,7 @@ export function AirlineOperationsMap({
       if (disposed || !containerRef.current) return;
 
       leafletRef.current = L;
+      const initialView = useHomeV2UiStore.getState().mapView;
       const map = L.map(containerRef.current, {
         zoomControl: false,
         attributionControl: false,
@@ -143,7 +173,7 @@ export function AirlineOperationsMap({
         minZoom: HOME_MAP_MIN_ZOOM,
         maxBounds: HOME_MAP_MAX_BOUNDS,
         maxBoundsViscosity: 1,
-      }).setView([33.5, 96.5], 4);
+      }).setView(initialView.center, initialView.zoom);
       map.getContainer().style.background = 'transparent';
 
       const weatherPane = map.createPane('home-weather-overlay');
@@ -173,12 +203,19 @@ export function AirlineOperationsMap({
       mapRef.current = map;
       window.setTimeout(() => map.invalidateSize(), 120);
       setMapReadyTick((tick) => tick + 1);
-      setMapZoom(map.getZoom());
+      const rememberMapView = () => {
+        const center = map.getCenter();
+        setMapView({ center: [center.lat, center.lng], zoom: map.getZoom() });
+      };
+      rememberMapView();
       map.on('zoomend', () => {
-        setMapZoom(map.getZoom());
+        rememberMapView();
         setAirportViewportTick((value) => value + 1);
       });
-      map.on('moveend', () => setAirportViewportTick((value) => value + 1));
+      map.on('moveend', () => {
+        rememberMapView();
+        setAirportViewportTick((value) => value + 1);
+      });
     })();
 
     return () => {
@@ -191,10 +228,9 @@ export function AirlineOperationsMap({
       labelsLayerRef.current = null;
       airportLayerRef.current = null;
       routeLayerRef.current = null;
-      mapTilerRef.current?.map.remove();
-      mapTilerRef.current = null;
+      disposeWindLayer();
     };
-  }, []);
+  }, [disposeWindLayer, setMapView]);
 
   useEffect(() => {
     if (!weatherEnabled) return;
@@ -568,20 +604,37 @@ export function AirlineOperationsMap({
   }, [arrivalAirport, departureAirport, mapReadyTick, resolvedRoute, routePointInfoEnabled]);
 
   useEffect(() => {
-    if (!windEnabled) {
-      mapTilerRef.current?.windLayer?.animate(0);
-      mapTilerRef.current?.windLayer?.setOpacity?.(0);
-      mapTilerRef.current?.map.remove();
-      mapTilerRef.current = null;
-      setWindLayerVisible(false);
+    if (!windRequested) {
+      windInitRetryCountRef.current = 0;
+      disposeWindLayer();
       return;
     }
     const map = mapRef.current;
     const container = mapTilerContainerRef.current;
     if (!map || !container) return;
     let cancelled = false;
+    let loadHandler: (() => void) | null = null;
+    const failWindLayer = (error: unknown) => {
+      if (cancelled) return;
+      console.warn('[home-v2] wind layer failed', error);
+      disposeWindLayer();
+      if (windInitRetryCountRef.current < 2) {
+        windInitRetryCountRef.current += 1;
+        window.setTimeout(() => {
+          if (!cancelled && useHomeV2UiStore.getState().windRequested) {
+            setWindInitRetryTick((value) => value + 1);
+          }
+        }, 180);
+        return;
+      }
+      windInitRetryCountRef.current = 0;
+      setWindRequested(false);
+    };
     const initWind = async () => {
-      if (!HOME_MAPTILER_KEY) return;
+      if (!HOME_MAPTILER_KEY) {
+        failWindLayer('Missing VITE_MAPTILER_KEY');
+        return;
+      }
       try {
         const [maptilersdk, maptilerweather] = await Promise.all([import('@maptiler/sdk'), import('@maptiler/weather')]);
         if (cancelled) return;
@@ -602,56 +655,92 @@ export function AirlineOperationsMap({
           mapTilerRef.current = { map: mtMap, windLayer: null };
         }
         const finalizeWindLayer = () => {
-          if (cancelled || !mapTilerRef.current?.windLayer) return;
-          syncMapTilerToLeaflet(mapTilerRef.current);
-          mapTilerRef.current.windLayer.setOpacity?.(windOpacity / 100);
-          mapTilerRef.current.windLayer.animate?.(1);
-          window.requestAnimationFrame(() => {
-            if (cancelled) return;
+          try {
+            if (cancelled || !mapTilerRef.current?.windLayer) return;
             syncMapTilerToLeaflet(mapTilerRef.current);
-            mapTilerRef.current?.windLayer?.animate?.(1);
-            setWindLayerVisible(true);
-            setWindLayerReadyTick((value) => value + 1);
-          });
+            // MapTiler WindLayer can occasionally fail to render on the first real
+            // activation unless its animation pipeline has been warmed once.
+            mapTilerRef.current.windLayer.setOpacity?.(0);
+            mapTilerRef.current.windLayer.animate?.(1);
+            mapTilerRef.current.windLayer.animate?.(0);
+            window.requestAnimationFrame(() => {
+              try {
+                if (cancelled) return;
+                syncMapTilerToLeaflet(mapTilerRef.current);
+                mapTilerRef.current?.windLayer?.setOpacity?.(0);
+                mapTilerRef.current?.windLayer?.animate?.(1);
+                mapTilerRef.current?.windLayer?.animate?.(0);
+                window.requestAnimationFrame(() => {
+                  try {
+                    if (cancelled) return;
+                    syncMapTilerToLeaflet(mapTilerRef.current);
+                    mapTilerRef.current?.windLayer?.setOpacity?.(windOpacity / 100);
+                    mapTilerRef.current?.windLayer?.animate?.(1);
+                    windInitRetryCountRef.current = 0;
+                    setWindLayerVisible(true);
+                    setWindLayerReadyTick((value) => value + 1);
+                  } catch (error) {
+                    failWindLayer(error);
+                  }
+                });
+              } catch (error) {
+                failWindLayer(error);
+              }
+            });
+          } catch (error) {
+            failWindLayer(error);
+          }
         };
         const attachWindLayer = () => {
-          if (cancelled || !mapTilerRef.current || mapTilerRef.current.windLayer) return;
-          const windLayer = new maptilerweather.WindLayer({
-            opacity: windOpacity / 100,
-            color: [201, 230, 255, 204],
-            fastColor: [126, 245, 255, 235],
-            density: 1.8,
-            size: 1.35,
-            speed: 0.0012,
-            fadeFactor: 0.08,
-          });
-          mapTilerRef.current.map.addLayer(windLayer);
-          mapTilerRef.current.windLayer = windLayer;
-          finalizeWindLayer();
+          try {
+            if (cancelled || !mapTilerRef.current || mapTilerRef.current.windLayer) return;
+            const windLayer = new maptilerweather.WindLayer({
+              opacity: windOpacity / 100,
+              color: [201, 230, 255, 204],
+              fastColor: [126, 245, 255, 235],
+              density: 1.8,
+              size: 1.35,
+              speed: 0.0012,
+              fadeFactor: 0.08,
+            });
+            mapTilerRef.current.map.addLayer(windLayer);
+            mapTilerRef.current.windLayer = windLayer;
+            finalizeWindLayer();
+          } catch (error) {
+            failWindLayer(error);
+          }
         };
         if (!mapTilerRef.current.windLayer) {
           if (!mapTilerRef.current.map.loaded()) {
-            mapTilerRef.current.map.once('load', attachWindLayer);
+            loadHandler = attachWindLayer;
+            mapTilerRef.current.map.once('load', loadHandler);
             return;
           }
           attachWindLayer();
           return;
         }
         finalizeWindLayer();
-      } catch {
-        if (!cancelled) setWindLayerVisible(false);
+      } catch (error) {
+        failWindLayer(error);
       }
     };
     void initWind();
     return () => {
       cancelled = true;
+      if (loadHandler && mapTilerRef.current?.map?.off) {
+        try {
+          mapTilerRef.current.map.off('load', loadHandler);
+        } catch {
+          // MapTiler may already be disposed.
+        }
+      }
     };
-  }, [windEnabled, windOpacity, mapReadyTick, syncMapTilerToLeaflet]);
+  }, [disposeWindLayer, mapReadyTick, setWindRequested, syncMapTilerToLeaflet, windInitRetryTick, windOpacity, windRequested]);
 
   useEffect(() => {
     const map = mapRef.current;
     const mapTiler = mapTilerRef.current;
-    if (!windEnabled || !map || !mapTiler) return;
+    if (!windRequested || !map || !mapTiler) return;
     let rafId: number | null = null;
     const syncView = () => {
       if (rafId != null) return;
@@ -672,7 +761,7 @@ export function AirlineOperationsMap({
       map.off('moveend', syncView);
       map.off('zoomend', syncView);
     };
-  }, [mapReadyTick, syncMapTilerToLeaflet, windEnabled, windLayerReadyTick]);
+  }, [mapReadyTick, syncMapTilerToLeaflet, windLayerReadyTick, windRequested]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -782,12 +871,12 @@ export function AirlineOperationsMap({
         routePointInfoEnabled={routePointInfoEnabled}
         labelsEnabled={labelsEnabled}
         simconnectStatus={simconnectStatus}
-        onToggleWeather={() => setWeatherEnabled((value) => !value)}
+        onToggleWeather={() => setWeatherEnabled(!weatherEnabled)}
         onToggleWind={handleWindToggle}
         onWindOpacityChange={setWindOpacity}
-        onToggleAirportLayer={() => setAirportLayerEnabled((value) => !value)}
-        onToggleRoutePointInfo={() => setRoutePointInfoEnabled((value) => !value)}
-        onToggleLabels={() => setLabelsEnabled((value) => !value)}
+        onToggleAirportLayer={() => setAirportLayerEnabled(!airportLayerEnabled)}
+        onToggleRoutePointInfo={() => setRoutePointInfoEnabled(!routePointInfoEnabled)}
+        onToggleLabels={() => setLabelsEnabled(!labelsEnabled)}
       />
     </div>
   );

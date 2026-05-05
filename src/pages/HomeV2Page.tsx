@@ -6,6 +6,7 @@ import { useDispatchStore } from '@/stores/dispatch';
 import { useFlightStore } from '@/stores/flight';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useSimConnectStore } from '@/stores/simconnect';
+import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import { cn } from '@/lib/utils';
 import { toRecord } from '@/lib/nestedRecords';
 import { NoticeDialog } from '@/shared/ui/NoticeDialog';
@@ -134,11 +135,16 @@ export function HomeV2Page() {
   const flightData = useFlightStore((state) => state.flightData);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingFlightCancel, setConfirmingFlightCancel] = useState(false);
-  const [quickDispatchHudOpen, setQuickDispatchHudOpen] = useState(false);
-  const [quickDispatchHudCollapsed, setQuickDispatchHudCollapsed] = useState(false);
-  const [quickDispatchPreflight, setQuickDispatchPreflight] = useState(false);
+  const quickDispatchHudOpen = useHomeV2UiStore((state) => state.quickDispatchHudOpen);
+  const quickDispatchHudCollapsed = useHomeV2UiStore((state) => state.quickDispatchHudCollapsed);
+  const quickDispatchPreflight = useHomeV2UiStore((state) => state.quickDispatchPreflight);
+  const setQuickDispatchHudOpen = useHomeV2UiStore((state) => state.setQuickDispatchHudOpen);
+  const setQuickDispatchHudCollapsed = useHomeV2UiStore((state) => state.setQuickDispatchHudCollapsed);
+  const setQuickDispatchPreflight = useHomeV2UiStore((state) => state.setQuickDispatchPreflight);
+  const resetHomeDispatchUi = useHomeV2UiStore((state) => state.resetDispatchUi);
   const localQuickDispatchActive = Boolean(dispatch?.localOnly) || quickDispatchPreflight;
-  const [acarsLogExpanded, setAcarsLogExpanded] = useState(false);
+  const acarsLogExpanded = useHomeV2UiStore((state) => state.acarsLogExpanded);
+  const setAcarsLogExpanded = useHomeV2UiStore((state) => state.setAcarsLogExpanded);
   const [acarsStartNotice, setAcarsStartNotice] = useState<{ title: string; body: string } | null>(null);
   const [lastFlightTimestampMs, setLastFlightTimestampMs] = useState<number | null>(null);
   const simconnectReady = simconnectStatus === 'connected';
@@ -229,10 +235,8 @@ export function HomeV2Page() {
   });
 
   const resetDispatchUiAfterPirepUpload = useCallback(() => {
-    setQuickDispatchPreflight(false);
-    setQuickDispatchHudOpen(false);
-    setQuickDispatchHudCollapsed(false);
-  }, []);
+    resetHomeDispatchUi();
+  }, [resetHomeDispatchUi]);
   const navigateToPireps = useCallback(() => navigate('/pireps'), [navigate]);
 
   useEffect(() => {
@@ -500,9 +504,7 @@ export function HomeV2Page() {
     setConfirmingDelete(false);
     const currentDispatch = useDispatchStore.getState().dispatchedFlight;
     clearDispatch();
-    setQuickDispatchPreflight(false);
-    setQuickDispatchHudOpen(false);
-    setQuickDispatchHudCollapsed(false);
+    resetHomeDispatchUi();
     resetRouteOverlay();
     await deleteRemoteDispatch(currentDispatch);
   };
@@ -520,9 +522,7 @@ export function HomeV2Page() {
     clearSession();
     resetAcars();
     clearDispatch();
-    setQuickDispatchPreflight(false);
-    setQuickDispatchHudOpen(false);
-    setQuickDispatchHudCollapsed(false);
+    resetHomeDispatchUi();
     setConfirmingDelete(false);
     resetSummaryUpload();
     resetRouteOverlay();
