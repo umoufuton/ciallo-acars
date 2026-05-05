@@ -28,6 +28,7 @@ import { useFlightStore, type FlightData, type FlightEvent, type PositionReport 
 import { usePreferencesStore } from '@/stores/preferences';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { cn } from '@/lib/utils';
+import { createJourneyEteState, estimateJourneyRemainingSeconds } from '@/lib/journey-ete';
 import type { AirlineMembershipContext, PublicPilot } from '@/types/auth';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
@@ -5764,6 +5765,7 @@ export function HomeV2Page() {
   const [departureMetar, setDepartureMetar] = useState<AirportMetarStatus>(EMPTY_AIRPORT_METAR);
   const [arrivalMetar, setArrivalMetar] = useState<AirportMetarStatus>(EMPTY_AIRPORT_METAR);
   const metarRequestSeqRef = useRef<Record<AirportPickerRole, number>>({ departure: 0, arrival: 0 });
+  const journeyEteStateRef = useRef(createJourneyEteState());
   const [airportSearchRole, setAirportSearchRole] = useState<AirportPickerRole | null>(null);
   const [airportSearchQuery, setAirportSearchQuery] = useState('');
   const [airportSearchResults, setAirportSearchResults] = useState<SelectedAirport[]>([]);
@@ -6046,14 +6048,29 @@ export function HomeV2Page() {
       totalDistance && remainingDistanceNm != null
         ? Math.min(1, Math.max(0, 1 - remainingDistanceNm / totalDistance))
         : 0;
-    const groundSpeed = aircraftData?.ground_speed ?? latestPoint?.ground_speed ?? 0;
     const scheduledSeconds = parseDurationTextToSeconds(dispatch?.estimatedTime);
-    const remainingSeconds =
-      groundSpeed > 30 && remainingDistanceNm != null
-        ? Math.round((remainingDistanceNm / groundSpeed) * 3600)
-        : scheduledSeconds == null || remainingDistanceNm == null || !totalDistance
-          ? null
-          : Math.max(0, Math.round(scheduledSeconds * Math.max(0, remainingDistanceNm / totalDistance)));
+    const latestPointTimeMs =
+      typeof latestPoint?.timestamp === 'string'
+        ? new Date(latestPoint.timestamp).getTime()
+        : null;
+    const timestampMs =
+      typeof aircraftData?.timestamp === 'number' && Number.isFinite(aircraftData.timestamp)
+        ? aircraftData.timestamp
+        : latestPointTimeMs != null && Number.isFinite(latestPointTimeMs)
+          ? latestPointTimeMs
+          : Date.now();
+    const routeKey = `${dispatch?.departureIcao ?? departureAirport?.icao ?? flightData?.departure_icao ?? '----'}-${dispatch?.arrivalIcao ?? arrivalAirport?.icao ?? flightData?.arrival_icao ?? '----'}-${Math.round(totalDistance ?? 0)}`;
+    const remainingSeconds = estimateJourneyRemainingSeconds(
+      {
+        phase: acarsPhase,
+        routeKey,
+        totalDistanceNm: totalDistance,
+        remainingDistanceNm,
+        scheduledSeconds,
+        timestampMs,
+      },
+      journeyEteStateRef.current,
+    );
     return {
       progress: progressValue,
       remainingDistanceNm,
@@ -6065,9 +6082,14 @@ export function HomeV2Page() {
     departureAirport,
     dispatch?.distanceNm,
     dispatch?.estimatedTime,
+    dispatch?.arrivalIcao,
+    dispatch?.departureIcao,
     dispatch?.localArrivalAirport,
+    flightData?.arrival_icao,
     flightData?.distance,
+    flightData?.departure_icao,
     flightData?.position_reports,
+    acarsPhase,
   ]);
   const routeProgress = Math.round(Math.min(1, Math.max(0, journeyProgress.progress)) * 100);
   const latestPositionReport = flightData?.position_reports?.length

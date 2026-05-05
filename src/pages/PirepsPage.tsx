@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import 'leaflet/dist/leaflet.css';
 import { ApiError, apiRequest } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth';
@@ -107,6 +107,28 @@ type TrackPoint = {
   timestamp: string;
 };
 
+type LandingTelemetryChartPoint = {
+  relativeSeconds: number;
+  time: string;
+  radioAltitude: number;
+  verticalSpeed: number;
+  gForce: number;
+  pitch: number;
+  groundSpeed: number;
+  reversePercent: number;
+  onGround: boolean;
+};
+
+type LandingAnalysis = {
+  points: LandingTelemetryChartPoint[];
+  landingRate: number | null;
+  observedLandingRate: number | null;
+  gForce: number | null;
+  pitch: number | null;
+  sampleCount: number;
+  estimateSource: string | null;
+};
+
 const ISO_TIMEZONE_SUFFIX_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
 
 function parseTimestamp(input: string | null | undefined): Date | null {
@@ -176,6 +198,98 @@ function toFiniteNumber(value: unknown): number | null {
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;
+}
+
+function readObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function landingTelemetryTimestampMs(sample: Record<string, unknown>): number | null {
+  return (
+    toFiniteNumber(sample.timestamp_ms) ??
+    toFiniteNumber(sample.timestampMs) ??
+    toFiniteNumber(sample.timestamp)
+  );
+}
+
+function maxTelemetryArrayPercent(value: unknown): number {
+  if (!Array.isArray(value)) return 0;
+  return value.reduce((max, item) => {
+    const parsed = toFiniteNumber(item);
+    return parsed == null ? max : Math.max(max, parsed);
+  }, 0);
+}
+
+function extractLandingAnalysis(events: FlightEvent[] | null | undefined): LandingAnalysis | null {
+  const eventList = events ?? [];
+  const touchdownEvent = [...eventList]
+    .reverse()
+    .find((event) => {
+      const kind = event.kind?.toUpperCase();
+      const payload = readObject(event.payload);
+      return (kind === 'TOUCHDOWN' || kind === 'BOUNCE') && Array.isArray(payload?.landing_telemetry);
+    });
+  if (!touchdownEvent) return null;
+
+  const landedEvent = [...eventList]
+    .reverse()
+    .find((event) => {
+      const kind = event.kind?.toUpperCase();
+      const payload = readObject(event.payload);
+      return kind === 'LANDED' && Array.isArray(payload?.landing_telemetry);
+    });
+
+  const touchdownPayload = readObject(touchdownEvent.payload);
+  const landedPayload = readObject(landedEvent?.payload);
+  const touchdownTelemetry = Array.isArray(touchdownPayload?.landing_telemetry) ? touchdownPayload.landing_telemetry : [];
+  const landedTelemetry = Array.isArray(landedPayload?.landing_telemetry) ? landedPayload.landing_telemetry : [];
+  const rawTelemetry = landedTelemetry.length > touchdownTelemetry.length ? landedTelemetry : touchdownTelemetry;
+  const firstGroundSample = rawTelemetry
+    .map((item) => readObject(item))
+    .filter((item): item is Record<string, unknown> => Boolean(item))
+    .find((item) => item.on_ground === true || item.onGround === true);
+  const eventMs = toTimestampMs(touchdownEvent.timestamp);
+  const touchdownTimestampMs =
+    (firstGroundSample ? landingTelemetryTimestampMs(firstGroundSample) : null) ??
+    (Number.isFinite(eventMs) ? eventMs : null);
+  if (touchdownTimestampMs == null) return null;
+
+  const points = rawTelemetry
+    .map((item) => {
+      const sample = readObject(item);
+      if (!sample) return null;
+      const timestampMs = landingTelemetryTimestampMs(sample);
+      const radioAltitude = toFiniteNumber(sample.radio_altitude_ft ?? sample.radioAltitudeFt ?? sample.radio_altitude);
+      const verticalSpeed = toFiniteNumber(sample.vertical_speed_fpm ?? sample.verticalSpeedFpm ?? sample.vertical_speed);
+      const gForce = toFiniteNumber(sample.g_force ?? sample.gForce);
+      if (timestampMs == null || radioAltitude == null || verticalSpeed == null || gForce == null) return null;
+      const relativeSeconds = (timestampMs - touchdownTimestampMs) / 1000;
+      return {
+        relativeSeconds,
+        time: Math.abs(relativeSeconds) < 0.05 ? 'TD' : `${relativeSeconds > 0 ? '+' : ''}${relativeSeconds.toFixed(1)}s`,
+        radioAltitude: Math.max(0, Math.round(radioAltitude)),
+        verticalSpeed: Math.round(verticalSpeed),
+        gForce: Number(gForce.toFixed(2)),
+        pitch: toFiniteNumber(sample.pitch_degrees ?? sample.pitchDegrees) ?? 0,
+        groundSpeed: toFiniteNumber(sample.ground_speed_kts ?? sample.groundSpeedKts ?? sample.ground_speed) ?? 0,
+        reversePercent: maxTelemetryArrayPercent(sample.reverse_nozzle_percent ?? sample.reverseNozzlePercent),
+        onGround: sample.on_ground === true || sample.onGround === true,
+      } satisfies LandingTelemetryChartPoint;
+    })
+    .filter((point): point is LandingTelemetryChartPoint => Boolean(point))
+    .sort((left, right) => left.relativeSeconds - right.relativeSeconds);
+
+  if (points.length < 2) return null;
+  const estimate = readObject(touchdownPayload?.landing_rate_estimate ?? touchdownPayload?.landingRateEstimate);
+  return {
+    points,
+    landingRate: toFiniteNumber(touchdownPayload?.vertical_speed_fpm ?? touchdownPayload?.verticalSpeedFpm),
+    observedLandingRate: toFiniteNumber(touchdownPayload?.observed_vertical_speed_fpm ?? touchdownPayload?.observedVerticalSpeedFpm),
+    gForce: toFiniteNumber(touchdownPayload?.g_force ?? touchdownPayload?.gForce),
+    pitch: toFiniteNumber(touchdownPayload?.pitch_degrees ?? touchdownPayload?.pitchDegrees),
+    sampleCount: toFiniteNumber(estimate?.sample_count ?? estimate?.sampleCount) ?? points.length,
+    estimateSource: typeof estimate?.source === 'string' ? estimate.source : null,
+  };
 }
 
 function normalizeTrackPoints(points: PositionReport[]): TrackPoint[] {
@@ -528,6 +642,7 @@ function ReadonlyFlightReport(props: {
       ),
     [events],
   );
+  const landingAnalysis = useMemo(() => extractLandingAnalysis(events), [events]);
 
   const effectiveSummary: PirepSummary = summary ?? {
     id: listRow.id,
@@ -671,6 +786,172 @@ function ReadonlyFlightReport(props: {
             )}
           </div>
         </section>
+
+        {landingAnalysis ? (
+          <section className={`min-h-[280px] ${REPORT_PANEL_CLASS}`}>
+            <div className="mb-2 flex items-start justify-between gap-3">
+              <div>
+                <div className={REPORT_SECTION_LABEL_CLASS}>Landing Analysis</div>
+                <div className="text-[11px] text-[#888888]">RA &lt; 500 ft telemetry around touchdown</div>
+              </div>
+              <div className="grid grid-cols-4 gap-1 text-right text-[10px]">
+                <div className={REPORT_CELL_CLASS}>
+                  <div className={REPORT_LABEL_CLASS}>Rate</div>
+                  <div className={REPORT_VALUE_CLASS}>
+                    {landingAnalysis.landingRate == null ? '--' : `${Math.round(landingAnalysis.landingRate)} fpm`}
+                  </div>
+                </div>
+                <div className={REPORT_CELL_CLASS}>
+                  <div className={REPORT_LABEL_CLASS}>Raw VS</div>
+                  <div className={REPORT_VALUE_CLASS}>
+                    {landingAnalysis.observedLandingRate == null ? '--' : `${Math.round(landingAnalysis.observedLandingRate)} fpm`}
+                  </div>
+                </div>
+                <div className={REPORT_CELL_CLASS}>
+                  <div className={REPORT_LABEL_CLASS}>G</div>
+                  <div className={REPORT_VALUE_CLASS}>{landingAnalysis.gForce == null ? '--' : landingAnalysis.gForce.toFixed(2)}</div>
+                </div>
+                <div className={REPORT_CELL_CLASS}>
+                  <div className={REPORT_LABEL_CLASS}>Samples</div>
+                  <div className={REPORT_VALUE_CLASS}>{landingAnalysis.sampleCount}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="h-[210px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={landingAnalysis.points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                  <CartesianGrid stroke="#2A2B2B" vertical={false} />
+                  <XAxis
+                    dataKey="relativeSeconds"
+                    type="number"
+                    tick={{ fill: '#888888', fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#2A2B2B' }}
+                    tickFormatter={(value) => (Math.abs(Number(value)) < 0.05 ? 'TD' : `${Number(value).toFixed(1)}s`)}
+                    domain={['dataMin', 'dataMax']}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={{ fill: '#888888', fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#2A2B2B' }}
+                    width={42}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    tick={{ fill: '#888888', fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#2A2B2B' }}
+                    width={46}
+                  />
+                  <YAxis yAxisId="g" orientation="right" hide domain={['dataMin - 0.1', 'dataMax + 0.1']} />
+                  <YAxis yAxisId="gs" orientation="right" hide domain={['dataMin - 5', 'dataMax + 5']} />
+                  <YAxis yAxisId="reverse" orientation="right" hide domain={[0, 100]} />
+                  <Tooltip
+                    labelFormatter={(value) => (Math.abs(Number(value)) < 0.05 ? 'TD' : `${Number(value).toFixed(2)}s`)}
+                    formatter={(value, name) => {
+                      const unit =
+                        name === 'G'
+                          ? ''
+                          : name === 'RA'
+                            ? ' ft'
+                            : name === 'GS'
+                              ? ' kt'
+                              : name === 'REV'
+                                ? '%'
+                                : ' fpm';
+                      const displayValue = typeof value === 'number' && name === 'G' ? value.toFixed(2) : value;
+                      return [`${displayValue}${unit}`, name];
+                    }}
+                    contentStyle={{
+                      background: '#0A0A0A',
+                      border: '1px solid #2A2B2B',
+                      borderRadius: '6px',
+                      color: '#FEFEFE',
+                      fontSize: '11px',
+                    }}
+                  />
+                  <ReferenceLine
+                    x={0}
+                    stroke="#FF6363"
+                    strokeOpacity={0.78}
+                    strokeDasharray="3 3"
+                    label={{
+                      value: 'TOUCHDOWN',
+                      position: 'insideTopRight',
+                      fill: '#FFB4B4',
+                      fontSize: 10,
+                      letterSpacing: 1.4,
+                    }}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="basis"
+                    dataKey="radioAltitude"
+                    stroke="#67e8f9"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    dot={false}
+                    name="RA"
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="basis"
+                    dataKey="verticalSpeed"
+                    stroke="#FF6363"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    dot={false}
+                    name="VS"
+                  />
+                  <Line
+                    yAxisId="gs"
+                    type="basis"
+                    dataKey="groundSpeed"
+                    stroke="#94a3b8"
+                    strokeWidth={1.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    dot={false}
+                    name="GS"
+                  />
+                  <Line
+                    yAxisId="reverse"
+                    type="basis"
+                    dataKey="reversePercent"
+                    stroke="#c084fc"
+                    strokeWidth={1.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    dot={false}
+                    name="REV"
+                  />
+                  <Line
+                    yAxisId="g"
+                    type="basis"
+                    dataKey="gForce"
+                    stroke="#fbbf24"
+                    strokeWidth={1.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    dot={false}
+                    name="G"
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="mt-2 grid grid-cols-3 gap-2 text-[10px] text-[#888888]">
+              <div>Source: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.estimateSource ?? '--'}</span></div>
+              <div>Pitch: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.pitch == null ? '--' : `${landingAnalysis.pitch.toFixed(1)}°`}</span></div>
+              <div>Window: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.points[0]?.time ?? '--'} to {landingAnalysis.points[landingAnalysis.points.length - 1]?.time ?? '--'}</span></div>
+            </div>
+          </section>
+        ) : null}
       </div>
 
       <div className="flex min-h-0 flex-col gap-3">

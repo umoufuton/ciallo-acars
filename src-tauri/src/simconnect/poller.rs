@@ -1,5 +1,6 @@
 use crate::flight::tracker::FlightTracker;
 use crate::models::aircraft_data::AircraftData;
+use crate::models::flight_phase::FlightPhase;
 use parking_lot::Mutex;
 use simconnect::{DispatchResult, SimConnector};
 use std::sync::Arc;
@@ -47,6 +48,7 @@ struct AircraftState {
 
 const EVENT_ID_PAUSE_EX1: u32 = 100;
 const EVENT_ID_CRASHED: u32 = 101;
+const LANDING_HIGH_FREQUENCY_RA_FT: f64 = 500.0;
 
 pub async fn run_simconnect_loop(
     app_handle: AppHandle,
@@ -57,6 +59,7 @@ pub async fn run_simconnect_loop(
 ) {
     let mut conn: Option<SimConnector> = None;
     let mut interval_timer = interval(Duration::from_millis(100));
+    let mut landing_high_frequency_active = false;
 
     loop {
         tokio::select! {
@@ -118,14 +121,31 @@ pub async fn run_simconnect_loop(
                                         timestamp,
                                     };
 
-                                    let events = {
+                                    let (events, desired_high_frequency) = {
                                         let mut tracker = flight_tracker.lock();
                                         if let Some(ref mut t) = *tracker {
-                                            t.update(&aircraft_data)
+                                            let events = t.update(&aircraft_data);
+                                            let desired_high_frequency = t.flight.phase == FlightPhase::Approaching
+                                                && aircraft_data.radio_altitude < LANDING_HIGH_FREQUENCY_RA_FT
+                                                && !aircraft_data.on_ground;
+                                            (events, desired_high_frequency)
                                         } else {
-                                            vec![]
+                                            (vec![], false)
                                         }
                                     };
+
+                                    if desired_high_frequency != landing_high_frequency_active {
+                                        let period = if desired_high_frequency {
+                                            simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SIM_FRAME
+                                        } else {
+                                            simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND
+                                        };
+                                        if request_aircraft_data(connector, period) {
+                                            landing_high_frequency_active = desired_high_frequency;
+                                            let label = if desired_high_frequency { "high" } else { "normal" };
+                                            let _ = app_handle.emit("simconnect-sampling-mode", label);
+                                        }
+                                    }
 
                                     for event in events {
                                         let _ = app_handle.emit("flight-event", &event);
@@ -141,21 +161,22 @@ pub async fn run_simconnect_loop(
                                 if let Some(ref mut t) = *tracker {
                                     match event.uEventID {
                                         EVENT_ID_PAUSE_EX1 => t.handle_pause_state(event.dwData),
-                                        EVENT_ID_CRASHED => Some(t.handle_crash()),
-                                        _ => None,
+                                        EVENT_ID_CRASHED => vec![t.handle_crash()],
+                                        _ => Vec::new(),
                                     }
                                 } else {
-                                    None
+                                    Vec::new()
                                 }
                             };
 
-                            if let Some(event) = emitted {
+                            for event in emitted {
                                 let _ = app_handle.emit("flight-event", &event);
                             }
                         }
                         Ok(DispatchResult::Quit(_)) => {
                             let _ = app_handle.emit("simconnect-error", "SimConnect disconnected");
                             *is_connected.lock() = false;
+                            landing_high_frequency_active = false;
                             conn = None;
                         }
                         Ok(DispatchResult::Exception(ex)) => {
@@ -175,8 +196,11 @@ pub async fn run_simconnect_loop(
                                 register_data_definitions(&mut new_conn);
                                 new_conn.subscribe_to_system_event(EVENT_ID_PAUSE_EX1, "Pause_EX1");
                                 new_conn.subscribe_to_system_event(EVENT_ID_CRASHED, "Crashed");
-                                new_conn.request_data_on_sim_object(0, 0, 0,
-                                    simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND, 0, 0, 0, 0);
+                                request_aircraft_data(
+                                    &new_conn,
+                                    simconnect::SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND,
+                                );
+                                landing_high_frequency_active = false;
                                 conn = Some(new_conn);
                                 *is_connected.lock() = true;
                                 let _ = app_handle.emit("simconnect-connected", true);
@@ -301,4 +325,11 @@ fn register_data_definitions(conn: &mut SimConnector) {
     conn.add_data_definition(0, "SIMULATION RATE", "Number", f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "G FORCE", "GForce", f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "IS SLEW ACTIVE", "Bool", f64, u32::MAX, 0.0);
+}
+
+fn request_aircraft_data(
+    conn: &SimConnector,
+    period: simconnect::SIMCONNECT_CLIENT_DATA_PERIOD,
+) -> bool {
+    conn.request_data_on_sim_object(0, 0, 0, period, 0, 0, 0, 0)
 }

@@ -48,6 +48,39 @@ pub struct FlightEvent {
     pub payload: EventPayload,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LandingTelemetrySample {
+    pub timestamp_ms: u64,
+    pub on_ground: bool,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude_ft: f64,
+    pub radio_altitude_ft: f64,
+    pub indicated_airspeed_kts: f64,
+    pub ground_speed_kts: f64,
+    pub vertical_speed_fpm: f64,
+    pub g_force: f64,
+    pub pitch_degrees: f64,
+    pub bank_degrees: f64,
+    pub heading_degrees: f64,
+    pub flaps_index: i32,
+    pub gear_down: bool,
+    #[serde(default)]
+    pub engine_n1_percent: [f64; 4],
+    pub spoilers_armed: bool,
+    pub spoilers_handle_position: f64,
+    pub reverse_nozzle_percent: [f64; 4],
+    pub sim_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LandingRateEstimate {
+    pub vertical_speed_fpm: f64,
+    pub observed_vertical_speed_fpm: f64,
+    pub source: String,
+    pub sample_count: usize,
+}
+
 impl FlightEvent {
     pub fn new(
         kind: EventKind,
@@ -86,10 +119,20 @@ pub enum EventPayload {
     },
     Touchdown {
         vertical_speed_fpm: f64,
+        observed_vertical_speed_fpm: f64,
         g_force: f64,
         pitch_degrees: f64,
+        bank_degrees: f64,
         flaps_index: i32,
         ground_speed_kts: f64,
+        indicated_airspeed_kts: f64,
+        altitude_ft: f64,
+        radio_altitude_ft: f64,
+        heading_degrees: f64,
+        gear_down: bool,
+        sim_rate: f64,
+        landing_rate_estimate: LandingRateEstimate,
+        landing_telemetry: Vec<LandingTelemetrySample>,
     },
     Liftoff {
         indicated_airspeed_kts: f64,
@@ -102,15 +145,27 @@ pub enum EventPayload {
     },
     Bounce {
         vertical_speed_fpm: f64,
+        observed_vertical_speed_fpm: f64,
         g_force: f64,
         pitch_degrees: f64,
+        bank_degrees: f64,
         flaps_index: i32,
         ground_speed_kts: f64,
+        indicated_airspeed_kts: f64,
+        altitude_ft: f64,
+        radio_altitude_ft: f64,
+        heading_degrees: f64,
+        gear_down: bool,
+        sim_rate: f64,
         seconds_since_touchdown: i64,
+        landing_rate_estimate: LandingRateEstimate,
+        landing_telemetry: Vec<LandingTelemetrySample>,
     },
     Landed {
         fuel_remaining_lbs: f64,
         landing_distance_m: f64,
+        #[serde(default)]
+        landing_telemetry: Vec<LandingTelemetrySample>,
     },
     FinalApproach {
         radio_altitude_ft: f64,

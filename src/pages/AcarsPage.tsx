@@ -2,6 +2,7 @@
 import { useCallback } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CloudRain, LocateFixed, MapPin, Radio, SquareTerminal, Wind } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { createJourneyEteState, estimateJourneyRemainingSeconds } from '@/lib/journey-ete';
 import { API_BASE_URL, apiRequest, ApiError } from '@/lib/api';
 import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
 import { useFlightStore, type FlightEvent, type FlightData, type PositionReport } from '@/stores/flight';
@@ -2662,6 +2663,7 @@ export function AcarsPage() {
   const [debugArrivingHold, setDebugArrivingHold] = useState(false);
   const previousEventCount = useRef(0);
   const autoStopInFlightRef = useRef(false);
+  const journeyEteStateRef = useRef(createJourneyEteState());
   const useUtcTime = timeDisplayMode === 'utc';
   const debugReplayEnabled = Boolean(debugMockSession);
   const displayedFlightData = debugMockSession?.flightData ?? flightData;
@@ -2849,14 +2851,29 @@ export function AcarsPage() {
 
     const remainingDistanceNm = Math.min(totalDistanceNm, haversineDistanceNm(currentPosition, arrivalAirportPosition));
     const progress = 1 - remainingDistanceNm / totalDistanceNm;
-    const groundSpeed = aircraftData?.ground_speed ?? latestReport?.ground_speed ?? 0;
     const scheduledSeconds = parseDurationTextToSeconds(dispatchedFlight?.estimatedTime);
-    const remainingSeconds =
-      groundSpeed > 30
-        ? Math.round((remainingDistanceNm / groundSpeed) * 3600)
-        : scheduledSeconds == null
-          ? null
-          : Math.round(scheduledSeconds * Math.max(0, remainingDistanceNm / totalDistanceNm));
+    const latestReportTimeMs =
+      typeof latestReport?.timestamp === 'string'
+        ? new Date(latestReport.timestamp).getTime()
+        : null;
+    const timestampMs =
+      typeof aircraftData?.timestamp === 'number' && Number.isFinite(aircraftData.timestamp)
+        ? aircraftData.timestamp
+        : latestReportTimeMs != null && Number.isFinite(latestReportTimeMs)
+          ? latestReportTimeMs
+          : Date.now();
+    const routeKey = `${dispatchedFlight?.departureIcao ?? displayedFlightData?.departure_icao ?? '----'}-${dispatchedFlight?.arrivalIcao ?? displayedFlightData?.arrival_icao ?? '----'}-${Math.round(totalDistanceNm)}`;
+    const remainingSeconds = estimateJourneyRemainingSeconds(
+      {
+        phase,
+        routeKey,
+        totalDistanceNm,
+        remainingDistanceNm,
+        scheduledSeconds,
+        timestampMs,
+      },
+      journeyEteStateRef.current,
+    );
 
     return {
       progress,
@@ -2868,8 +2885,13 @@ export function AcarsPage() {
     arrivalAirportPosition,
     dispatchedFlight?.distanceNm,
     dispatchedFlight?.estimatedTime,
+    dispatchedFlight?.arrivalIcao,
+    dispatchedFlight?.departureIcao,
     displayedFlightData?.distance,
+    displayedFlightData?.arrival_icao,
+    displayedFlightData?.departure_icao,
     displayedFlightData?.position_reports,
+    phase,
   ]);
 
   useEffect(() => {

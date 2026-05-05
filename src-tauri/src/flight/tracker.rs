@@ -1,10 +1,11 @@
 use chrono::{DateTime, Utc};
+use std::collections::VecDeque;
 use uuid::Uuid;
 
 use crate::models::{
     aircraft_data::AircraftData,
     flight::{Flight, NetworkType},
-    flight_event::{EventKind, EventPayload, FlightEvent},
+    flight_event::{EventKind, EventPayload, FlightEvent, LandingRateEstimate, LandingTelemetrySample},
     flight_phase::FlightPhase,
     position_report::PositionReport,
 };
@@ -26,6 +27,12 @@ const REVERSE_DEPLOYED_THRESHOLD: f64 = 1.0;
 const PAUSE_STATE_FLAG_PAUSE: u32 = 1;
 const PAUSE_STATE_FLAG_ACTIVE_PAUSE: u32 = 4;
 const PAUSE_STATE_FLAG_SIM_PAUSE: u32 = 8;
+const MIN_LOGGED_PAUSE_DURATION_SECS: f64 = 5.0;
+const LANDING_TELEMETRY_RA_THRESHOLD_FT: f64 = 500.0;
+const LANDING_TELEMETRY_MAX_SAMPLES: usize = 1_500;
+const LANDING_RATE_WINDOW_START_MS: u64 = 900;
+const LANDING_RATE_WINDOW_END_MS: u64 = 100;
+const LANDING_RATE_FALLBACK_SAMPLES: usize = 7;
 
 // Radio altitudes at which a FinalApproach callout is recorded (ft, descending order)
 const FINAL_APPROACH_CALLOUTS: &[u32] = &[1500, 1000, 500, 300, 200, 100, 50, 40, 30, 20, 10];
@@ -54,11 +61,13 @@ pub struct FlightTracker {
     prev_sim_rate: Option<f64>,
     prev_pause_flags: Option<u32>,
     paused_since: Option<DateTime<Utc>>,
+    paused_flags: Option<u32>,
 
     // Landing roll tracking
     touchdown_lat: Option<f64>,
     touchdown_lon: Option<f64>,
     last_touchdown_at: Option<DateTime<Utc>>,
+    landing_telemetry: VecDeque<LandingTelemetrySample>,
 
     // Final approach callout tracking: bitmask of which altitudes have fired
     // Index matches FINAL_APPROACH_CALLOUTS order
@@ -108,9 +117,11 @@ impl FlightTracker {
             prev_sim_rate: None,
             prev_pause_flags: None,
             paused_since: None,
+            paused_flags: None,
             touchdown_lat: None,
             touchdown_lon: None,
             last_touchdown_at: None,
+            landing_telemetry: VecDeque::with_capacity(LANDING_TELEMETRY_MAX_SAMPLES),
             final_approach_fired: 0,
         }
     }
@@ -123,10 +134,108 @@ impl FlightTracker {
         FlightEvent::new(kind, description, Utc::now(), payload)
     }
 
+    fn record_landing_telemetry(&mut self, data: &AircraftData) {
+        let should_record = data.radio_altitude <= LANDING_TELEMETRY_RA_THRESHOLD_FT
+            || !self.landing_telemetry.is_empty();
+        if !should_record {
+            return;
+        }
+
+        if data.radio_altitude > LANDING_TELEMETRY_RA_THRESHOLD_FT
+            && !matches!(
+                self.flight.phase,
+                FlightPhase::Descending | FlightPhase::Approaching | FlightPhase::TaxiingIn
+            )
+        {
+            self.landing_telemetry.clear();
+            return;
+        }
+
+        if self.landing_telemetry.len() >= LANDING_TELEMETRY_MAX_SAMPLES {
+            self.landing_telemetry.pop_front();
+        }
+
+        self.landing_telemetry.push_back(LandingTelemetrySample {
+            timestamp_ms: data.timestamp,
+            on_ground: data.on_ground,
+            latitude: data.latitude,
+            longitude: data.longitude,
+            altitude_ft: data.altitude,
+            radio_altitude_ft: data.radio_altitude,
+            indicated_airspeed_kts: data.indicated_airspeed,
+            ground_speed_kts: data.ground_speed,
+            vertical_speed_fpm: data.vertical_speed,
+            g_force: data.g_force,
+            pitch_degrees: data.pitch_angle,
+            bank_degrees: data.bank_angle,
+            heading_degrees: data.heading,
+            flaps_index: data.flaps_index,
+            gear_down: data.gear_down,
+            engine_n1_percent: data.engine_n1,
+            spoilers_armed: data.spoilers_armed,
+            spoilers_handle_position: data.spoilers_handle_position,
+            reverse_nozzle_percent: data.reverse_nozzle_percent,
+            sim_rate: data.sim_rate,
+        });
+    }
+
+    fn landing_telemetry_samples(&self) -> Vec<LandingTelemetrySample> {
+        self.landing_telemetry.iter().cloned().collect()
+    }
+
+    fn estimate_landing_rate(&self, data: &AircraftData) -> LandingRateEstimate {
+        let touchdown_ms = data.timestamp;
+        let mut candidates = self
+            .landing_telemetry
+            .iter()
+            .filter(|sample| {
+                let age_ms = touchdown_ms.saturating_sub(sample.timestamp_ms);
+                age_ms >= LANDING_RATE_WINDOW_END_MS
+                    && age_ms <= LANDING_RATE_WINDOW_START_MS
+                    && !sample.on_ground
+                    && sample.radio_altitude_ft <= 80.0
+                    && sample.ground_speed_kts >= 40.0
+                    && sample.vertical_speed_fpm.is_finite()
+            })
+            .map(|sample| sample.vertical_speed_fpm)
+            .collect::<Vec<_>>();
+
+        let source = if candidates.is_empty() {
+            candidates = self
+                .landing_telemetry
+                .iter()
+                .rev()
+                .filter(|sample| {
+                    !sample.on_ground
+                        && sample.radio_altitude_ft <= 120.0
+                        && sample.ground_speed_kts >= 40.0
+                        && sample.vertical_speed_fpm.is_finite()
+                })
+                .take(LANDING_RATE_FALLBACK_SAMPLES)
+                .map(|sample| sample.vertical_speed_fpm)
+                .collect();
+            "fallback_airborne_median"
+        } else {
+            "pre_touchdown_median"
+        };
+
+        let sample_count = candidates.len();
+        let vertical_speed_fpm = median_f64(candidates).unwrap_or(data.vertical_speed);
+
+        LandingRateEstimate {
+            vertical_speed_fpm,
+            observed_vertical_speed_fpm: data.vertical_speed,
+            source: source.to_string(),
+            sample_count,
+        }
+    }
+
     pub fn update(&mut self, data: &AircraftData) -> Vec<FlightEvent> {
         let now = Utc::now();
         let mut events = Vec::new();
         let mut pending_phase_change: Option<(FlightPhase, FlightPhase)> = None;
+
+        self.record_landing_telemetry(data);
 
         // ── Phase detection ──────────────────────────────────────────────────
         if let Some(old_phase) = self.phase_detector.update(data) {
@@ -191,6 +300,7 @@ impl FlightTracker {
                         EventPayload::Landed {
                             fuel_remaining_lbs: fuel,
                             landing_distance_m,
+                            landing_telemetry: self.landing_telemetry_samples(),
                         },
                     ));
                 }
@@ -239,7 +349,10 @@ impl FlightTracker {
         if self.prev_on_ground == Some(false) && data.on_ground {
             self.touchdown_lat = Some(data.latitude);
             self.touchdown_lon = Some(data.longitude);
-            self.flight.landing_vs = Some(data.vertical_speed);
+            let landing_rate_estimate = self.estimate_landing_rate(data);
+            let landing_vertical_speed = landing_rate_estimate.vertical_speed_fpm;
+            let landing_telemetry = self.landing_telemetry_samples();
+            self.flight.landing_vs = Some(landing_vertical_speed);
             self.flight.landing_g = Some(data.g_force);
 
             let seconds_since_last_touchdown =
@@ -254,15 +367,25 @@ impl FlightTracker {
                     EventKind::Bounce,
                     format!(
                         "Bounce detected: {:.0} fpm, {:.2} G, {:.0} kts GS ({}s after touchdown).",
-                        data.vertical_speed, data.g_force, data.ground_speed, secs
+                        landing_vertical_speed, data.g_force, data.ground_speed, secs
                     ),
                     EventPayload::Bounce {
-                        vertical_speed_fpm: data.vertical_speed,
+                        vertical_speed_fpm: landing_vertical_speed,
+                        observed_vertical_speed_fpm: data.vertical_speed,
                         g_force: data.g_force,
                         pitch_degrees: data.pitch_angle,
+                        bank_degrees: data.bank_angle,
                         flaps_index: data.flaps_index,
                         ground_speed_kts: data.ground_speed,
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        altitude_ft: data.altitude,
+                        radio_altitude_ft: data.radio_altitude,
+                        heading_degrees: data.heading,
+                        gear_down: data.gear_down,
+                        sim_rate: data.sim_rate,
                         seconds_since_touchdown: secs,
+                        landing_rate_estimate,
+                        landing_telemetry,
                     },
                 ));
             } else {
@@ -270,18 +393,28 @@ impl FlightTracker {
                     EventKind::Touchdown,
                     format!(
                         "Touchdown: {:.0} fpm, {:.2} G, pitch {:.1}°, flaps {}, {:.0} kts GS.",
-                        data.vertical_speed,
+                        landing_vertical_speed,
                         data.g_force,
                         data.pitch_angle,
                         data.flaps_index,
                         data.ground_speed
                     ),
                     EventPayload::Touchdown {
-                        vertical_speed_fpm: data.vertical_speed,
+                        vertical_speed_fpm: landing_vertical_speed,
+                        observed_vertical_speed_fpm: data.vertical_speed,
                         g_force: data.g_force,
                         pitch_degrees: data.pitch_angle,
+                        bank_degrees: data.bank_angle,
                         flaps_index: data.flaps_index,
                         ground_speed_kts: data.ground_speed,
+                        indicated_airspeed_kts: data.indicated_airspeed,
+                        altitude_ft: data.altitude,
+                        radio_altitude_ft: data.radio_altitude,
+                        heading_degrees: data.heading,
+                        gear_down: data.gear_down,
+                        sim_rate: data.sim_rate,
+                        landing_rate_estimate,
+                        landing_telemetry,
                     },
                 ));
             }
@@ -700,11 +833,12 @@ impl FlightTracker {
         altitude_changed || heading_changed || fuel_changed
     }
 
-    pub fn handle_pause_state(&mut self, pause_flags: u32) -> Option<FlightEvent> {
+    pub fn handle_pause_state(&mut self, pause_flags: u32) -> Vec<FlightEvent> {
         if self.flight.phase == FlightPhase::Preflight {
             self.prev_pause_flags = Some(pause_flags);
             self.paused_since = None;
-            return None;
+            self.paused_flags = None;
+            return Vec::new();
         }
 
         let was_paused = self
@@ -712,24 +846,32 @@ impl FlightTracker {
             .map(is_any_pause_active)
             .unwrap_or(false);
         let is_paused = is_any_pause_active(pause_flags);
-        self.prev_pause_flags = Some(pause_flags);
 
         if !was_paused && is_paused {
             self.paused_since = Some(Utc::now());
-            let event = Self::event(
-                EventKind::Pause,
-                pause_description(pause_flags),
-                EventPayload::Pause,
-            );
-            self.flight.events.push(event.clone());
-            Some(event)
+            self.paused_flags = Some(pause_flags);
+            self.prev_pause_flags = Some(pause_flags);
+            Vec::new()
         } else if was_paused && !is_paused {
+            self.prev_pause_flags = Some(pause_flags);
             let Some(paused_since) = self.paused_since.take() else {
-                return None;
+                self.paused_flags = None;
+                return Vec::new();
             };
             let duration_secs = ((Utc::now() - paused_since).num_milliseconds() as f64 / 1000.0)
                 .max(0.0);
-            let event = Self::event(
+            let paused_flags = self.paused_flags.take().unwrap_or(PAUSE_STATE_FLAG_PAUSE);
+            if duration_secs < MIN_LOGGED_PAUSE_DURATION_SECS {
+                return Vec::new();
+            }
+
+            let pause_event = FlightEvent::new(
+                EventKind::Pause,
+                pause_description(paused_flags),
+                paused_since,
+                EventPayload::Pause,
+            );
+            let unpause_event = Self::event(
                 EventKind::Unpause,
                 format!(
                     "Simulation resumed after {:.1} seconds paused.",
@@ -737,10 +879,12 @@ impl FlightTracker {
                 ),
                 EventPayload::Unpause { duration_secs },
             );
-            self.flight.events.push(event.clone());
-            Some(event)
+            self.flight.events.push(pause_event.clone());
+            self.flight.events.push(unpause_event.clone());
+            vec![pause_event, unpause_event]
         } else {
-            None
+            self.prev_pause_flags = Some(pause_flags);
+            Vec::new()
         }
     }
 
@@ -780,6 +924,21 @@ fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 fn heading_delta_deg(a: f64, b: f64) -> f64 {
     let diff = (a - b).rem_euclid(360.0).abs();
     diff.min(360.0 - diff)
+}
+
+fn median_f64(mut values: Vec<f64>) -> Option<f64> {
+    values.retain(|value| value.is_finite());
+    if values.is_empty() {
+        return None;
+    }
+
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len() % 2 == 0 {
+        Some((values[mid - 1] + values[mid]) / 2.0)
+    } else {
+        Some(values[mid])
+    }
 }
 
 fn phase_change_description(from: FlightPhase, to: FlightPhase) -> String {
