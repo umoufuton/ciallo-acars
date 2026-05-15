@@ -1,5 +1,7 @@
 export type SimbriefImportData = {
   generatedAtMs: number;
+  ofpHtml: string;
+  ofpText: string;
   departureIcao: string;
   arrivalIcao: string;
   departureRunway: string;

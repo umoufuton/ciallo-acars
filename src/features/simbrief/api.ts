@@ -134,6 +134,27 @@ function maybePoundsToKg(value: number | null, explicitUnit: 'kg' | 'lb' | 'unkn
   return Math.round(value > 250000 ? value * 0.453592 : value);
 }
 
+function pickSimbriefOfpHtml(root: Record<string, unknown>, records: Array<Record<string, unknown>>) {
+  const text = toRecord(root.text);
+  return (
+    (typeof text.plan_html === 'string' && text.plan_html.trim()) ||
+    (typeof root.plan_html === 'string' && root.plan_html.trim()) ||
+    pickNestedString(records, ['plan_html', 'ofp_html', 'html']) ||
+    ''
+  );
+}
+
+function pickSimbriefOfpText(root: Record<string, unknown>, records: Array<Record<string, unknown>>) {
+  const text = toRecord(root.text);
+  return (
+    (typeof text.plan_text === 'string' && text.plan_text.trim()) ||
+    (typeof text.plan === 'string' && text.plan.trim()) ||
+    (typeof root.plan_text === 'string' && root.plan_text.trim()) ||
+    pickNestedString(records, ['plan_text', 'ofp_text', 'plan']) ||
+    ''
+  );
+}
+
 export function extractSimbriefImportData(payload: unknown): SimbriefImportData | null {
   const root = toRecord(payload);
   const params = toRecord(root.params);
@@ -169,11 +190,15 @@ export function extractSimbriefImportData(payload: unknown): SimbriefImportData 
   const towKgValue = pickNestedNumber(records, ['est_tow', 'tow', 'takeoff_weight', 'tow_kg']);
   const towLbValue = pickNestedNumber(records, ['est_tow_lb', 'tow_lb', 'takeoff_weight_lb']);
   const generatedAtMs = parseSimbriefTimestamp((params.time_generated as string | number | undefined) ?? (general.time_generated as string | number | undefined) ?? pickNestedString(records, ['time_generated', 'generated', 'created_at', 'fetch_time'])) ?? 0;
+  const ofpHtml = pickSimbriefOfpHtml(root, records);
+  const ofpText = pickSimbriefOfpText(root, records);
 
   if (!departureIcao || !arrivalIcao || !aircraftType || !route || generatedAtMs <= 0) return null;
 
   return {
     generatedAtMs,
+    ofpHtml,
+    ofpText,
     departureIcao,
     arrivalIcao,
     departureRunway,

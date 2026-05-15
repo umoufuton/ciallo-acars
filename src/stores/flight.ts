@@ -42,12 +42,25 @@ export interface PositionReport {
   latitude: number;
   longitude: number;
   altitude: number;
+  radio_altitude?: number;
   indicated_airspeed: number;
+  mach?: number;
   ground_speed: number;
   vertical_speed: number;
   heading: number;
+  bank_angle?: number;
+  pitch_angle?: number;
   fuel_on_board: number;
   on_ground: boolean;
+  g_force?: number;
+  flaps_index?: number;
+  gear_down?: boolean;
+  sim_rate?: number;
+  on_any_runway?: boolean;
+  surface_type?: number;
+  surface_info_valid?: boolean;
+  stall_warning?: boolean;
+  overspeed_warning?: boolean;
 }
 
 export interface FlightEvent {

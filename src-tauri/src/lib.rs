@@ -18,6 +18,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::mpsc;
 
 const DEFAULT_BACKEND_API_BASE_URL: &str = "https://api.virtualcca.org/api";
@@ -67,6 +68,100 @@ pub(crate) struct AppState {
     pub command_tx: Arc<Mutex<Option<mpsc::UnboundedSender<SimConnectCommand>>>>,
     pub is_connected: Arc<Mutex<bool>>,
     pub flight_tracker: Arc<Mutex<Option<FlightTracker>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LandingNotificationMetrics {
+    vertical_speed_fpm: f64,
+    g_force: f64,
+    pitch_degrees: f64,
+    flaps_index: i32,
+    ground_speed_kts: f64,
+}
+
+fn show_acars_notification(app_handle: &tauri::AppHandle, title: &str, body: &str) {
+    if let Err(err) = app_handle
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+    {
+        eprintln!("Failed to show ACARS notification: {err}");
+    }
+}
+
+pub(crate) fn notify_acars_monitoring_started(app_handle: &tauri::AppHandle) {
+    show_acars_notification(
+        app_handle,
+        "飞行记录已开始",
+        "CIALLO正在后台记录飞行日志，祝您飞行愉快~",
+    );
+}
+
+pub(crate) fn notify_acars_landed(
+    app_handle: &tauri::AppHandle,
+    arrival_icao: &str,
+    events: &[FlightEvent],
+    landed_event: &FlightEvent,
+) {
+    let landing_distance_m = landed_distance_m(landed_event).unwrap_or(0.0);
+    let metrics = events.iter().rev().find_map(touchdown_metrics);
+    let title = format!("已到达{}", arrival_icao.trim().to_uppercase());
+    let body = match metrics {
+        Some(metrics) => format!(
+            "着陆数据：接地率 {:+.0} fpm、G值 {:.2} G、pitch {:.1}°、襟翼 {}、GS {:.0} kt、着陆距离 {:.0} m",
+            metrics.vertical_speed_fpm,
+            metrics.g_force,
+            metrics.pitch_degrees,
+            metrics.flaps_index,
+            metrics.ground_speed_kts,
+            landing_distance_m,
+        ),
+        None => format!(
+            "着陆数据：接地率 未知、G值 未知、pitch 未知、襟翼 未知、GS 未知、着陆距离 {:.0} m",
+            landing_distance_m,
+        ),
+    };
+
+    show_acars_notification(app_handle, &title, &body);
+}
+
+fn landed_distance_m(event: &FlightEvent) -> Option<f64> {
+    match &event.payload {
+        EventPayload::Landed {
+            landing_distance_m, ..
+        } => Some(*landing_distance_m),
+        _ => None,
+    }
+}
+
+fn touchdown_metrics(event: &FlightEvent) -> Option<LandingNotificationMetrics> {
+    match &event.payload {
+        EventPayload::Touchdown {
+            vertical_speed_fpm,
+            g_force,
+            pitch_degrees,
+            flaps_index,
+            ground_speed_kts,
+            ..
+        }
+        | EventPayload::Bounce {
+            vertical_speed_fpm,
+            g_force,
+            pitch_degrees,
+            flaps_index,
+            ground_speed_kts,
+            ..
+        } => Some(LandingNotificationMetrics {
+            vertical_speed_fpm: *vertical_speed_fpm,
+            g_force: *g_force,
+            pitch_degrees: *pitch_degrees,
+            flaps_index: *flaps_index,
+            ground_speed_kts: *ground_speed_kts,
+        }),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +499,7 @@ fn get_connection_status(state: tauri::State<'_, AppState>) -> bool {
 #[tauri::command]
 fn start_flight(
     state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
     flight_number: String,
     departure_icao: String,
     arrival_icao: String,
@@ -452,6 +548,7 @@ fn start_flight(
 
     let id = new_tracker.flight_id().to_string();
     *state.flight_tracker.lock() = Some(new_tracker);
+    notify_acars_monitoring_started(&app_handle);
     Ok(id)
 }
 
@@ -999,6 +1096,7 @@ pub fn run() {
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

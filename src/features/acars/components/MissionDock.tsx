@@ -166,6 +166,7 @@ export function HomeJourneyProgress({
   remainingSeconds,
   telemetry,
   dockShifted,
+  dockOffsetPx,
 }: {
   visible: boolean;
   departureIcao: string;
@@ -180,18 +181,20 @@ export function HomeJourneyProgress({
     verticalSpeed: string;
   };
   dockShifted: boolean;
+  dockOffsetPx?: number;
 }) {
   const safeProgress = Math.min(1, Math.max(0, progress));
-  const markerLeft = `${3 + safeProgress * 94}%`;
+  const markerLeft = `${safeProgress * 100}%`;
   const progressLabel = `${Math.round(safeProgress * 100)}%`;
 
   return (
     <section
       className={cn(
         'pointer-events-none absolute bottom-[154px] right-5 z-[500] px-1.5 py-1 transition-[left,opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
-        dockShifted ? 'left-[350px]' : 'left-5',
+        dockShifted ? '' : 'left-5',
         visible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0'
       )}
+      style={dockShifted ? { left: dockOffsetPx ?? 350 } : undefined}
     >
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -379,6 +382,8 @@ export function MissionDock({
   routeAvailability,
   quickDispatchHudOpen,
   quickDispatchHudCollapsed,
+  dockOffsetPx,
+  compactLeftSection,
   acarsLogExpanded,
   onOpenAirportSearch,
   onClearAirport,
@@ -415,6 +420,8 @@ export function MissionDock({
   routeAvailability: RouteAvailability;
   quickDispatchHudOpen: boolean;
   quickDispatchHudCollapsed: boolean;
+  dockOffsetPx?: number;
+  compactLeftSection?: boolean;
   acarsLogExpanded: boolean;
   onOpenAirportSearch: (role: AirportPickerRole) => void;
   onClearAirport: (role: AirportPickerRole) => void;
@@ -463,25 +470,29 @@ export function MissionDock({
   const initials = (pilotCode !== '----' ? pilotCode : pilotName).slice(0, 2).toUpperCase();
   const hasVccaRoute = routeAvailability.status === 'available' && routeAvailability.routeCount > 0;
   const canQuickDispatch = departureAirport != null && arrivalAirport != null;
+  const hideLeftSection = compactLeftSection || (mode === 'active-flight' && acarsLogExpanded);
 
   return (
     <section
       className={cn(
         'absolute bottom-5 right-5 z-[500] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 px-4 py-3.5 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,height,background-color,border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
-        quickDispatchHudOpen && !quickDispatchHudCollapsed ? 'left-[350px]' : 'left-5',
+        quickDispatchHudOpen && !quickDispatchHudCollapsed ? '' : 'left-5',
         mode === 'active-flight' && acarsLogExpanded ? 'h-[min(560px,calc(100vh-128px))]' : 'h-[120px]',
         mode === 'active-flight'
           ? 'bg-[radial-gradient(circle_at_72%_18%,rgba(255,99,99,0.13),transparent_30%),linear-gradient(135deg,rgba(17,17,17,0.82),rgba(10,10,10,0.72))]'
           : mode === 'preflight'
             ? 'bg-[linear-gradient(135deg,rgba(255,99,99,0.08),rgba(10,10,10,0.72))]'
-            : 'bg-[linear-gradient(135deg,rgba(18,18,18,0.8),rgba(10,10,10,0.68))]'
+          : 'bg-[linear-gradient(135deg,rgba(18,18,18,0.8),rgba(10,10,10,0.68))]'
       )}
+      style={quickDispatchHudOpen && !quickDispatchHudCollapsed ? { left: dockOffsetPx ?? 350 } : undefined}
     >
       <div
         className={cn(
-          'grid h-full min-w-0 items-stretch gap-4',
-          mode === 'active-flight' && acarsLogExpanded
-            ? 'grid-cols-[0px_minmax(0,1fr)] gap-0'
+          'grid h-full min-w-0 items-stretch gap-4 transition-[grid-template-columns,column-gap] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+          hideLeftSection
+            ? mode === 'active-flight'
+              ? 'grid-cols-[0px_minmax(0,1fr)] gap-0'
+              : 'grid-cols-[0px_minmax(0,1fr)_auto]'
             : mode === 'active-flight'
               ? 'grid-cols-[248px_minmax(0,1fr)]'
               : 'grid-cols-[minmax(248px,0.48fr)_minmax(420px,1.5fr)_auto]'
@@ -490,7 +501,7 @@ export function MissionDock({
         <div
           className={cn(
             'grid min-w-0 grid-rows-[auto_auto] content-center gap-2.5 overflow-hidden border-r border-white/[0.07] pr-4 transition-[opacity,transform,filter,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
-            mode === 'active-flight' && acarsLogExpanded
+            hideLeftSection
               ? 'pointer-events-none -translate-x-2 border-transparent pr-0 opacity-0 blur-[1px]'
               : 'translate-x-0 opacity-100 blur-0'
           )}

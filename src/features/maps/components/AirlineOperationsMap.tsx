@@ -3,10 +3,11 @@ import type { PositionReport } from '@/stores/flight';
 import { cn } from '@/lib/utils';
 import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import { HomeMapControls } from '@/features/maps/components/HomeMapControls';
-import type { SelectedAirport } from '@/features/dispatch/uiTypes';
+import type { DepartureRouteNetwork, SelectedAirport } from '@/features/dispatch/uiTypes';
+import { routeCallsign } from '@/features/dispatch/lib/routeRecords';
 import { fetchAirportMapIndex } from '@/features/maps/api';
 import { pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
-import { createAirportChartIcon, createLiveAircraftIcon } from '@/features/maps/lib/leafletIcons';
+import { createAirportChartIcon, createLiveAircraftIcon, createRemoteAircraftIcon } from '@/features/maps/lib/leafletIcons';
 import { resolvedRouteHasDrawablePath, navdataPointsToCoordinates } from '@/features/maps/lib/routeOverlay';
 import { altitudeTrackColor } from '@/features/maps/lib/trackStyle';
 import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/features/maps/lib/weatherTiles';
@@ -19,13 +20,32 @@ import {
   unwrapRouteCoordinates,
 } from '@/features/maps/lib/routeGeometry';
 import type { AirportMapPoint } from '@/features/maps/types';
+import type { LiveAcarsFlight, LiveAcarsTrackPoint } from '@/features/acars/types/live';
 import type { NavdataResolvedRoute, NavdataRoutePoint, NavdataRouteSegment } from '@/features/navdata/types';
-import { formatHeading } from '@/features/acars/lib/duration';
+import { formatFlightLevel, formatHeading } from '@/features/acars/lib/duration';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
 
 type LeafletModule = typeof import('leaflet');
 type AirportPickerRole = 'departure' | 'arrival';
+
+type LocalPilotCardInfo = {
+  pilot_display_name?: string | null;
+  pilot_username?: string | null;
+  pilot_avatar_url?: string | null;
+  pilot_signature?: string | null;
+  pilot_rank?: string | null;
+  pilot_total_hours?: number | null;
+  pilot_total_flights?: number | null;
+  pilot_badges?: string[] | null;
+  callsign?: string | null;
+  flight_number?: string | null;
+  departure_icao?: string | null;
+  arrival_icao?: string | null;
+  aircraft_type?: string | null;
+  aircraft_registration?: string | null;
+  phase?: string | null;
+};
 
 const WEATHER_MAX_SUPPORTED_ZOOM = 6;
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
@@ -58,25 +78,145 @@ function toNumber(value: unknown, fallback = 0) {
   }
   return fallback;
 }
+
+function formatSpeed(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return 'GS ---';
+  return `GS ${Math.round(value)}kt`;
+}
+
+function initialsFromText(value: string) {
+  const compact = value.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!compact) return 'AC';
+  return compact.slice(0, 2);
+}
+
+function formatPilotHours(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return '--h';
+  return `${Math.max(0, Math.round(value))}h`;
+}
+
+function formatPilotFlights(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return '--';
+  return String(Math.max(0, Math.round(value)));
+}
+
+function livePilotBadges(flight: LiveAcarsFlight) {
+  const provided = Array.isArray(flight.pilot_badges) ? flight.pilot_badges.filter((badge) => badge && badge.trim()).slice(0, 3) : [];
+  if (provided.length > 0) return provided;
+  return [flight.aircraft_type, flight.phase, 'Live'].filter((badge): badge is string => Boolean(badge && badge.trim())).slice(0, 3);
+}
+
+function buildLivePilotCardTooltip(flight: LiveAcarsFlight) {
+  const heading = toNumber(flight.heading_deg, 0);
+  const callsign = escapeHtml(flight.callsign || flight.flight_number || 'ACARS');
+  const routeText = `${escapeHtml(flight.departure_icao || '----')} <span>→</span> ${escapeHtml(flight.arrival_icao || '----')}`;
+  const aircraft = [flight.aircraft_type, flight.aircraft_registration].filter(Boolean).join(' / ') || 'Aircraft';
+  const pilotName = flight.pilot_display_name || flight.pilot_username || flight.callsign || flight.flight_number || 'Live Pilot';
+  const pilotHandle = flight.pilot_username ? `@${flight.pilot_username}` : (flight.callsign || flight.flight_number || 'Online now');
+  const pilotSignature = flight.pilot_signature || 'Clear skies, steady hands.';
+  const pilotRank = flight.pilot_rank || 'Live Pilot';
+  const pilotInitials = initialsFromText(pilotName);
+  const avatar = flight.pilot_avatar_url
+    ? `<img src="${escapeHtml(flight.pilot_avatar_url)}" alt="" />`
+    : `<span>${escapeHtml(pilotInitials)}</span>`;
+  const badges = livePilotBadges(flight)
+    .map((badge) => `<span class="live-pilot-card__badge">${escapeHtml(badge)}</span>`)
+    .join('');
+
+  return `
+    <div class="live-pilot-card">
+      <div class="live-pilot-card__identity">
+        <div class="live-pilot-card__avatar">${avatar}</div>
+        <div class="live-pilot-card__profile">
+          <div class="live-pilot-card__topline">
+            <b>${escapeHtml(pilotName)}</b>
+            <span>Live</span>
+          </div>
+          <div class="live-pilot-card__meta">
+            <span>${escapeHtml(pilotHandle)}</span>
+            <i>${escapeHtml(pilotRank)}</i>
+          </div>
+          <p>${escapeHtml(pilotSignature)}</p>
+        </div>
+      </div>
+
+      <div class="live-pilot-card__flight">
+        <div class="live-pilot-card__flight-main">
+          <span>Flight</span>
+          <b>${callsign}</b>
+        </div>
+        <div class="live-pilot-card__route-main">
+          <span>Route</span>
+          <b>${routeText}</b>
+        </div>
+        <div class="live-pilot-card__aircraft-main">
+          <span>Aircraft</span>
+          <b>${escapeHtml(aircraft)}</b>
+        </div>
+      </div>
+
+      <div class="live-pilot-card__telemetry">
+        <div>
+          <span>${escapeHtml(formatFlightLevel(flight.altitude_ft ?? undefined))}</span>
+          <b>${escapeHtml(formatSpeed(flight.ground_speed_kts))}</b>
+        </div>
+        <div>
+          <span>${escapeHtml(formatHeading(heading))}</span>
+          <b>${escapeHtml(flight.phase || 'LIVE')}</b>
+        </div>
+      </div>
+
+      <div class="live-pilot-card__social">
+        <div>
+          <b>${escapeHtml(formatPilotHours(flight.pilot_total_hours))}</b>
+          <span>Hours</span>
+        </div>
+        <div>
+          <b>${escapeHtml(formatPilotFlights(flight.pilot_total_flights))}</b>
+          <span>Flights</span>
+        </div>
+      </div>
+
+      <div class="live-pilot-card__badges">
+        ${badges}
+      </div>
+    </div>
+  `;
+}
+
 export function AirlineOperationsMap({
   className,
   simconnectStatus,
   departureAirport,
   arrivalAirport,
+  departureRouteNetwork,
   resolvedRoute,
   trackPoints = [],
   liveAircraft,
   acarsActive = false,
+  liveTraffic = [],
+  liveFlightCount,
+  localPilotCard,
+  selectedLiveTraffic,
+  selectedLiveTrack = [],
+  onLiveTrafficSelect,
   onAirportPick,
 }: {
   className?: string;
   simconnectStatus: string;
   departureAirport?: SelectedAirport | null;
   arrivalAirport?: SelectedAirport | null;
+  departureRouteNetwork?: DepartureRouteNetwork | null;
   resolvedRoute?: NavdataResolvedRoute | null;
   trackPoints?: PositionReport[];
   liveAircraft?: { latitude: number; longitude: number; heading?: number } | null;
   acarsActive?: boolean;
+  liveTraffic?: LiveAcarsFlight[];
+  liveFlightCount?: number;
+  localPilotCard?: LocalPilotCardInfo | null;
+  selectedLiveTraffic?: LiveAcarsFlight | null;
+  selectedLiveTrack?: LiveAcarsTrackPoint[];
+  onLiveTrafficSelect?: (flight: LiveAcarsFlight) => void;
   onAirportPick?: (role: AirportPickerRole, airport: AirportMapPoint) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -88,6 +228,8 @@ export function AirlineOperationsMap({
   const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const airportLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const routeLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const liveTrafficLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const selectedLiveTrackLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
   const airportIndexLoadedRef = useRef(false);
   const [mapReadyTick, setMapReadyTick] = useState(0);
@@ -168,7 +310,7 @@ export function AirlineOperationsMap({
       const map = L.map(containerRef.current, {
         zoomControl: false,
         attributionControl: false,
-        worldCopyJump: true,
+        worldCopyJump: false,
         preferCanvas: true,
         minZoom: HOME_MAP_MIN_ZOOM,
         maxBounds: HOME_MAP_MAX_BOUNDS,
@@ -185,10 +327,19 @@ export function AirlineOperationsMap({
       const routePane = map.createPane('home-route-overlay');
       routePane.style.zIndex = '520';
       routePane.style.pointerEvents = 'none';
+      const liveTrackPane = map.createPane('home-live-track-overlay');
+      liveTrackPane.style.zIndex = '535';
+      liveTrackPane.style.pointerEvents = 'none';
       const routePointPane = map.createPane('home-route-point-overlay');
       routePointPane.style.zIndex = '545';
       const airportPane = map.createPane('home-airport-overlay');
       airportPane.style.zIndex = '560';
+      const routeDestinationPane = map.createPane('home-route-destination-overlay');
+      routeDestinationPane.style.zIndex = '575';
+      const ownshipPane = map.createPane('home-ownship-overlay');
+      ownshipPane.style.zIndex = '585';
+      const liveTrafficPane = map.createPane('home-live-traffic-overlay');
+      liveTrafficPane.style.zIndex = '590';
 
       L.tileLayer(BASE_TILE_CARTO_URL, {
         opacity: 1,
@@ -228,6 +379,8 @@ export function AirlineOperationsMap({
       labelsLayerRef.current = null;
       airportLayerRef.current = null;
       routeLayerRef.current = null;
+      liveTrafficLayerRef.current = null;
+      selectedLiveTrackLayerRef.current = null;
       disposeWindLayer();
     };
   }, [disposeWindLayer, setMapView]);
@@ -302,7 +455,8 @@ export function AirlineOperationsMap({
   }, [labelsEnabled, mapReadyTick]);
 
   useEffect(() => {
-    if (!airportLayerEnabled || !mapReadyTick || airportIndexLoadedRef.current) return;
+    const needsAirportIndex = airportLayerEnabled || (departureRouteNetwork?.routes.length ?? 0) > 0;
+    if (!needsAirportIndex || !mapReadyTick || airportIndexLoadedRef.current) return;
     let cancelled = false;
     const loadAirportIndex = async () => {
       try {
@@ -318,7 +472,7 @@ export function AirlineOperationsMap({
     return () => {
       cancelled = true;
     };
-  }, [airportLayerEnabled, mapReadyTick]);
+  }, [airportLayerEnabled, departureRouteNetwork?.routes.length, mapReadyTick]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -331,7 +485,8 @@ export function AirlineOperationsMap({
     const group = L.layerGroup();
     const visibleAirports = pickVisibleAirportPoints(airportPoints, map, L, map.getZoom());
     for (const airport of visibleAirports) {
-      const marker = L.marker([airport.latitude, airport.longitude], {
+      const markerLongitude = airport.displayLongitude ?? airport.longitude;
+      const marker = L.marker([airport.latitude, markerLongitude], {
         pane: 'home-airport-overlay',
         icon: createAirportChartIcon(L, airport),
         keyboard: false,
@@ -364,7 +519,7 @@ export function AirlineOperationsMap({
           className: 'airport-action-popup',
           offset: [0, -6],
         })
-          .setLatLng([airport.latitude, airport.longitude])
+          .setLatLng([airport.latitude, markerLongitude])
           .setContent(menu);
         menu.querySelectorAll<HTMLButtonElement>('button[data-role]').forEach((button) => {
           button.addEventListener('click', (event) => {
@@ -393,7 +548,7 @@ export function AirlineOperationsMap({
     if (!L || !map) return;
     routeLayerRef.current?.remove();
     routeLayerRef.current = null;
-    if (!departureAirport || !arrivalAirport) return;
+    if (!departureAirport) return;
 
     const group = L.layerGroup();
     let endpointPoints: Array<[number, number]> = [];
@@ -441,7 +596,7 @@ export function AirlineOperationsMap({
           ? distanceKmBetween(point.lat, point.lon, departureAirport.latitude, departureAirport.longitude)
           : null;
       const arrKm =
-        arrivalAirport.latitude != null && arrivalAirport.longitude != null
+        arrivalAirport?.latitude != null && arrivalAirport.longitude != null
           ? distanceKmBetween(point.lat, point.lon, arrivalAirport.latitude, arrivalAirport.longitude)
           : null;
       const depLabel = depKm == null ? '--' : `${Math.round(depKm / 1.852).toLocaleString('en-US')}nm`;
@@ -497,6 +652,85 @@ export function AirlineOperationsMap({
         });
       }
     };
+
+    if (!arrivalAirport) {
+      const departureCoordinate = airportToRouteCoordinate(departureAirport);
+      const normalizedDep = departureAirport.icao.trim().toUpperCase();
+      const airportByIcao = new Map(airportPoints.map((airport) => [airport.icao.trim().toUpperCase(), airport]));
+      const routesByArrival = new Map<string, NonNullable<DepartureRouteNetwork['routes']>>();
+      for (const route of departureRouteNetwork?.routes ?? []) {
+        const routeDep = route.departure_airport_code?.trim().toUpperCase() ?? '';
+        const routeArr = route.arrival_airport_code?.trim().toUpperCase() ?? '';
+        if (routeDep !== normalizedDep || routeArr.length !== 4 || routeArr === normalizedDep) continue;
+        const routes = routesByArrival.get(routeArr) ?? [];
+        routes.push(route);
+        routesByArrival.set(routeArr, routes);
+      }
+
+      for (const [arrivalIcao, routes] of routesByArrival) {
+        const destination = airportByIcao.get(arrivalIcao);
+        if (!destination || !departureCoordinate) continue;
+        const destinationCoordinate = [destination.latitude, destination.longitude] as [number, number];
+        const points = buildGreatCirclePoints(
+          departureAirport,
+          { latitude: destination.latitude, longitude: destination.longitude },
+          48
+        );
+        drawLineCopies(points, {
+          color: '#FF746D',
+          opacity: 0.24,
+          weight: 1.2,
+          dashArray: '3 9',
+          glowColor: '#FFE4DF',
+          glowOpacity: 0.035,
+        });
+        const examples = routes
+          .slice(0, 4)
+          .map((route) => routeCallsign(route))
+          .filter(Boolean)
+          .join(' · ');
+        const tooltip = `
+          <div class="vcca-route-network-tooltip">
+            <div class="vcca-route-network-tooltip__head">
+              <b>${escapeHtml(destination.icao)}</b>
+              <span>${routes.length} vCCA route${routes.length > 1 ? 's' : ''}</span>
+            </div>
+            <div class="vcca-route-network-tooltip__name">${escapeHtml(destination.name ?? 'Airport')}</div>
+            ${examples ? `<div class="vcca-route-network-tooltip__routes">${escapeHtml(examples)}</div>` : ''}
+          </div>
+        `;
+        for (const longitudeOffset of [-360, 0, 360]) {
+          const markerSize = Math.min(20, 14 + Math.log2(routes.length + 1) * 1.8);
+          const marker = L.marker([destinationCoordinate[0], destinationCoordinate[1] + longitudeOffset], {
+            pane: 'home-route-destination-overlay',
+            icon: L.divIcon({
+              className: 'vcca-route-destination-marker-shell',
+              iconSize: [markerSize, markerSize],
+              iconAnchor: [markerSize / 2, markerSize / 2],
+              html: `<span class="vcca-route-destination-marker" style="--vcca-route-marker-size:${markerSize}px" aria-hidden="true"></span>`,
+            }),
+            keyboard: false,
+            title: destination.icao,
+          });
+          marker.bindTooltip(tooltip, {
+            className: 'vcca-route-network-leaflet-tooltip',
+            direction: 'top',
+            offset: [0, -8],
+            opacity: 1,
+            sticky: true,
+          });
+          marker.on('click', () => onAirportPick?.('arrival', destination));
+          marker.addTo(group);
+        }
+      }
+
+      group.addTo(map);
+      routeLayerRef.current = group;
+      return () => {
+        group.remove();
+        if (routeLayerRef.current === group) routeLayerRef.current = null;
+      };
+    }
 
     if (resolvedRouteHasDrawablePath(resolvedRoute)) {
       for (const segment of resolvedRoute?.segments ?? []) {
@@ -601,7 +835,7 @@ export function AirlineOperationsMap({
       group.remove();
       if (routeLayerRef.current === group) routeLayerRef.current = null;
     };
-  }, [arrivalAirport, departureAirport, mapReadyTick, resolvedRoute, routePointInfoEnabled]);
+  }, [airportPoints, arrivalAirport, departureAirport, departureRouteNetwork?.routes, mapReadyTick, onAirportPick, resolvedRoute, routePointInfoEnabled]);
 
   useEffect(() => {
     if (!windRequested) {
@@ -787,6 +1021,109 @@ export function AirlineOperationsMap({
   useEffect(() => {
     const L = leafletRef.current;
     const map = mapRef.current;
+    if (!L || !map) return;
+
+    liveTrafficLayerRef.current?.remove();
+    liveTrafficLayerRef.current = null;
+    if (liveTraffic.length === 0) return;
+
+    const group = L.layerGroup();
+    for (const flight of liveTraffic) {
+      if (!Number.isFinite(flight.latitude) || !Number.isFinite(flight.longitude)) continue;
+      const isSelected = selectedLiveTraffic?.public_id === flight.public_id;
+      const heading = toNumber(flight.heading_deg, 0);
+      const tooltip = buildLivePilotCardTooltip(flight);
+
+      for (const longitudeOffset of [-360, 0, 360]) {
+        const marker = L.marker([flight.latitude, flight.longitude + longitudeOffset], {
+          pane: 'home-live-traffic-overlay',
+          icon: createRemoteAircraftIcon(L, heading, isSelected),
+          interactive: Boolean(onLiveTrafficSelect),
+          keyboard: false,
+          zIndexOffset: isSelected ? 980 : 820,
+        }).addTo(group);
+        marker.bindTooltip(tooltip, {
+          className: 'live-acars-leaflet-tooltip',
+          direction: 'right',
+          offset: [18, 0],
+          opacity: 1,
+        });
+        if (onLiveTrafficSelect) {
+          marker.on('click', () => onLiveTrafficSelect(flight));
+        }
+      }
+    }
+
+    group.addTo(map);
+    liveTrafficLayerRef.current = group;
+    return () => {
+      group.remove();
+      if (liveTrafficLayerRef.current === group) liveTrafficLayerRef.current = null;
+    };
+  }, [liveTraffic, mapReadyTick, onLiveTrafficSelect, selectedLiveTraffic?.public_id]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+
+    selectedLiveTrackLayerRef.current?.remove();
+    selectedLiveTrackLayerRef.current = null;
+    const validPoints = selectedLiveTrack.filter((point) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude));
+    if (validPoints.length <= 1) return;
+
+    const group = L.layerGroup();
+    const altitudes = validPoints.map((point) => toNumber(point.altitude_ft, 0));
+    const minAltitude = Math.min(...altitudes);
+    const maxAltitude = Math.max(...altitudes);
+    const coordinates = validPoints.map((point) => [point.latitude, point.longitude] as [number, number]);
+    const unwrapped = unwrapRouteCoordinates(coordinates);
+
+    for (const longitudeOffset of [-360, 0, 360]) {
+      for (let index = 1; index < validPoints.length; index += 1) {
+        const previous = validPoints[index - 1];
+        const current = validPoints[index];
+        const segmentAltitude = (toNumber(previous.altitude_ft, 0) + toNumber(current.altitude_ft, 0)) / 2;
+        const segmentColor = altitudeTrackColor(segmentAltitude, minAltitude, maxAltitude);
+        const previousPoint = unwrapped[index - 1];
+        const currentPoint = unwrapped[index];
+        const segmentLatLngs = [
+          [previousPoint[0], previousPoint[1] + longitudeOffset],
+          [currentPoint[0], currentPoint[1] + longitudeOffset],
+        ] as [number, number][];
+
+        L.polyline(segmentLatLngs, {
+          pane: 'home-live-track-overlay',
+          color: '#5EDBFF',
+          weight: 8,
+          opacity: 0.08,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(group);
+        L.polyline(segmentLatLngs, {
+          pane: 'home-live-track-overlay',
+          color: segmentColor,
+          weight: 2.8,
+          opacity: 0.86,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(group);
+      }
+    }
+
+    group.addTo(map);
+    selectedLiveTrackLayerRef.current = group;
+    return () => {
+      group.remove();
+      if (selectedLiveTrackLayerRef.current === group) selectedLiveTrackLayerRef.current = null;
+    };
+  }, [mapReadyTick, selectedLiveTrack]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
     const group = layerGroupRef.current;
     if (!L || !map || !group) return;
     group.clearLayers();
@@ -834,23 +1171,67 @@ export function AirlineOperationsMap({
       ? liveAircraft
       : validPoints[validPoints.length - 1];
     if (!latest) return;
+    const latestTelemetry = latest as Partial<PositionReport> & {
+      timestamp?: number | string;
+      altitude?: number;
+      ground_speed?: number;
+      indicated_airspeed?: number;
+      vertical_speed?: number;
+      fuel_on_board?: number;
+      on_ground?: boolean;
+    };
     const latestHeading = toNumber(latest.heading, 0);
+    const sampledAt = typeof latestTelemetry.timestamp === 'number' && Number.isFinite(latestTelemetry.timestamp)
+      ? new Date(latestTelemetry.timestamp).toISOString()
+      : typeof latestTelemetry.timestamp === 'string' && latestTelemetry.timestamp
+        ? latestTelemetry.timestamp
+        : new Date().toISOString();
+    const ownshipTooltip = buildLivePilotCardTooltip({
+      public_id: 'local-ownship',
+      client_flight_id: 'local-ownship',
+      callsign: localPilotCard?.callsign ?? localPilotCard?.flight_number ?? 'ACARS',
+      flight_number: localPilotCard?.flight_number ?? localPilotCard?.callsign ?? 'ACARS',
+      departure_icao: localPilotCard?.departure_icao ?? null,
+      arrival_icao: localPilotCard?.arrival_icao ?? null,
+      aircraft_type: localPilotCard?.aircraft_type ?? null,
+      aircraft_registration: localPilotCard?.aircraft_registration ?? null,
+      pilot_username: localPilotCard?.pilot_username ?? null,
+      pilot_display_name: localPilotCard?.pilot_display_name ?? 'You',
+      pilot_avatar_url: localPilotCard?.pilot_avatar_url ?? null,
+      pilot_signature: localPilotCard?.pilot_signature ?? 'Flying live on Ciallo ACARS.',
+      pilot_rank: localPilotCard?.pilot_rank ?? 'Local Pilot',
+      pilot_total_hours: localPilotCard?.pilot_total_hours ?? null,
+      pilot_total_flights: localPilotCard?.pilot_total_flights ?? null,
+      pilot_badges: localPilotCard?.pilot_badges ?? null,
+      phase: localPilotCard?.phase ?? null,
+      latitude: latest.latitude,
+      longitude: latest.longitude,
+      altitude_ft: toNumber(latestTelemetry.altitude, 0),
+      ground_speed_kts: toNumber(latestTelemetry.ground_speed, 0),
+      indicated_airspeed_kts: toNumber(latestTelemetry.indicated_airspeed, 0),
+      heading_deg: latestHeading,
+      vertical_speed_fpm: toNumber(latestTelemetry.vertical_speed, 0),
+      fuel_on_board_lbs: toNumber(latestTelemetry.fuel_on_board, 0),
+      on_ground: latestTelemetry.on_ground ?? null,
+      sampled_at: sampledAt,
+      last_seen_at: sampledAt,
+    });
     for (const longitudeOffset of [-360, 0, 360]) {
       const marker = L.marker([latest.latitude, latest.longitude + longitudeOffset], {
-        pane: 'home-route-overlay',
+        pane: 'home-ownship-overlay',
         icon: createLiveAircraftIcon(L, latestHeading),
-        interactive: false,
+        interactive: true,
         keyboard: false,
         zIndexOffset: 900,
       }).addTo(group);
-      marker.bindTooltip(`ACARS · ${formatHeading(latestHeading)}`, {
-        className: 'airport-chart-tooltip',
-        direction: 'top',
-        offset: [0, -12],
+      marker.bindTooltip(ownshipTooltip, {
+        className: 'live-acars-leaflet-tooltip',
+        direction: 'right',
+        offset: [18, 0],
         opacity: 1,
       });
     }
-  }, [acarsActive, liveAircraft, mapReadyTick, trackPoints]);
+  }, [acarsActive, liveAircraft, localPilotCard, mapReadyTick, trackPoints]);
 
   return (
     <div className={cn('relative mt-4 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A]', className)}>
@@ -864,6 +1245,7 @@ export function AirlineOperationsMap({
       <div ref={containerRef} className="absolute inset-0 z-[260] h-full w-full" />
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_48%_42%,rgba(255,99,99,0.09),transparent_34%)]" />
       <HomeMapControls
+        liveFlightCount={liveFlightCount ?? liveTraffic.length}
         weatherEnabled={weatherEnabled}
         windRequested={windRequested}
         windOpacity={windOpacity}

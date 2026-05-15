@@ -1,5 +1,6 @@
 use crate::flight::tracker::FlightTracker;
 use crate::models::aircraft_data::AircraftData;
+use crate::models::flight_event::EventKind;
 use crate::models::flight_phase::FlightPhase;
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -21,6 +22,7 @@ struct AircraftState {
     longitude: f64,
     altitude: f64,
     indicated_airspeed: f64,
+    mach: f64,
     ground_speed: f64,
     heading: f64,
     vertical_speed: f64,
@@ -48,14 +50,32 @@ struct AircraftState {
     reverse_nozzle_4: f64,
     sim_rate: f64,
     g_force: f64,
+    max_g_force: f64,
+    min_g_force: f64,
     is_slew_active: f64,
+    stall_warning: f64,
+    overspeed_warning: f64,
+    flap_speed_exceeded: f64,
+    flaps_speed_limit: f64,
+    gear_damage_by_speed: f64,
+    reference_speed_max_ias: f64,
+    reference_speed_max_ias_gear_down: f64,
+    mach_max_operate: f64,
+    on_any_runway: f64,
+    surface_type: f64,
+    surface_info_valid: f64,
 }
 
 const EVENT_ID_PAUSE_EX1: u32 = 100;
 const EVENT_ID_CRASHED: u32 = 101;
 const LANDING_HIGH_FREQUENCY_RA_FT: f64 = 500.0;
 const AIRCRAFT_DATA_STALE_TIMEOUT: Duration = Duration::from_secs(5);
+const AIRCRAFT_DATA_UI_EMIT_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_SIMCONNECT_MESSAGES_PER_TICK: usize = 256;
+
+fn normalize_simconnect_pitch_degrees(raw_pitch_degrees: f64) -> f64 {
+    -raw_pitch_degrees
+}
 
 pub async fn run_simconnect_loop(
     app_handle: AppHandle,
@@ -68,6 +88,7 @@ pub async fn run_simconnect_loop(
     let mut interval_timer = interval(Duration::from_millis(100));
     let mut landing_high_frequency_active = false;
     let mut last_aircraft_data_at: Option<Instant> = None;
+    let mut last_aircraft_data_emit_at: Option<Instant> = None;
     let mut last_diagnostic_sample_at: Option<Instant> = None;
     let mut last_diagnostic_sample: Option<serde_json::Value> = None;
     let diagnostic_log_path = simconnect_diagnostic_log_path(&app_handle);
@@ -108,11 +129,12 @@ pub async fn run_simconnect_loop(
                                         altitude: s.altitude,
                                         radio_altitude: s.radio_altitude,
                                         indicated_airspeed: s.indicated_airspeed,
+                                        mach: s.mach,
                                         ground_speed: s.ground_speed,
                                         heading: s.heading,
                                         vertical_speed: s.vertical_speed,
                                         bank_angle: s.bank_angle,
-                                        pitch_angle: s.pitch_angle,
+                                        pitch_angle: normalize_simconnect_pitch_degrees(s.pitch_angle),
                                         fuel_on_board: s.fuel_on_board,
                                         flaps_index: s.flaps_index as i32,
                                         on_ground: s.on_ground != 0.0,
@@ -135,20 +157,44 @@ pub async fn run_simconnect_loop(
                                         ],
                                         sim_rate: s.sim_rate,
                                         g_force: s.g_force,
+                                        max_g_force: s.max_g_force,
+                                        min_g_force: s.min_g_force,
                                         is_slew_active: s.is_slew_active != 0.0,
+                                        stall_warning: s.stall_warning != 0.0,
+                                        overspeed_warning: s.overspeed_warning != 0.0,
+                                        flap_speed_exceeded: s.flap_speed_exceeded != 0.0,
+                                        flaps_speed_limit: s.flaps_speed_limit,
+                                        gear_damage_by_speed: s.gear_damage_by_speed != 0.0,
+                                        reference_speed_max_ias: s.reference_speed_max_ias,
+                                        reference_speed_max_ias_gear_down: s.reference_speed_max_ias_gear_down,
+                                        mach_max_operate: s.mach_max_operate,
+                                        on_any_runway: s.on_any_runway != 0.0,
+                                        surface_type: s.surface_type as i32,
+                                        surface_info_valid: s.surface_info_valid != 0.0,
                                         timestamp,
                                     };
 
-                                    let (events, desired_high_frequency, tracker_phase) = {
+                                    let (events, desired_high_frequency, tracker_phase, landed_notification) = {
                                         let mut tracker = flight_tracker.lock();
                                         if let Some(ref mut t) = *tracker {
                                             let events = t.update(&aircraft_data);
                                             let desired_high_frequency = t.flight.phase == FlightPhase::Approaching
                                                 && aircraft_data.radio_altitude < LANDING_HIGH_FREQUENCY_RA_FT
                                                 && !aircraft_data.on_ground;
-                                            (events, desired_high_frequency, Some(t.flight.phase))
+                                            let landed_notification = events
+                                                .iter()
+                                                .find(|event| event.kind == EventKind::Landed)
+                                                .cloned()
+                                                .map(|event| {
+                                                    (
+                                                        t.flight.arrival_icao.clone(),
+                                                        t.flight.events.clone(),
+                                                        event,
+                                                    )
+                                                });
+                                            (events, desired_high_frequency, Some(t.flight.phase), landed_notification)
                                         } else {
-                                            (vec![], false, None)
+                                            (vec![], false, None, None)
                                         }
                                     };
 
@@ -199,11 +245,28 @@ pub async fn run_simconnect_loop(
                                         );
                                     }
 
+                                    let has_events = !events.is_empty();
                                     for event in events {
                                         let _ = app_handle.emit("flight-event", &event);
                                     }
+                                    if let Some((arrival_icao, flight_events, landed_event)) = landed_notification {
+                                        crate::notify_acars_landed(
+                                            &app_handle,
+                                            &arrival_icao,
+                                            &flight_events,
+                                            &landed_event,
+                                        );
+                                    }
 
-                                    let _ = app_handle.emit("aircraft-data", &aircraft_data);
+                                    let should_emit_aircraft_data = !landing_high_frequency_active
+                                        || has_events
+                                        || last_aircraft_data_emit_at
+                                            .map(|last| last.elapsed() >= AIRCRAFT_DATA_UI_EMIT_INTERVAL)
+                                            .unwrap_or(true);
+                                    if should_emit_aircraft_data {
+                                        last_aircraft_data_emit_at = Some(Instant::now());
+                                        let _ = app_handle.emit("aircraft-data", &aircraft_data);
+                                    }
                                 }
                             }
                         }
@@ -235,6 +298,7 @@ pub async fn run_simconnect_loop(
                             *is_connected.lock() = false;
                             landing_high_frequency_active = false;
                             last_aircraft_data_at = None;
+                            last_aircraft_data_emit_at = None;
                             conn = None;
                             break;
                         }
@@ -276,6 +340,7 @@ pub async fn run_simconnect_loop(
                         *is_connected.lock() = false;
                         landing_high_frequency_active = false;
                         last_aircraft_data_at = None;
+                        last_aircraft_data_emit_at = None;
                         last_diagnostic_sample_at = None;
                         conn = None;
                     }
@@ -296,6 +361,7 @@ pub async fn run_simconnect_loop(
                                 );
                                 landing_high_frequency_active = false;
                                 last_aircraft_data_at = Some(Instant::now());
+                                last_aircraft_data_emit_at = None;
                                 last_diagnostic_sample_at = None;
                                 conn = Some(new_conn);
                                 *is_connected.lock() = true;
@@ -344,6 +410,7 @@ fn register_data_definitions(conn: &mut SimConnector) {
     // so phase detection aligns with what pilots see on instruments.
     conn.add_data_definition(0, "INDICATED ALTITUDE", "Feet", f64, u32::MAX, 1.0);
     conn.add_data_definition(0, "AIRSPEED INDICATED", "Knots", f64, u32::MAX, 0.1);
+    conn.add_data_definition(0, "AIRSPEED MACH", "Mach", f64, u32::MAX, 0.001);
     conn.add_data_definition(0, "GROUND VELOCITY", "Knots", f64, u32::MAX, 0.1);
     conn.add_data_definition(
         0,
@@ -434,7 +501,34 @@ fn register_data_definitions(conn: &mut SimConnector) {
     );
     conn.add_data_definition(0, "SIMULATION RATE", "Number", f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "G FORCE", "GForce", f64, u32::MAX, 0.01);
+    conn.add_data_definition(0, "MAX G FORCE", "GForce", f64, u32::MAX, 0.01);
+    conn.add_data_definition(0, "MIN G FORCE", "GForce", f64, u32::MAX, 0.01);
     conn.add_data_definition(0, "IS SLEW ACTIVE", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "STALL WARNING", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "OVERSPEED WARNING", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "FLAP SPEED EXCEEDED", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(
+        0,
+        "FLAPS CURRENT SPEED LIMITATION",
+        "Knots",
+        f64,
+        u32::MAX,
+        0.1,
+    );
+    conn.add_data_definition(0, "GEAR DAMAGE BY SPEED", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "REFERENCE SPEED MAX IAS", "Knots", f64, u32::MAX, 0.1);
+    conn.add_data_definition(
+        0,
+        "REFERENCE SPEED MAX IAS GEAR DOWN",
+        "Knots",
+        f64,
+        u32::MAX,
+        0.1,
+    );
+    conn.add_data_definition(0, "MACH MAX OPERATE", "Mach", f64, u32::MAX, 0.001);
+    conn.add_data_definition(0, "ON ANY RUNWAY", "Bool", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SURFACE TYPE", "Enum", f64, u32::MAX, 0.0);
+    conn.add_data_definition(0, "SURFACE INFO VALID", "Bool", f64, u32::MAX, 0.0);
 }
 
 fn simconnect_diagnostic_log_path(app_handle: &AppHandle) -> Option<PathBuf> {
@@ -500,6 +594,7 @@ fn simconnect_diagnostic_sample(
         "altitude_ft": data.altitude,
         "radio_altitude_ft": data.radio_altitude,
         "ias_kts": data.indicated_airspeed,
+        "mach": data.mach,
         "gs_kts": data.ground_speed,
         "vertical_speed_fpm": data.vertical_speed,
         "heading_deg": data.heading,
@@ -514,7 +609,20 @@ fn simconnect_diagnostic_sample(
         "spoilers_handle_position": data.spoilers_handle_position,
         "sim_rate": data.sim_rate,
         "g_force": data.g_force,
+        "max_g_force": data.max_g_force,
+        "min_g_force": data.min_g_force,
         "is_slew_active": data.is_slew_active,
+        "stall_warning": data.stall_warning,
+        "overspeed_warning": data.overspeed_warning,
+        "flap_speed_exceeded": data.flap_speed_exceeded,
+        "flaps_speed_limit_kts": data.flaps_speed_limit,
+        "gear_damage_by_speed": data.gear_damage_by_speed,
+        "reference_speed_max_ias_kts": data.reference_speed_max_ias,
+        "reference_speed_max_ias_gear_down_kts": data.reference_speed_max_ias_gear_down,
+        "mach_max_operate": data.mach_max_operate,
+        "on_any_runway": data.on_any_runway,
+        "surface_type": data.surface_type,
+        "surface_info_valid": data.surface_info_valid,
     })
 }
 
@@ -523,4 +631,16 @@ fn request_aircraft_data(
     period: simconnect::SIMCONNECT_CLIENT_DATA_PERIOD,
 ) -> bool {
     conn.request_data_on_sim_object(0, 0, 0, period, 0, 0, 0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_simconnect_pitch_degrees;
+
+    #[test]
+    fn simconnect_pitch_is_normalized_to_positive_nose_up() {
+        assert_eq!(normalize_simconnect_pitch_degrees(-14.4), 14.4);
+        assert_eq!(normalize_simconnect_pitch_degrees(5.0), -5.0);
+        assert_eq!(normalize_simconnect_pitch_degrees(0.0), -0.0);
+    }
 }

@@ -1,11 +1,13 @@
 import { useMemo, useRef } from 'react';
 import { createJourneyEteState, estimateJourneyRemainingSeconds } from '@/lib/journey-ete';
 import { formatFlightLevel, formatHeading, formatVerticalSpeed, parseDurationTextToSeconds } from '@/features/acars/lib/duration';
-import { distanceNmBetweenAirports, haversineDistanceNm } from '@/features/maps/lib/routeGeometry';
+import { distanceNmBetweenAirports, haversineDistanceNm, projectPointOntoRoutePolyline, routeCoordinateDistanceNm, unwrapRouteCoordinates } from '@/features/maps/lib/routeGeometry';
+import { navdataPointsToCoordinates } from '@/features/maps/lib/routeOverlay';
 import type { SelectedAirport } from '@/features/dispatch/uiTypes';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightData } from '@/stores/flight';
 import type { AircraftData } from '@/types/aircraft';
+import type { NavdataResolvedRoute } from '@/features/navdata/types';
 
 export function formatDurationFromSeconds(seconds: number) {
   const safe = Math.max(0, Math.round(seconds));
@@ -19,16 +21,25 @@ export function useHomeJourneyProgress(params: {
   dispatch: DispatchedFlight | null;
   departureAirport: SelectedAirport | null;
   arrivalAirport: SelectedAirport | null;
+  resolvedRoute: NavdataResolvedRoute | null;
   flightData: FlightData | null;
   aircraftData: AircraftData | null;
   acarsPhase: string;
   isTracking: boolean;
 }) {
-  const { dispatch, departureAirport, arrivalAirport, flightData, aircraftData, acarsPhase, isTracking } = params;
+  const { dispatch, departureAirport, arrivalAirport, resolvedRoute, flightData, aircraftData, acarsPhase, isTracking } = params;
   const journeyEteStateRef = useRef(createJourneyEteState());
 
   const journeyProgress = useMemo(() => {
+    const routeCoordinates = buildJourneyRouteCoordinates(resolvedRoute, departureAirport, arrivalAirport);
+    const routeProjection = routeCoordinates.length >= 2 && aircraftData && Number.isFinite(aircraftData.latitude) && Number.isFinite(aircraftData.longitude)
+      ? projectPointOntoRoutePolyline({ lat: aircraftData.latitude, lon: aircraftData.longitude }, routeCoordinates)
+      : null;
+    const routeDistance = routeProjection?.totalDistanceNm ?? routePolylineDistance(routeCoordinates);
     const totalDistance =
+      routeDistance && routeDistance > 0
+        ? routeDistance
+        :
       typeof dispatch?.distanceNm === 'number' && dispatch.distanceNm > 0
         ? dispatch.distanceNm
         : departureAirport && arrivalAirport
@@ -58,14 +69,19 @@ export function useHomeJourneyProgress(params: {
           ? { lat: dispatch.localArrivalAirport.latitude, lon: dispatch.localArrivalAirport.longitude }
           : null;
     const flownDistance = Math.max(0, flightData?.distance ?? 0);
-    const realtimeRemainingDistanceNm =
-      totalDistance && currentPosition && arrivalPosition
+    const realtimeRemainingDistanceNm = routeProjection
+      ? routeProjection.remainingDistanceNm
+      : totalDistance && currentPosition && arrivalPosition
         ? Math.min(totalDistance, haversineDistanceNm(currentPosition, arrivalPosition))
         : null;
     const remainingDistanceNm =
       realtimeRemainingDistanceNm ??
       (totalDistance == null ? null : Math.max(0, totalDistance - flownDistance));
-    const progressValue =
+    const normalizedPhase = acarsPhase.trim().toUpperCase();
+    const isPreflightPhase = normalizedPhase === 'PREFLIGHT' || normalizedPhase === 'STANDBY';
+    const progressValue = isPreflightPhase
+      ? 0
+      :
       totalDistance && remainingDistanceNm != null
         ? Math.min(1, Math.max(0, 1 - remainingDistanceNm / totalDistance))
         : 0;
@@ -80,7 +96,7 @@ export function useHomeJourneyProgress(params: {
         : latestPointTimeMs != null && Number.isFinite(latestPointTimeMs)
           ? latestPointTimeMs
           : Date.now();
-    const routeKey = `${dispatch?.departureIcao ?? departureAirport?.icao ?? flightData?.departure_icao ?? '----'}-${dispatch?.arrivalIcao ?? arrivalAirport?.icao ?? flightData?.arrival_icao ?? '----'}-${Math.round(totalDistance ?? 0)}`;
+    const routeKey = `${dispatch?.departureIcao ?? departureAirport?.icao ?? flightData?.departure_icao ?? '----'}-${dispatch?.arrivalIcao ?? arrivalAirport?.icao ?? flightData?.arrival_icao ?? '----'}-${Math.round(totalDistance ?? 0)}-${routeCoordinates.length}`;
     const remainingSeconds = estimateJourneyRemainingSeconds(
       {
         phase: acarsPhase,
@@ -106,6 +122,7 @@ export function useHomeJourneyProgress(params: {
     dispatch?.arrivalIcao,
     dispatch?.departureIcao,
     dispatch?.localArrivalAirport,
+    resolvedRoute,
     flightData?.arrival_icao,
     flightData?.distance,
     flightData?.departure_icao,
@@ -146,7 +163,41 @@ export function useHomeJourneyProgress(params: {
     journeyProgress,
     journeyTelemetry,
     routeProgress,
-    markerLeft: `${3 + routeProgress * 0.94}%`,
+    markerLeft: `${routeProgress}%`,
     activeDistance: dispatch?.distanceNm ? `${Math.round(dispatch.distanceNm).toLocaleString('en-US')} nm` : '-- nm',
   };
+}
+
+function routePolylineDistance(points: Array<[number, number]>) {
+  const route = unwrapRouteCoordinates(points);
+  let distance = 0;
+  for (let index = 1; index < route.length; index += 1) {
+    distance += routeCoordinateDistanceNm(route[index - 1], route[index]);
+  }
+  return distance;
+}
+
+function selectedAirportCoordinate(airport: SelectedAirport | null | undefined) {
+  if (airport?.latitude == null || airport.longitude == null) return null;
+  if (!Number.isFinite(airport.latitude) || !Number.isFinite(airport.longitude)) return null;
+  return [airport.latitude, airport.longitude] as [number, number];
+}
+
+function buildJourneyRouteCoordinates(
+  resolvedRoute: NavdataResolvedRoute | null,
+  departureAirport: SelectedAirport | null,
+  arrivalAirport: SelectedAirport | null
+) {
+  const routePoints = resolvedRoute?.ok ? navdataPointsToCoordinates(resolvedRoute.points) : [];
+  const coordinates = routePoints.length >= 2 ? [...routePoints] : [];
+  const departure = selectedAirportCoordinate(departureAirport);
+  const arrival = selectedAirportCoordinate(arrivalAirport);
+
+  if (coordinates.length > 0) {
+    if (departure) coordinates.unshift(departure);
+    if (arrival) coordinates.push(arrival);
+    return unwrapRouteCoordinates(coordinates);
+  }
+
+  return departure && arrival ? unwrapRouteCoordinates([departure, arrival]) : [];
 }

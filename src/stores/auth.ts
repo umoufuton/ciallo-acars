@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { apiRequest } from '@/lib/api';
+import { backfillUnscoredPireps } from '@/features/pireps/api';
 import type {
   AuthMeResponse,
   ExternalOauthPollResponse,
@@ -79,6 +80,12 @@ function writeTokenToStorage(token: string | null) {
   }
 }
 
+function kickPirepScoreBackfill(token: string) {
+  void backfillUnscoredPireps(token).catch((error) => {
+    console.error('[auth.scoreBackfill] failed', error);
+  });
+}
+
 export const useAuthStore = create<AuthStore>((set, get) => ({
   status: 'hydrating',
   token: null,
@@ -110,6 +117,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         memberships: me.memberships ?? [],
         lastAuthDebug: me,
       });
+      kickPirepScoreBackfill(token);
     } catch {
       writeTokenToStorage(null);
       set({ status: 'unauthenticated', token: null, pilot: null, account: null, memberships: [], lastAuthDebug: null });
@@ -143,6 +151,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       memberships: data.memberships ?? [],
       lastAuthDebug: data,
     });
+    kickPirepScoreBackfill(data.token);
   },
 
   registerLocal: async ({ username, email, password }) => {
@@ -164,6 +173,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       memberships: data.memberships ?? [],
       lastAuthDebug: data,
     });
+    kickPirepScoreBackfill(data.token);
   },
 
   sendRegisterVerificationCode: async ({ username, email }) => {
@@ -221,6 +231,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       memberships: passwordSet.memberships ?? [],
       lastAuthDebug: passwordSet,
     });
+    kickPirepScoreBackfill(passwordSet.token);
   },
 
   sendEmailVerificationCode: async ({ username, bootstrapToken, email }) => {

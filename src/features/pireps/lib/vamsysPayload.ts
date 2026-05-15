@@ -4,7 +4,7 @@ import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightData, FlightEvent } from '@/stores/flight';
 import type { PublicPilot } from '@/types/auth';
 
-const MAX_UPLOAD_LANDING_TELEMETRY_SAMPLES = 360;
+const MAX_UPLOAD_LANDING_TELEMETRY_SAMPLES = 220;
 
 export function buildVamsysPirepPayload(params: {
   flightData: FlightData;
@@ -137,7 +137,43 @@ function selectLandingTelemetry(events: FlightEvent[]) {
   const touchdown = [...candidates].reverse().find((item) => item.kind === 'TOUCHDOWN' || item.kind === 'BOUNCE');
   const selected = landed ?? touchdown ?? candidates[candidates.length - 1];
 
-  return decimateSamples(selected.telemetry, MAX_UPLOAD_LANDING_TELEMETRY_SAMPLES);
+  return decimateSamples(selected.telemetry, MAX_UPLOAD_LANDING_TELEMETRY_SAMPLES).map(compactLandingTelemetrySample);
+}
+
+function compactLandingTelemetrySample(sample: unknown) {
+  const source = sample && typeof sample === 'object' && !Array.isArray(sample) ? (sample as Record<string, unknown>) : {};
+  return {
+    t: roundNumber(readNumeric(source.timestamp_ms ?? source.timestampMs ?? source.timestamp), 0),
+    og: source.on_ground === true || source.onGround === true ? 1 : 0,
+    ra: roundNumber(readNumeric(source.radio_altitude_ft ?? source.radioAltitudeFt ?? source.radio_altitude), 0),
+    alt: roundNumber(readNumeric(source.altitude_ft ?? source.altitudeFt ?? source.altitude), 0),
+    vs: roundNumber(readNumeric(source.vertical_speed_fpm ?? source.verticalSpeedFpm ?? source.vertical_speed), 0),
+    g: roundNumber(readNumeric(source.g_force ?? source.gForce), 2),
+    pitch: roundNumber(readNumeric(source.pitch_degrees ?? source.pitchDegrees), 1),
+    bank: roundNumber(readNumeric(source.bank_degrees ?? source.bankDegrees), 1),
+    hdg: roundNumber(readNumeric(source.heading_degrees ?? source.headingDegrees ?? source.heading), 0),
+    ias: roundNumber(readNumeric(source.indicated_airspeed_kts ?? source.indicatedAirspeedKts ?? source.indicated_airspeed), 0),
+    gs: roundNumber(readNumeric(source.ground_speed_kts ?? source.groundSpeedKts ?? source.ground_speed), 0),
+    n1: roundNumber(maxNumericArray(source.engine_n1_percent ?? source.engineN1Percent), 1),
+    rev: roundNumber(maxNumericArray(source.reverse_nozzle_percent ?? source.reverseNozzlePercent), 1),
+  };
+}
+
+function readNumeric(value: unknown) {
+  return toNumeric(value) ?? 0;
+}
+
+function roundNumber(value: number, decimals: number) {
+  const multiplier = 10 ** decimals;
+  return Math.round(value * multiplier) / multiplier;
+}
+
+function maxNumericArray(value: unknown) {
+  if (!Array.isArray(value)) return 0;
+  return value.reduce((max, item) => {
+    const parsed = toNumeric(item);
+    return parsed == null ? max : Math.max(max, parsed);
+  }, 0);
 }
 
 function findLandingTelemetryTargetIndex(events: FlightEvent[]) {

@@ -7,6 +7,7 @@ import { HomeV2Page } from '@/pages/HomeV2Page';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
 import { LoginPage } from '@/pages/LoginPage';
+import { FlightCompanionDemoPage } from '@/pages/FlightCompanionDemoPage';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useFlightStore } from '@/stores/flight';
 import { useAuthStore } from '@/stores/auth';
@@ -321,6 +322,7 @@ function App() {
                 <Route path="/" element={<HomeV2Page />} />
                 <Route path="/home-v2" element={<Navigate to="/" replace />} />
                 <Route path="/acars" element={<Navigate to="/" replace />} />
+                <Route path="/companion-demo" element={<FlightCompanionDemoPage />} />
                 <Route path="/pireps" element={<PirepsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>

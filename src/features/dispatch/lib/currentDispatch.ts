@@ -1,5 +1,5 @@
 import { toRecord } from '@/lib/nestedRecords';
-import type { DispatchFlightOption, DispatchProcedureSelection, DispatchedFlight, NetworkMode } from '@/stores/dispatch';
+import type { DispatchFlightOption, DispatchProcedureSelection, DispatchedFlight, NetworkMode, SimbriefOfpDocument } from '@/stores/dispatch';
 import type { DispatchApiRecord, DispatchCurrentApi } from '@/features/dispatch/types';
 import type { SelectedAirport } from '@/features/dispatch/uiTypes';
 
@@ -36,6 +36,22 @@ function selectedAirportFromPayload(value: unknown): SelectedAirport | undefined
     category: typeof record.category === 'string' && record.category.trim() ? record.category.trim() : null,
     countryName: typeof record.countryName === 'string' && record.countryName.trim() ? record.countryName.trim() : null,
     isBase: record.isBase === true,
+  };
+}
+
+function simbriefOfpFromPayload(value: unknown): SimbriefOfpDocument | null {
+  const record = toRecord(value);
+  const html = typeof record.html === 'string' ? record.html : '';
+  const text = typeof record.text === 'string' ? record.text : '';
+  const generatedAtMs = toNumber(record.generatedAtMs, 0);
+  const importedAt = typeof record.importedAt === 'string' && record.importedAt.trim() ? record.importedAt : '';
+  if (!html.trim() && !text.trim()) return null;
+  return {
+    html,
+    text,
+    generatedAtMs,
+    importedAt,
+    source: 'simbrief',
   };
 }
 
@@ -115,6 +131,7 @@ export function toDispatchedFlight(record: DispatchApiRecord): DispatchedFlight 
     bagPassengerCount: toNumber(form.bagPassengerCount, 0),
     payloadKg: toNumber(form.payloadKg, 0),
     network: ((form.network ?? payload.network) === 'VATSIM' ? 'VATSIM' : 'Offline') as NetworkMode,
+    simbriefOfp: simbriefOfpFromPayload(form.simbriefOfp ?? payload.simbriefOfp),
   };
 }
 
@@ -166,6 +183,7 @@ function dispatchFormPayload(flight: DispatchedFlight) {
     bagPassengerCount: flight.bagPassengerCount,
     payloadKg: flight.payloadKg,
     network: flight.network,
+    simbriefOfp: flight.simbriefOfp ?? null,
   };
 }
 
@@ -250,5 +268,6 @@ export function mergeRemoteDispatch(local: DispatchedFlight, remote: DispatchApi
     accountAircraftId: remoteFlight.accountAircraftId ?? local.accountAircraftId,
     localDepartureAirport: local.localDepartureAirport,
     localArrivalAirport: local.localArrivalAirport,
+    simbriefOfp: remoteFlight.simbriefOfp ?? local.simbriefOfp ?? null,
   };
 }

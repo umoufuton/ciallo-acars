@@ -101,6 +101,13 @@ export function useSimbriefDispatchImport({
         localFuelKg: imported.fuelKg || current.localFuelKg,
         localZfwKg: imported.zfwKg || current.localZfwKg,
         localTakeoffWeightKg: imported.towKg || current.localTakeoffWeightKg,
+        simbriefOfp: {
+          html: imported.ofpHtml,
+          text: imported.ofpText,
+          generatedAtMs: imported.generatedAtMs,
+          importedAt: new Date().toISOString(),
+          source: 'simbrief' as const,
+        },
       };
       setDispatch(nextDispatch);
       resolveRouteOverlay(nextDispatch.route, nextDispatch);

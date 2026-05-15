@@ -41,3 +41,7 @@ latest.json
 
 # Local tooling
 .claude/
+.env
+__pycache__/
+*.bak
+*.safe.head

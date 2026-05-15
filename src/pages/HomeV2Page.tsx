@@ -13,20 +13,25 @@ import { NoticeDialog } from '@/shared/ui/NoticeDialog';
 import { AcarsSessionOverlays } from '@/features/acars/components/AcarsSessionOverlays';
 import { HomeJourneyProgress, MissionDock } from '@/features/acars/components/MissionDock';
 import { useAcarsEntryGate } from '@/features/acars/hooks/useAcarsEntryGate';
+import { useLiveAcarsPositionReporter } from '@/features/acars/hooks/useLiveAcarsPositionReporter';
 import { useHomeJourneyProgress } from '@/features/acars/hooks/useHomeJourneyProgress';
 import { useAcarsSummaryUpload } from '@/features/acars/hooks/useAcarsSummaryUpload';
 import { AirportSearchOverlay } from '@/features/dispatch/components/AirportSearchOverlay';
 import { QuickDispatchHud } from '@/features/dispatch/components/QuickDispatchHud';
 import { useCurrentDispatchSync } from '@/features/dispatch/hooks/useCurrentDispatchSync';
+import { useDepartureRouteNetwork } from '@/features/dispatch/hooks/useDepartureRouteNetwork';
 import { useHomeAirportSelection } from '@/features/dispatch/hooks/useHomeAirportSelection';
 import { useRouteAvailability } from '@/features/dispatch/hooks/useRouteAvailability';
 import { createLocalQuickDispatch, createLocalVccaDispatch, pickAirlineMembership, pickRouteOperatorCode } from '@/features/dispatch/lib/localDispatch';
 import { normalizeFlightLevelText } from '@/features/dispatch/lib/routeRecords';
+import { quickDispatchDockOffset } from '@/features/dispatch/lib/workspaceLayout';
 import { AirlineOperationsMap } from '@/features/maps/components/AirlineOperationsMap';
+import { useLiveAcarsTraffic } from '@/features/maps/hooks/useLiveAcarsTraffic';
 import { useProcedureCatalogs } from '@/features/navdata/hooks/useProcedureCatalogs';
 import { useRouteOverlayResolver } from '@/features/navdata/hooks/useRouteOverlayResolver';
-import { fetchPirepsList } from '@/features/pireps/api';
+import { fetchPirepsList, fetchPirepStats } from '@/features/pireps/api';
 import { pickLatestPirepTimestamp } from '@/features/pireps/lib/pirepList';
+import type { PirepStatsPayload } from '@/features/pireps/types';
 import { useSimbriefDispatchImport } from '@/features/simbrief/hooks/useSimbriefDispatchImport';
 
 type Notice = {
@@ -114,6 +119,7 @@ export function HomeV2Page() {
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
+  const account = useAuthStore((state) => state.account);
   const memberships = useAuthStore((state) => state.memberships);
   const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
   const dispatch = useDispatchStore((state) => state.dispatchedFlight);
@@ -137,6 +143,7 @@ export function HomeV2Page() {
   const [confirmingFlightCancel, setConfirmingFlightCancel] = useState(false);
   const quickDispatchHudOpen = useHomeV2UiStore((state) => state.quickDispatchHudOpen);
   const quickDispatchHudCollapsed = useHomeV2UiStore((state) => state.quickDispatchHudCollapsed);
+  const quickDispatchWorkspaceTab = useHomeV2UiStore((state) => state.quickDispatchWorkspaceTab);
   const quickDispatchPreflight = useHomeV2UiStore((state) => state.quickDispatchPreflight);
   const setQuickDispatchHudOpen = useHomeV2UiStore((state) => state.setQuickDispatchHudOpen);
   const setQuickDispatchHudCollapsed = useHomeV2UiStore((state) => state.setQuickDispatchHudCollapsed);
@@ -147,6 +154,7 @@ export function HomeV2Page() {
   const setAcarsLogExpanded = useHomeV2UiStore((state) => state.setAcarsLogExpanded);
   const [acarsStartNotice, setAcarsStartNotice] = useState<{ title: string; body: string } | null>(null);
   const [lastFlightTimestampMs, setLastFlightTimestampMs] = useState<number | null>(null);
+  const [localPirepStats, setLocalPirepStats] = useState<PirepStatsPayload | null>(null);
   const simconnectReady = simconnectStatus === 'connected';
   const isDebugPilot = pilot?.username?.trim().toUpperCase() === 'CCA0002';
   const { departureProcedures, arrivalProcedures } = useProcedureCatalogs(dispatch);
@@ -217,6 +225,10 @@ export function HomeV2Page() {
     onClearRouteDraft: handleAirportSelectionCleared,
   });
   const routeAvailability = useRouteAvailability(departureAirport, arrivalAirport);
+  const departureRouteNetwork = useDepartureRouteNetwork(
+    departureAirport,
+    Boolean(departureAirport && !arrivalAirport && !dispatch && !localQuickDispatchActive && !acarsActivated && !isTracking)
+  );
 
   const {
     handleImportSimbrief,
@@ -242,6 +254,7 @@ export function HomeV2Page() {
   useEffect(() => {
     if (!token) {
       setLastFlightTimestampMs(null);
+      setLocalPirepStats(null);
       return;
     }
 
@@ -253,8 +266,13 @@ export function HomeV2Page() {
         const rows = Array.isArray(root.data) ? root.data : [];
         const latestTimestamp = pickLatestPirepTimestamp(rows);
         if (!cancelled) setLastFlightTimestampMs(latestTimestamp);
+        const statsResponse = await fetchPirepStats(token);
+        if (!cancelled) setLocalPirepStats(statsResponse.stats ?? null);
       } catch {
-        if (!cancelled) setLastFlightTimestampMs(null);
+        if (!cancelled) {
+          setLastFlightTimestampMs(null);
+          setLocalPirepStats(null);
+        }
       }
     };
 
@@ -319,6 +337,7 @@ export function HomeV2Page() {
     dispatch,
     departureAirport,
     arrivalAirport,
+    resolvedRoute: activeResolvedRoute,
     flightData,
     aircraftData,
     acarsPhase,
@@ -360,8 +379,49 @@ export function HomeV2Page() {
           : '签派已就绪。进入模拟器冷舱/静止状态后即可开始执飞。';
   const shouldShowWaitMotion = Boolean((dispatch || quickDispatchPreflight) && !isTracking);
   const shouldUseWaitingText = isTracking || shouldShowWaitMotion;
+  const quickDispatchDockOffsetPx =
+    quickDispatchHudOpen && !quickDispatchHudCollapsed ? quickDispatchDockOffset(quickDispatchWorkspaceTab) : 350;
+  const quickDispatchOFPActive = quickDispatchHudOpen && !quickDispatchHudCollapsed && quickDispatchWorkspaceTab === 'ofp';
   const [advisoryIndex, setAdvisoryIndex] = useState(0);
   const activeAdvisory = NOTICES[advisoryIndex % NOTICES.length] ?? NOTICES[0];
+  const {
+    traffic: liveAcarsTraffic,
+    totalCount: liveAcarsTrafficCount,
+    selectedTraffic: selectedLiveAcarsTraffic,
+    selectedTrack: selectedLiveAcarsTrack,
+    selectTraffic: handleSelectLiveAcarsTraffic,
+  } = useLiveAcarsTraffic({
+    token,
+    localClientFlightId: flightData?.id,
+  });
+  useLiveAcarsPositionReporter({
+    token,
+    enabled: isTracking || (acarsActivated && acarsPhase === 'Preflight'),
+    flightData,
+    aircraftData,
+    dispatch,
+  });
+  const localPilotCard = useMemo(() => {
+    const membership = memberships.find((item) => item.status !== 'inactive') ?? memberships[0] ?? null;
+    const callsign = dispatch?.selectedFlight.callsign || dispatch?.selectedFlight.flightNumber || flightData?.flight_number || pilot?.callsign || pilot?.username || 'ACARS';
+    return {
+      pilot_display_name: account?.display_name || pilot?.name || pilot?.username || 'You',
+      pilot_username: account?.username || pilot?.username || null,
+      pilot_avatar_url: account?.avatar_url ?? null,
+      pilot_signature: null,
+      pilot_rank: membership?.airline?.code ? `${membership.airline.code} Pilot` : 'Ciallo Pilot',
+      pilot_total_hours: localPirepStats ? localPirepStats.total_flight_seconds / 3600 : null,
+      pilot_total_flights: localPirepStats?.total_flights ?? null,
+      pilot_badges: [dispatch?.selectedAircraftType, acarsPhase, 'Ownship'].filter((item): item is string => Boolean(item && item.trim())),
+      callsign,
+      flight_number: dispatch?.selectedFlight.flightNumber || flightData?.flight_number || callsign,
+      departure_icao: dispatch?.departureIcao || flightData?.departure_icao || null,
+      arrival_icao: dispatch?.arrivalIcao || flightData?.arrival_icao || null,
+      aircraft_type: dispatch?.selectedAircraftType || flightData?.environment?.aircraft_type || flightData?.aircraft_icao || null,
+      aircraft_registration: dispatch?.selectedRegistration && dispatch.selectedRegistration !== '--' ? dispatch.selectedRegistration : null,
+      phase: acarsPhase,
+    };
+  }, [account?.avatar_url, account?.display_name, account?.username, acarsPhase, dispatch, flightData, localPirepStats, memberships, pilot]);
 
   useEffect(() => {
     if (NOTICES.length <= 1) return undefined;
@@ -536,10 +596,17 @@ export function HomeV2Page() {
         simconnectStatus={simconnectStatus}
         departureAirport={departureAirport}
         arrivalAirport={arrivalAirport}
+        departureRouteNetwork={departureRouteNetwork}
         resolvedRoute={activeResolvedRoute}
         trackPoints={flightData?.position_reports ?? []}
         liveAircraft={aircraftData}
         acarsActive={acarsActivated || isTracking}
+        liveTraffic={liveAcarsTraffic}
+        liveFlightCount={liveAcarsTrafficCount}
+        localPilotCard={localPilotCard}
+        selectedLiveTraffic={selectedLiveAcarsTraffic}
+        selectedLiveTrack={selectedLiveAcarsTrack}
+        onLiveTrafficSelect={handleSelectLiveAcarsTraffic}
         onAirportPick={localQuickDispatchActive || dispatch ? undefined : handleMapAirportPick}
       />
 
@@ -584,6 +651,7 @@ export function HomeV2Page() {
         remainingSeconds={journeyProgress.remainingSeconds}
         telemetry={journeyTelemetry}
         dockShifted={quickDispatchHudOpen && !quickDispatchHudCollapsed}
+        dockOffsetPx={quickDispatchDockOffsetPx}
       />
 
       <MissionDock
@@ -609,6 +677,8 @@ export function HomeV2Page() {
         routeAvailability={routeAvailability}
         quickDispatchHudOpen={quickDispatchHudOpen}
         quickDispatchHudCollapsed={quickDispatchHudCollapsed}
+        dockOffsetPx={quickDispatchDockOffsetPx}
+        compactLeftSection={quickDispatchOFPActive}
         acarsLogExpanded={acarsLogExpanded}
         onOpenAirportSearch={openAirportSearch}
         onClearAirport={handleClearAirport}

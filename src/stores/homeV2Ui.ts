@@ -6,9 +6,12 @@ type HomeV2MapView = {
   zoom: number;
 };
 
+export type QuickDispatchWorkspaceTab = 'dispatch' | 'ofp';
+
 interface HomeV2UiStore {
   quickDispatchHudOpen: boolean;
   quickDispatchHudCollapsed: boolean;
+  quickDispatchWorkspaceTab: QuickDispatchWorkspaceTab;
   quickDispatchPreflight: boolean;
   acarsLogExpanded: boolean;
   mapView: HomeV2MapView;
@@ -20,6 +23,7 @@ interface HomeV2UiStore {
   routePointInfoEnabled: boolean;
   setQuickDispatchHudOpen: (value: boolean) => void;
   setQuickDispatchHudCollapsed: (value: boolean) => void;
+  setQuickDispatchWorkspaceTab: (value: QuickDispatchWorkspaceTab) => void;
   setQuickDispatchPreflight: (value: boolean) => void;
   setAcarsLogExpanded: (value: SetStateAction<boolean>) => void;
   resetDispatchUi: () => void;
@@ -35,6 +39,7 @@ interface HomeV2UiStore {
 export const useHomeV2UiStore = create<HomeV2UiStore>((set) => ({
   quickDispatchHudOpen: false,
   quickDispatchHudCollapsed: false,
+  quickDispatchWorkspaceTab: 'dispatch',
   quickDispatchPreflight: false,
   acarsLogExpanded: false,
   mapView: {
@@ -49,6 +54,7 @@ export const useHomeV2UiStore = create<HomeV2UiStore>((set) => ({
   routePointInfoEnabled: true,
   setQuickDispatchHudOpen: (value) => set({ quickDispatchHudOpen: value }),
   setQuickDispatchHudCollapsed: (value) => set({ quickDispatchHudCollapsed: value }),
+  setQuickDispatchWorkspaceTab: (value) => set({ quickDispatchWorkspaceTab: value }),
   setQuickDispatchPreflight: (value) => set({ quickDispatchPreflight: value }),
   setAcarsLogExpanded: (value) =>
     set((state) => ({
@@ -58,6 +64,7 @@ export const useHomeV2UiStore = create<HomeV2UiStore>((set) => ({
     set({
       quickDispatchHudOpen: false,
       quickDispatchHudCollapsed: false,
+      quickDispatchWorkspaceTab: 'dispatch',
       quickDispatchPreflight: false,
       acarsLogExpanded: false,
     }),

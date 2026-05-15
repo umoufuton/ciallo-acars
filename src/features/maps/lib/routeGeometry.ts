@@ -125,3 +125,85 @@ export function airportToRouteCoordinate(airport: NullableCoordinate | null | un
 export function routeCoordinateDistanceNm(a: [number, number], b: [number, number]) {
   return haversineDistanceNm({ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] });
 }
+
+function normalizeLongitudeNear(value: number, reference: number) {
+  let lon = value;
+  while (lon - reference > 180) lon -= 360;
+  while (lon - reference < -180) lon += 360;
+  return lon;
+}
+
+function projectToSegmentMeters(
+  point: LatLon,
+  segmentStart: [number, number],
+  segmentEnd: [number, number]
+) {
+  const lon0 = normalizeLongitudeNear(point.lon, segmentStart[1]);
+  const lon1 = segmentStart[1];
+  const lon2 = normalizeLongitudeNear(segmentEnd[1], lon1);
+  const meanLat = toRadians((segmentStart[0] + segmentEnd[0] + point.lat) / 3);
+  const scale = Math.cos(meanLat);
+  const px = (lon0 - lon1) * scale;
+  const py = point.lat - segmentStart[0];
+  const sx = (lon2 - lon1) * scale;
+  const sy = segmentEnd[0] - segmentStart[0];
+  const segmentLengthSquared = sx * sx + sy * sy;
+  const t = segmentLengthSquared > 0 ? Math.max(0, Math.min(1, (px * sx + py * sy) / segmentLengthSquared)) : 0;
+  const projectedLat = segmentStart[0] + sy * t;
+  const projectedLon = lon1 + (lon2 - lon1) * t;
+  const crossTrackMeters = distanceKmBetween(point.lat, point.lon, projectedLat, projectedLon) * 1000;
+  return {
+    fraction: t,
+    crossTrackMeters,
+  };
+}
+
+export function routePolylineDistanceNm(points: Array<[number, number]>) {
+  const route = unwrapRouteCoordinates(points);
+  let distance = 0;
+  for (let index = 1; index < route.length; index += 1) {
+    distance += routeCoordinateDistanceNm(route[index - 1], route[index]);
+  }
+  return distance;
+}
+
+export function projectPointOntoRoutePolyline(point: LatLon, points: Array<[number, number]>) {
+  const route = unwrapRouteCoordinates(points).filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
+  if (route.length < 2) return null;
+
+  let totalDistanceNm = 0;
+  const segmentDistances: number[] = [];
+  for (let index = 1; index < route.length; index += 1) {
+    const distance = routeCoordinateDistanceNm(route[index - 1], route[index]);
+    segmentDistances.push(distance);
+    totalDistanceNm += distance;
+  }
+  if (totalDistanceNm <= 0) return null;
+
+  let best:
+    | {
+        alongTrackDistanceNm: number;
+        remainingDistanceNm: number;
+        crossTrackDistanceNm: number;
+      }
+    | null = null;
+  let distanceBeforeSegment = 0;
+
+  for (let index = 1; index < route.length; index += 1) {
+    const segmentDistance = segmentDistances[index - 1];
+    const projected = projectToSegmentMeters(point, route[index - 1], route[index]);
+    const alongTrackDistanceNm = Math.min(totalDistanceNm, Math.max(0, distanceBeforeSegment + segmentDistance * projected.fraction));
+    const crossTrackDistanceNm = projected.crossTrackMeters / 1852;
+    const candidate = {
+      alongTrackDistanceNm,
+      remainingDistanceNm: Math.max(0, totalDistanceNm - alongTrackDistanceNm),
+      crossTrackDistanceNm,
+    };
+    if (!best || candidate.crossTrackDistanceNm < best.crossTrackDistanceNm) {
+      best = candidate;
+    }
+    distanceBeforeSegment += segmentDistance;
+  }
+
+  return best ? { ...best, totalDistanceNm } : null;
+}

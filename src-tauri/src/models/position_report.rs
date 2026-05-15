@@ -12,16 +12,42 @@ pub struct PositionReport {
     pub latitude: f64,
     pub longitude: f64,
     pub altitude: f64, // ft MSL
+    #[serde(default)]
+    pub radio_altitude: f64, // ft AGL
 
     // Speed
     pub indicated_airspeed: f64, // knots
-    pub ground_speed: f64,       // knots
-    pub vertical_speed: f64,     // fpm
+    #[serde(default)]
+    pub mach: f64,
+    pub ground_speed: f64,   // knots
+    pub vertical_speed: f64, // fpm
 
     // Attitude
     pub heading: f64, // degrees true
+    #[serde(default)]
+    pub bank_angle: f64,
+    #[serde(default)]
+    pub pitch_angle: f64,
 
     // Systems
     pub fuel_on_board: f64, // lbs
     pub on_ground: bool,
+    #[serde(default)]
+    pub g_force: f64,
+    #[serde(default)]
+    pub flaps_index: i32,
+    #[serde(default)]
+    pub gear_down: bool,
+    #[serde(default)]
+    pub sim_rate: f64,
+    #[serde(default)]
+    pub on_any_runway: bool,
+    #[serde(default)]
+    pub surface_type: i32,
+    #[serde(default)]
+    pub surface_info_valid: bool,
+    #[serde(default)]
+    pub stall_warning: bool,
+    #[serde(default)]
+    pub overspeed_warning: bool,
 }

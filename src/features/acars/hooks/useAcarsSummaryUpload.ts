@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/lib/api';
 import { isArrivingPhase } from '@/features/acars/lib/phase';
-import { uploadPirepWithFallback } from '@/features/pireps/api';
+import { triggerPirepScoring, uploadPirepWithFallback } from '@/features/pireps/api';
 import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
+import { useAuthStore } from '@/stores/auth';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightData, FlightEvent } from '@/stores/flight';
 import type { PublicPilot } from '@/types/auth';
@@ -112,7 +113,8 @@ export function useAcarsSummaryUpload({
       setUploadMessage('没有可上传的飞行日志。');
       return;
     }
-    if (!token) {
+    const uploadToken = (useAuthStore.getState().token ?? token ?? '').trim();
+    if (!uploadToken) {
       setUploadMessage('未登录，无法上传 PIREP。');
       return;
     }
@@ -127,10 +129,18 @@ export function useAcarsSummaryUpload({
         dispatch,
       });
 
-      const response = await uploadPirepWithFallback(token, pirepPayload);
+      const response = await uploadPirepWithFallback(uploadToken, pirepPayload);
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
+      if (nextId != null) {
+        void triggerPirepScoring(uploadToken, nextId).catch((scoreError) => {
+          console.error('PIREP scoring trigger failed', {
+            pirepId: nextId,
+            error: scoreError,
+          });
+        });
+      }
       clearAcarsSummaryState();
       clearDispatch();
       resetAcars();
@@ -143,7 +153,10 @@ export function useAcarsSummaryUpload({
       setUploadMessage('');
     } catch (error) {
       const detail = (() => {
-        if (error instanceof ApiError) return `${error.message} (HTTP ${error.status})`;
+        if (error instanceof ApiError) {
+          if (error.status === 401) return `登录状态已失效，请重新登录后再提交。${error.message ? ` ${error.message}` : ''} (HTTP 401)`;
+          return `${error.message} (HTTP ${error.status})`;
+        }
         if (error instanceof Error) {
           const firstStackLine = error.stack?.split('\n')[0]?.trim();
           return firstStackLine ? `${error.message} | ${firstStackLine}` : error.message;

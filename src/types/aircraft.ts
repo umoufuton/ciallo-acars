@@ -4,6 +4,7 @@ export interface AircraftData {
   altitude: number;
   radio_altitude: number;
   indicated_airspeed: number;
+  mach: number;
   ground_speed: number;
   heading: number;
   vertical_speed: number;
@@ -27,7 +28,20 @@ export interface AircraftData {
   reverse_nozzle_percent: [number, number, number, number];
   sim_rate: number;
   g_force: number;
+  max_g_force: number;
+  min_g_force: number;
   is_slew_active: boolean;
+  stall_warning: boolean;
+  overspeed_warning: boolean;
+  flap_speed_exceeded: boolean;
+  flaps_speed_limit: number;
+  gear_damage_by_speed: boolean;
+  reference_speed_max_ias: number;
+  reference_speed_max_ias_gear_down: number;
+  mach_max_operate: number;
+  on_any_runway: boolean;
+  surface_type: number;
+  surface_info_valid: boolean;
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

@@ -40,9 +40,9 @@ export function createLocalQuickDispatch(params: {
   const distanceNm = distanceNmBetweenAirports(departureAirport, arrivalAirport);
   const selectedFlight: DispatchFlightOption = {
     id: routeId,
-    flightNumber: 'QUICK',
+    flightNumber: '',
     operator: 'CCA',
-    callsign: `CCA${Math.floor(1000 + Math.random() * 9000)}`,
+    callsign: '',
     fleetSourceIds: [],
     aircraftTypes: [],
   };

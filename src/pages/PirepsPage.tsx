@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import 'leaflet/dist/leaflet.css';
 import { ApiError, apiRequest } from '@/lib/api';
@@ -26,9 +26,29 @@ type DetailSectionState = {
   error: string;
 };
 
+type FlightScoreStatus = 'pending' | 'complete' | 'error';
+
+type FlightScoreView = {
+  status: FlightScoreStatus;
+  score: number | null;
+  grade: string | null;
+  summary: string | null;
+  error: string | null;
+};
+
+type PirepScoreFields = {
+  ai_score_status?: string | null;
+  ai_score?: number | null;
+  ai_score_grade?: string | null;
+  ai_score_summary?: string | null;
+  ai_score_error?: string | null;
+};
+
 type PirepListRow = {
   id: number;
   source_pirep_id: number | null;
+  source_system?: string | null;
+  flight_scope?: string | null;
   callsign: string | null;
   flight_number: string | null;
   status: string | null;
@@ -39,11 +59,13 @@ type PirepListRow = {
   landing_rate: number | null;
   source_created_at: string | null;
   created_at: string;
-};
+} & PirepScoreFields;
 
 type PirepSummary = {
   id: number;
   source_pirep_id: number | null;
+  source_system?: string | null;
+  flight_scope?: string | null;
   callsign: string | null;
   flight_number: string | null;
   status: string | null;
@@ -67,7 +89,7 @@ type PirepSummary = {
   source_created_at: string | null;
   created_at: string;
   updated_at: string;
-};
+} & PirepScoreFields;
 
 type PirepListResponse = {
   data?: PirepListRow[];
@@ -206,6 +228,7 @@ function readObject(value: unknown): Record<string, unknown> | null {
 
 function landingTelemetryTimestampMs(sample: Record<string, unknown>): number | null {
   return (
+    toFiniteNumber(sample.t) ??
     toFiniteNumber(sample.timestamp_ms) ??
     toFiniteNumber(sample.timestampMs) ??
     toFiniteNumber(sample.timestamp)
@@ -213,11 +236,20 @@ function landingTelemetryTimestampMs(sample: Record<string, unknown>): number | 
 }
 
 function maxTelemetryArrayPercent(value: unknown): number {
+  const scalar = toFiniteNumber(value);
+  if (scalar != null) return scalar;
   if (!Array.isArray(value)) return 0;
   return value.reduce((max, item) => {
     const parsed = toFiniteNumber(item);
     return parsed == null ? max : Math.max(max, parsed);
   }, 0);
+}
+
+function landingTelemetryArray(payload: Record<string, unknown> | null | undefined): unknown[] {
+  if (!payload) return [];
+  if (Array.isArray(payload.landing_telemetry)) return payload.landing_telemetry;
+  if (Array.isArray(payload.landingTelemetry)) return payload.landingTelemetry;
+  return [];
 }
 
 function extractLandingAnalysis(events: FlightEvent[] | null | undefined): LandingAnalysis | null {
@@ -235,19 +267,19 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
     .find((event) => {
       const kind = event.kind?.toUpperCase();
       const payload = readObject(event.payload);
-      return kind === 'LANDED' && Array.isArray(payload?.landing_telemetry);
+      return kind === 'LANDED' && landingTelemetryArray(payload).length > 0;
     });
 
   const touchdownPayload = readObject(touchdownEvent.payload);
   const landedPayload = readObject(landedEvent?.payload);
-  const touchdownTelemetry = Array.isArray(touchdownPayload?.landing_telemetry) ? touchdownPayload.landing_telemetry : [];
-  const landedTelemetry = Array.isArray(landedPayload?.landing_telemetry) ? landedPayload.landing_telemetry : [];
+  const touchdownTelemetry = landingTelemetryArray(touchdownPayload);
+  const landedTelemetry = landingTelemetryArray(landedPayload);
   const rawTelemetry = landedTelemetry.length > touchdownTelemetry.length ? landedTelemetry : touchdownTelemetry;
   if (rawTelemetry.length < 2) return null;
   const firstGroundSample = rawTelemetry
     .map((item) => readObject(item))
     .filter((item): item is Record<string, unknown> => Boolean(item))
-    .find((item) => item.on_ground === true || item.onGround === true);
+    .find((item) => item.on_ground === true || item.onGround === true || item.og === 1 || item.og === true);
   const eventMs = toTimestampMs(touchdownEvent.timestamp);
   const touchdownTimestampMs =
     (firstGroundSample ? landingTelemetryTimestampMs(firstGroundSample) : null) ??
@@ -259,9 +291,9 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
       const sample = readObject(item);
       if (!sample) return null;
       const timestampMs = landingTelemetryTimestampMs(sample);
-      const radioAltitude = toFiniteNumber(sample.radio_altitude_ft ?? sample.radioAltitudeFt ?? sample.radio_altitude);
-      const verticalSpeed = toFiniteNumber(sample.vertical_speed_fpm ?? sample.verticalSpeedFpm ?? sample.vertical_speed);
-      const gForce = toFiniteNumber(sample.g_force ?? sample.gForce);
+      const radioAltitude = toFiniteNumber(sample.ra ?? sample.radio_altitude_ft ?? sample.radioAltitudeFt ?? sample.radio_altitude);
+      const verticalSpeed = toFiniteNumber(sample.vs ?? sample.vertical_speed_fpm ?? sample.verticalSpeedFpm ?? sample.vertical_speed);
+      const gForce = toFiniteNumber(sample.g ?? sample.g_force ?? sample.gForce);
       if (timestampMs == null || radioAltitude == null || verticalSpeed == null || gForce == null) return null;
       const relativeSeconds = (timestampMs - touchdownTimestampMs) / 1000;
       return {
@@ -270,10 +302,10 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
         radioAltitude: Math.max(0, Math.round(radioAltitude)),
         verticalSpeed: Math.round(verticalSpeed),
         gForce: Number(gForce.toFixed(2)),
-        pitch: toFiniteNumber(sample.pitch_degrees ?? sample.pitchDegrees) ?? 0,
-        groundSpeed: toFiniteNumber(sample.ground_speed_kts ?? sample.groundSpeedKts ?? sample.ground_speed) ?? 0,
-        reversePercent: maxTelemetryArrayPercent(sample.reverse_nozzle_percent ?? sample.reverseNozzlePercent),
-        onGround: sample.on_ground === true || sample.onGround === true,
+        pitch: toFiniteNumber(sample.pitch ?? sample.pitch_degrees ?? sample.pitchDegrees) ?? 0,
+        groundSpeed: toFiniteNumber(sample.gs ?? sample.ground_speed_kts ?? sample.groundSpeedKts ?? sample.ground_speed) ?? 0,
+        reversePercent: maxTelemetryArrayPercent(sample.rev ?? sample.reverse_nozzle_percent ?? sample.reverseNozzlePercent),
+        onGround: sample.on_ground === true || sample.onGround === true || sample.og === 1 || sample.og === true,
       } satisfies LandingTelemetryChartPoint;
     })
     .filter((point): point is LandingTelemetryChartPoint => Boolean(point))
@@ -379,6 +411,38 @@ function displayAircraft(row: Pick<PirepListRow, 'aircraft_registration' | 'airc
 
 function displaySubmittedAt(row: Pick<PirepListRow, 'source_created_at' | 'created_at'>): string {
   return row.created_at || row.source_created_at || '';
+}
+
+function sourceLabel(row: Pick<PirepListRow, 'flight_scope' | 'source_system'>): string {
+  const scope = row.flight_scope?.trim().toUpperCase() ?? '';
+  const source = row.source_system?.trim().toUpperCase() ?? '';
+  if (scope === 'AIRLINE' || source === 'VCCA') return 'vCCA';
+  return 'Offline';
+}
+
+function sourceTone(row: Pick<PirepListRow, 'flight_scope' | 'source_system'>): string {
+  return sourceLabel(row) === 'vCCA'
+    ? 'border-[#FF6363]/22 bg-[#FF6363]/10 text-[#ffd0ca]'
+    : 'border-cyan-300/14 bg-cyan-300/8 text-cyan-100/85';
+}
+
+function listScoreTone(score: FlightScoreView | null): string {
+  if (score?.status === 'complete') {
+    const value = score.score ?? 0;
+    if (value >= 90) return 'border-[#8EE6C8]/22 bg-[#8EE6C8]/10 text-[#C8F5E7]';
+    if (value >= 75) return 'border-[#F8D982]/22 bg-[#F8D982]/10 text-[#FCE9AE]';
+    return 'border-[#FF9A76]/22 bg-[#FF9A76]/10 text-[#FFD0C1]';
+  }
+  if (score?.status === 'pending') return 'border-[#9DD5FF]/20 bg-[#9DD5FF]/10 text-[#C7E7FF]';
+  if (score?.status === 'error') return 'border-[#FF6363]/24 bg-[#FF6363]/10 text-[#FFC6C6]';
+  return 'border-[#2A2B2B] bg-[#0A0A0A] text-[#888888]';
+}
+
+function listScoreLabel(score: FlightScoreView | null): string {
+  if (score?.status === 'complete') return score.score == null ? '已评分' : `${Math.round(score.score)}`;
+  if (score?.status === 'pending') return '评分中';
+  if (score?.status === 'error') return '失败';
+  return '待评';
 }
 
 function parseLocalDateTimeInputToMs(input: string): number | null {
@@ -608,6 +672,156 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
   );
 }
 
+function deriveFlightScore(source: PirepScoreFields | null | undefined): FlightScoreView | null {
+  const status = source?.ai_score_status?.trim().toLowerCase();
+  if (status !== 'pending' && status !== 'complete' && status !== 'error') return null;
+  return {
+    status,
+    score: source?.ai_score == null ? null : Number(source.ai_score),
+    grade: source?.ai_score_grade ?? null,
+    summary: source?.ai_score_summary ?? null,
+    error: source?.ai_score_error ?? null,
+  };
+}
+
+function formatScoreGrade(score: FlightScoreView | null) {
+  const raw = score?.grade?.trim();
+  if (raw) {
+    const normalized = raw.toLowerCase();
+    if (normalized === 'excellent') return '优秀';
+    if (normalized === 'good') return '良好';
+    if (normalized === 'fair') return '合格';
+    if (normalized === 'poor') return '需改进';
+    return raw;
+  }
+
+  const value = score?.score;
+  if (value == null) return null;
+  if (value >= 95) return '优秀';
+  if (value >= 85) return '良好';
+  if (value >= 70) return '合格';
+  return '需改进';
+}
+
+function formatScoreSummary(score: FlightScoreView | null) {
+  if (score?.status === 'complete') {
+    return score.summary || '评分已完成，但 Agent 未返回摘要。';
+  }
+  if (score?.status === 'error') {
+    return score.error || '评分失败，请稍后重试。';
+  }
+  if (score?.status === 'pending') {
+    return '评分 Agent 正在处理这份报告，完成后会自动显示分数和摘要。';
+  }
+  return '这份报告暂时还没有评分结果。';
+}
+
+function scoreAccent(score: FlightScoreView | null) {
+  if (score?.status === 'error') {
+    return {
+      icon: AlertTriangle,
+      iconClass: 'text-[#FF8A8A]',
+      meterClass: 'bg-[#FF6363]',
+      badgeClass: 'border-[#FF6363]/24 bg-[#FF6363]/10 text-[#FFC6C6]',
+    };
+  }
+  if (score?.status === 'pending') {
+    return {
+      icon: Clock3,
+      iconClass: 'text-[#9DD5FF]',
+      meterClass: 'bg-[#9DD5FF]',
+      badgeClass: 'border-[#9DD5FF]/20 bg-[#9DD5FF]/10 text-[#C7E7FF]',
+    };
+  }
+
+  const value = score?.score ?? 0;
+  if (value >= 90) {
+    return {
+      icon: CheckCircle2,
+      iconClass: 'text-[#8EE6C8]',
+      meterClass: 'bg-[#8EE6C8]',
+      badgeClass: 'border-[#8EE6C8]/20 bg-[#8EE6C8]/10 text-[#C8F5E7]',
+    };
+  }
+  if (value >= 75) {
+    return {
+      icon: CheckCircle2,
+      iconClass: 'text-[#F8D982]',
+      meterClass: 'bg-[#F8D982]',
+      badgeClass: 'border-[#F8D982]/20 bg-[#F8D982]/10 text-[#FCE9AE]',
+    };
+  }
+  return {
+    icon: AlertTriangle,
+    iconClass: 'text-[#FF9A76]',
+    meterClass: 'bg-[#FF9A76]',
+    badgeClass: 'border-[#FF9A76]/22 bg-[#FF9A76]/10 text-[#FFD0C1]',
+  };
+}
+
+function FlightScoreCard({ score }: { score: FlightScoreView | null }) {
+  const displayScore = score?.score == null ? '--' : String(score.score);
+  const isComplete = score?.status === 'complete';
+  const isError = score?.status === 'error';
+  const isPending = score?.status === 'pending';
+  const summary = formatScoreSummary(score);
+  const accent = scoreAccent(score);
+  const StatusIcon = accent.icon;
+  const meterWidth = score?.score == null ? 0 : Math.max(20, Math.min(100, score.score));
+  const grade = formatScoreGrade(score) ?? '待评';
+  const statusText = isComplete ? '评分完成' : isError ? '评分失败' : isPending ? '评分中' : '未评分';
+
+  return (
+    <section className={`${REPORT_PANEL_CLASS} min-h-[166px] overflow-hidden pb-4`}>
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            <StatusIcon className={`h-4 w-4 shrink-0 ${accent.iconClass}`} />
+            <div className="truncate text-[13px] font-medium text-[#FEFEFE]">航班质量评分</div>
+          </div>
+          <div className="mt-1 text-[10px] text-[#888888]">基于 ACARS 事件日志自动评估</div>
+        </div>
+        <div className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[10px] ${accent.badgeClass}`}>
+          {isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : null}
+          <span>{statusText}</span>
+        </div>
+      </div>
+
+      <div className="mt-4 grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-3">
+        <div className="font-mono text-[36px] font-semibold leading-none text-[#FEFEFE]">{displayScore}</div>
+        <div className="min-w-0 pb-1">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[#888888]">
+            <span>总分</span>
+            <span className="font-mono">100</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0A0A0A]">
+            <div className={`h-full rounded-full ${accent.meterClass}`} style={{ width: `${meterWidth}%` }} />
+          </div>
+        </div>
+        <div
+          className={`mb-0.5 shrink-0 rounded-[6px] border px-2 py-1 text-[11px] font-medium ${accent.badgeClass}`}
+        >
+          {grade}
+        </div>
+      </div>
+
+      <div
+        className={`mb-1 mt-4 min-w-0 border-l-2 pl-3 text-[11px] leading-[18px] ${
+          isError
+            ? 'border-[#FF6363]/70 text-rose-100/90'
+            : isPending
+              ? 'border-[#9DD5FF]/55 text-[#DCEEFF]/82'
+              : 'border-[#8EE6C8]/55 text-[#FEFEFE]/86'
+        }`}
+      >
+        <p className="max-w-full whitespace-normal" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+          {summary}
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function ReadonlyFlightReport(props: {
   summary: PirepSummary | null;
   listRow: PirepListRow;
@@ -670,7 +884,13 @@ function ReadonlyFlightReport(props: {
     source_created_at: listRow.source_created_at,
     created_at: listRow.created_at,
     updated_at: listRow.created_at,
+    ai_score_status: listRow.ai_score_status ?? null,
+    ai_score: listRow.ai_score ?? null,
+    ai_score_grade: listRow.ai_score_grade ?? null,
+    ai_score_summary: listRow.ai_score_summary ?? null,
+    ai_score_error: listRow.ai_score_error ?? null,
   };
+  const flightScore = deriveFlightScore(effectiveSummary);
 
   const totalSeconds = diffSeconds(effectiveSummary.departure_time, effectiveSummary.on_blocks_time);
   const blockSeconds = diffSeconds(effectiveSummary.off_blocks_time, effectiveSummary.on_blocks_time);
@@ -956,6 +1176,8 @@ function ReadonlyFlightReport(props: {
       </div>
 
       <div className="flex min-h-0 flex-col gap-3">
+        <FlightScoreCard score={flightScore} />
+
         <section className={REPORT_PANEL_CLASS}>
           <div className={REPORT_SECTION_LABEL_CLASS}>Information</div>
           {infoState.error ? (
@@ -1083,25 +1305,39 @@ function ReadonlyFlightReport(props: {
 }
 
 function PirepListSkeleton() {
-  const columns = ['w-28', 'w-14', 'w-14', 'w-20', 'w-36', 'w-16', 'w-14'];
+  const columns = ['w-28', 'w-16', 'w-14', 'w-14', 'w-20', 'w-36', 'w-16', 'w-14'];
   return (
-    <div className="px-4 py-3">
-      <div className="rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A]/78">
-        {Array.from({ length: 8 }).map((_, rowIndex) => (
-          <div
-            key={rowIndex}
-            className="grid grid-cols-[1.2fr_0.72fr_0.72fr_1fr_1.35fr_0.85fr_0.85fr] items-center gap-4 border-t border-[#2A2B2B] px-3 py-3 first:border-t-0"
-          >
+    <div>
+      <table className="w-full border-collapse text-left">
+        <thead className="border-b border-[#2A2B2B] bg-[#0A0A0A]">
+          <tr>
             {columns.map((width, columnIndex) => (
-              <span
-                key={`${rowIndex}-${columnIndex}`}
-                className={`pirep-list-skeleton-block h-3 max-w-full rounded-full ${width}`}
-                style={{ animationDelay: `${(rowIndex * 0.08 + columnIndex * 0.035).toFixed(2)}s` }}
-              />
+              <th key={`head-${columnIndex}`} className="px-4 py-2">
+                <span
+                  className={`pirep-list-skeleton-block block h-2.5 max-w-full rounded-full ${width}`}
+                  style={{ animationDelay: `${(columnIndex * 0.035).toFixed(2)}s` }}
+                />
+              </th>
             ))}
-          </div>
-        ))}
-      </div>
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: 8 }).map((_, rowIndex) => (
+            <tr key={rowIndex} className="border-t border-[#2A2B2B]">
+              {columns.map((width, columnIndex) => (
+                <td key={`${rowIndex}-${columnIndex}`} className="px-4 py-2">
+                  <span
+                    className={`pirep-list-skeleton-block block max-w-full rounded-full ${
+                      columnIndex === 1 || columnIndex === 7 ? 'h-[18px]' : 'h-3'
+                    } ${width}`}
+                    style={{ animationDelay: `${(rowIndex * 0.08 + columnIndex * 0.035).toFixed(2)}s` }}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -1294,6 +1530,24 @@ export function PirepsPage() {
     },
     [cancelInFlightDetailRequests, token],
   );
+
+  useEffect(() => {
+    if (!token || !selectedRow || summary?.ai_score_status !== 'pending') return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const response = await apiRequest<PirepSummaryResponse>(`/api/pireps/${selectedRow.id}/summary`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          setSummary(response.data ?? null);
+        } catch {
+          // Keep the current pending state; the next poll or manual refresh can recover.
+        }
+      })();
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [selectedRow, summary?.ai_score_status, token]);
 
   const fetchList = useCallback(
     async (showRefresh = false) => {
@@ -1570,36 +1824,45 @@ export function PirepsPage() {
                   <thead className="border-b border-[#2A2B2B] bg-[#0A0A0A] text-[10px] uppercase tracking-[0.12em] text-[#888888]">
                     <tr>
                       <th className="px-4 py-2 font-medium">Callsign</th>
+                      <th className="px-4 py-2 font-medium">Source</th>
                       <th className="px-4 py-2 font-medium">Departure</th>
                       <th className="px-4 py-2 font-medium">Arrival</th>
                       <th className="px-4 py-2 font-medium">Aircraft</th>
                       <th className="px-4 py-2 font-medium">Time</th>
                       <th className="px-4 py-2 font-medium">Landing</th>
-                      <th className="px-4 py-2 font-medium">Status</th>
+                      <th className="px-4 py-2 font-medium">Score</th>
                     </tr>
                   </thead>
                   <tbody className="text-[12px] text-[#FEFEFE]/85">
-                    {pagedRows.map((row) => (
-                      <tr
-                        key={row.id}
-                        onClick={() => void loadDetail(row)}
-                        className="cursor-pointer border-t border-[#2A2B2B] transition-colors duration-150 ease-out hover:bg-[#1C1C1C]"
-                      >
-                        <td className="px-4 py-2 font-mono text-[#FEFEFE]">{row.callsign || row.flight_number || '--'}</td>
-                        <td className="px-4 py-2 font-mono">{row.departure_airport_code || '--'}</td>
-                        <td className="px-4 py-2 font-mono">{row.arrival_airport_code || '--'}</td>
-                        <td className="px-4 py-2 font-mono text-[#FEFEFE]/75">{displayAircraft(row)}</td>
-                        <td className="px-4 py-2 font-mono text-[#888888]">{formatDateTime(displaySubmittedAt(row), useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</td>
-                        <td className="px-4 py-2 font-mono text-[#888888]">
-                          {row.landing_rate == null ? '--' : `${Math.round(row.landing_rate)} fpm`}
-                        </td>
-                        <td className="px-4 py-2">
-                          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono tracking-[0.08em] ${statusTone(row.status)}`}>
-                            {formatStatusLabel(row.status)}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {pagedRows.map((row) => {
+                      const rowScore = deriveFlightScore(row);
+                      return (
+                        <tr
+                          key={row.id}
+                          onClick={() => void loadDetail(row)}
+                          className="cursor-pointer border-t border-[#2A2B2B] transition-colors duration-150 ease-out hover:bg-[#1C1C1C]"
+                        >
+                          <td className="px-4 py-2 font-mono text-[#FEFEFE]">{row.callsign || row.flight_number || '--'}</td>
+                          <td className="px-4 py-2">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono tracking-[0.08em] ${sourceTone(row)}`}>
+                              {sourceLabel(row)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2 font-mono">{row.departure_airport_code || '--'}</td>
+                          <td className="px-4 py-2 font-mono">{row.arrival_airport_code || '--'}</td>
+                          <td className="px-4 py-2 font-mono text-[#FEFEFE]/75">{displayAircraft(row)}</td>
+                          <td className="px-4 py-2 font-mono text-[#888888]">{formatDateTime(displaySubmittedAt(row), useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</td>
+                          <td className="px-4 py-2 font-mono text-[#888888]">
+                            {row.landing_rate == null ? '--' : `${Math.round(row.landing_rate)} fpm`}
+                          </td>
+                          <td className="px-4 py-2">
+                            <span className={`inline-flex min-w-[54px] items-center justify-center rounded-[6px] border px-2 py-0.5 text-[10px] font-mono tracking-[0.08em] ${listScoreTone(rowScore)}`}>
+                              {listScoreLabel(rowScore)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

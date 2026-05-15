@@ -28,6 +28,7 @@ export type AirportMapPoint = {
   name: string | null;
   latitude: number;
   longitude: number;
+  displayLongitude?: number;
   isBase: boolean;
   category: string | null;
   updatedAt: string | null;

@@ -24,3 +24,19 @@ export function createLiveAircraftIcon(L: typeof import('leaflet'), heading: num
     `,
   });
 }
+
+export function createRemoteAircraftIcon(L: typeof import('leaflet'), heading: number, selected = false) {
+  const normalizedHeading = Number.isFinite(heading) ? ((heading % 360) + 360) % 360 : 0;
+  return L.divIcon({
+    className: 'home-remote-aircraft-marker-shell',
+    iconSize: selected ? [32, 32] : [26, 26],
+    iconAnchor: selected ? [16, 16] : [13, 13],
+    html: `
+      <span class="home-remote-aircraft-marker${selected ? ' is-selected' : ''}" aria-hidden="true">
+        <svg class="home-remote-aircraft-icon" viewBox="0 0 24 24" style="transform: rotate(${normalizedHeading}deg)">
+          <path d="M12 2.75 14.35 10.05 21 13.25v2.05l-6.5-.9-1.55 6.1h-1.9l-1.55-6.1-6.5.9v-2.05l6.65-3.2L12 2.75Z" />
+        </svg>
+      </span>
+    `,
+  });
+}

@@ -173,13 +173,44 @@ export function AircraftSelectButton({
   disabled = false,
   requiredMissing = false,
   placeholder = '选择飞机',
+  variant = 'compact',
 }: {
   value: string;
   onClick: () => void;
   disabled?: boolean;
   requiredMissing?: boolean;
   placeholder?: string;
+  variant?: 'compact' | 'identity';
 }) {
+  if (variant === 'identity') {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className={cn(
+          'group grid min-h-[44px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[9px] border border-white/[0.08] bg-white/[0.035] px-2.5 py-2 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] transition-[border-color,background-color,box-shadow]',
+          'hover:border-[#FF6363]/24 hover:bg-[#FF6363]/[0.045] focus-visible:border-[#FF8A84]/38 focus-visible:bg-[#FF6363]/[0.055] focus-visible:outline-none',
+          'disabled:cursor-not-allowed disabled:border-white/[0.06] disabled:bg-white/[0.02]',
+          requiredMissing && !disabled && 'animate-pulse border-[#FF8A84]/42 bg-[#FF6363]/[0.07] shadow-[0_0_18px_rgba(255,99,99,0.16),inset_0_1px_0_rgba(255,255,255,0.04)]'
+        )}
+      >
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[#FF6363]/18 bg-[#FF6363]/[0.07] text-[#ffb0aa] transition-colors group-hover:border-[#FF6363]/30 group-hover:bg-[#FF6363]/[0.1]">
+          <Plane className="h-4 w-4" />
+        </span>
+        <span className="min-w-0">
+          <span className="block font-mono text-[8px] uppercase tracking-[0.16em] text-[#8b95a4]">Aircraft</span>
+          <span className={cn('mt-0.5 block truncate font-mono text-[13px] leading-none', value ? 'text-[#f7fbff]' : 'text-[#78686b]')}>
+            {value || placeholder}
+          </span>
+        </span>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/[0.07] bg-black/20 text-[#8b95a4] transition-colors group-hover:border-[#FF6363]/20 group-hover:bg-[#FF6363]/[0.08] group-hover:text-[#ffd0ca]">
+          <Search className="h-3.5 w-3.5" />
+        </span>
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"

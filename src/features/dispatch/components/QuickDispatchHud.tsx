@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import type { DispatchProcedureSelection, DispatchedFlight } from '@/stores/dispatch';
 import { AircraftSelectorOverlay } from '@/features/dispatch/components/AircraftSelectorOverlay';
-import { DispatchInfoCard } from '@/features/dispatch/components/DispatchInfoCard';
-import { FlightInfoCard } from '@/features/dispatch/components/FlightInfoCard';
+import { DispatchBriefingPanel } from '@/features/dispatch/components/DispatchBriefingPanel';
+import { SimbriefOfpPanel } from '@/features/dispatch/components/SimbriefOfpPanel';
 import { VccaFlightSelectorOverlay } from '@/features/dispatch/components/VccaFlightSelectorOverlay';
-import { WeatherRouteCard } from '@/features/dispatch/components/WeatherRouteCard';
 import {
   normalizeRouteFleetIds,
   routeCallsign,
@@ -16,6 +16,7 @@ import {
   routeRoutingText,
   routeScheduleTime,
 } from '@/features/dispatch/lib/routeRecords';
+import { quickDispatchWorkspaceWidth } from '@/features/dispatch/lib/workspaceLayout';
 import type { RouteApiRecord } from '@/features/dispatch/types';
 import type { RouteAvailability, SelectedAirport } from '@/features/dispatch/uiTypes';
 import { ProcedureSelectorOverlay } from '@/features/navdata/components/ProcedureSelectorOverlay';
@@ -101,6 +102,8 @@ export function QuickDispatchHud({
   const [flightPickerOpen, setFlightPickerOpen] = useState(false);
   const [departureProcedurePickerOpen, setDepartureProcedurePickerOpen] = useState(false);
   const [arrivalProcedurePickerOpen, setArrivalProcedurePickerOpen] = useState(false);
+  const workspaceTab = useHomeV2UiStore((state) => state.quickDispatchWorkspaceTab);
+  const setWorkspaceTab = useHomeV2UiStore((state) => state.setQuickDispatchWorkspaceTab);
 
   if (!open) return null;
 
@@ -132,6 +135,9 @@ export function QuickDispatchHud({
   const aircraftSelectionEnabled = !isVccaDispatch || hasSelectedFlightNumber;
   const missingFlightNumber = missingRequiredFields.includes('航班号');
   const missingAircraft = missingRequiredFields.includes('机型') || missingRequiredFields.includes('飞机');
+  const hasSimbriefOfp = Boolean(dispatch?.simbriefOfp?.html.trim() || dispatch?.simbriefOfp?.text.trim());
+  const workspaceWidth = quickDispatchWorkspaceWidth(workspaceTab);
+  const collapsedOffset = -(workspaceWidth + 18);
 
   const handleSelectVccaRoute = (route: RouteApiRecord) => {
     if (!dispatch || !selectedFlight) return;
@@ -192,7 +198,7 @@ export function QuickDispatchHud({
       <div
         className="relative grid h-full min-h-0 transition-[grid-template-columns,column-gap] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
         style={{
-          gridTemplateColumns: collapsed ? '0px minmax(0,1fr)' : '310px minmax(0,1fr)',
+          gridTemplateColumns: collapsed ? '0px minmax(0,1fr)' : `${workspaceWidth}px minmax(0,1fr)`,
           columnGap: collapsed ? '0px' : '0.625rem',
         }}
       >
@@ -200,13 +206,13 @@ export function QuickDispatchHud({
           <div
             className="group relative h-full min-h-0 overflow-visible rounded-[12px] bg-transparent will-change-transform"
             style={{
-              width: 310,
+              width: workspaceWidth,
               opacity: collapsed ? 0 : 1,
               filter: collapsed ? 'blur(1px)' : 'blur(0px)',
               pointerEvents: collapsed ? 'none' : 'auto',
-              transform: collapsed ? 'translate3d(-328px,0,0)' : 'translate3d(0,0,0)',
+              transform: collapsed ? `translate3d(${collapsedOffset}px,0,0)` : 'translate3d(0,0,0)',
               transition:
-                'transform 520ms cubic-bezier(0.22,1,0.36,1), opacity 260ms ease-out, filter 520ms cubic-bezier(0.22,1,0.36,1)',
+                'width 500ms cubic-bezier(0.22,1,0.36,1), transform 520ms cubic-bezier(0.22,1,0.36,1), opacity 260ms ease-out, filter 520ms cubic-bezier(0.22,1,0.36,1)',
             }}
           >
             <button
@@ -217,99 +223,122 @@ export function QuickDispatchHud({
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
-            <div className="h-full min-h-0 overflow-hidden rounded-[12px]">
-              <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-                <FlightInfoCard
-                  simbriefImporting={simbriefImporting}
-                  onImportSimbrief={onImportSimbrief}
-                  isVccaDispatch={isVccaDispatch}
-                  selectedFlight={selectedFlight}
-                  hasVccaRouteOptions={routeAvailability.routes.length > 0}
-                  locked={locked}
-                  missingFlightNumber={missingFlightNumber}
-                  flightNumber={flightNumber}
-                  onFlightNumberChange={(value) => {
-                    if (!dispatch || !selectedFlight) return;
-                    onUpdateDispatch({
-                      selectedFlight: {
-                        ...selectedFlight,
-                        flightNumber: value,
-                        callsign: value || selectedFlight.callsign,
-                      },
-                    });
-                  }}
-                  onOpenFlightPicker={() => {
-                    if (locked) return;
-                    setAircraftPickerOpen(false);
-                    setDepartureProcedurePickerOpen(false);
-                    setArrivalProcedurePickerOpen(false);
-                    setFlightPickerOpen(true);
-                  }}
-                  plannedDeparture={plannedDeparture}
-                  plannedArrival={plannedArrival}
-                  onPlannedDepartureChange={(value) => onUpdateDispatch({ localPlannedDepartureTime: value })}
-                  onPlannedArrivalChange={(value) => onUpdateDispatch({ localPlannedArrivalTime: value })}
-                  dep={dep}
-                  arr={arr}
-                  departureName={departureAirport?.name ?? '--'}
-                  arrivalName={arrivalAirport?.name ?? '--'}
-                  distanceLabel={distanceLabel}
-                  estimatedTime={estimatedTime}
-                />
-
-                <DispatchInfoCard
-                  aircraftSelection={aircraftSelection}
-                  aircraftSelectionEnabled={aircraftSelectionEnabled}
-                  missingAircraft={missingAircraft}
-                  locked={locked}
-                  onOpenAircraftPicker={() => {
-                    if (locked || !aircraftSelectionEnabled) return;
-                    setFlightPickerOpen(false);
-                    setDepartureProcedurePickerOpen(false);
-                    setArrivalProcedurePickerOpen(false);
-                    setAircraftPickerOpen(true);
-                  }}
-                  routeText={routeText}
-                  routePlaceholder={`${dep} DCT ${arr}`}
-                  onRouteChange={(value) => onUpdateDispatch({ route: value })}
-                  onRouteCommit={(value) => onRouteCommit(value)}
-                  departureProcedureLabel={departureProcedureLabel}
-                  arrivalProcedureLabel={arrivalProcedureLabel}
-                  onOpenDepartureProcedurePicker={() => {
-                    setAircraftPickerOpen(false);
-                    setFlightPickerOpen(false);
-                    setArrivalProcedurePickerOpen(false);
-                    setDepartureProcedurePickerOpen(true);
-                  }}
-                  onOpenArrivalProcedurePicker={() => {
-                    setAircraftPickerOpen(false);
-                    setFlightPickerOpen(false);
-                    setDepartureProcedurePickerOpen(false);
-                    setArrivalProcedurePickerOpen(true);
-                  }}
-                  cruiseLevel={cruiseLevel}
-                  onCruiseLevelChange={(value) => onUpdateDispatch({ flightLevel: value })}
-                  onCruiseLevelCommit={onCruiseLevelCommit}
-                  cruiseLevelLocked={cruiseLevelLocked}
-                  costIndex={costIndex}
-                  onCostIndexChange={(value) => onUpdateDispatch({ costIndex: Number(value) || 0 })}
-                  passengerCount={passengerCount}
-                  onPassengerCountChange={(value) => onUpdateDispatch({ passengerCount: Number(value) || 0 })}
-                  zfwKg={zfwKg}
-                  onZfwKgChange={(value) => onUpdateDispatch({ localZfwKg: Number(value) || 0 })}
-                  fuelKg={fuelKg}
-                  onFuelKgChange={(value) => onUpdateDispatch({ localFuelKg: Number(value) || 0 })}
-                  takeoffWeightKg={takeoffWeightKg}
-                  onTakeoffWeightKgChange={(value) => onUpdateDispatch({ localTakeoffWeightKg: Number(value) || 0 })}
-                />
-
-                <WeatherRouteCard
-                  dep={dep}
-                  arr={arr}
-                  departureMetar={departureMetar}
-                  arrivalMetar={arrivalMetar}
-                  routeAvailability={routeAvailability}
-                />
+            <div className="h-full min-h-0 overflow-hidden rounded-[12px] bg-transparent">
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="mb-2 flex shrink-0 items-center rounded-[10px] border border-white/[0.11] bg-black/35 p-1 shadow-[0_10px_24px_rgba(0,0,0,0.28)] backdrop-blur-xl">
+                  {(['dispatch', 'ofp'] as const).map((tab) => {
+                    const active = workspaceTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setWorkspaceTab(tab)}
+                        className={`pointer-events-auto flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[7px] font-mono text-[9px] uppercase tracking-[0.14em] transition-colors ${
+                          active
+                            ? 'bg-[#FF6363]/16 text-[#ffe3df] shadow-[inset_0_0_0_1px_rgba(255,99,99,0.18)]'
+                            : 'text-[#778292] hover:bg-white/[0.045] hover:text-[#dce5f2]'
+                        }`}
+                      >
+                        {tab === 'dispatch' ? 'Dispatch' : 'OFP'}
+                        {tab === 'ofp' && hasSimbriefOfp ? <span className="h-1.5 w-1.5 rounded-full bg-[#FF9C96] shadow-[0_0_10px_rgba(255,99,99,0.7)]" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                {workspaceTab === 'dispatch' ? (
+                  <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1 opacity-100 transition-opacity duration-300 ease-out [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
+                    <DispatchBriefingPanel
+                      simbriefImporting={simbriefImporting}
+                      onImportSimbrief={onImportSimbrief}
+                      isVccaDispatch={isVccaDispatch}
+                      selectedFlight={selectedFlight}
+                      hasVccaRouteOptions={routeAvailability.routes.length > 0}
+                      locked={locked}
+                      missingFlightNumber={missingFlightNumber}
+                      flightNumber={flightNumber}
+                      onFlightNumberChange={(value) => {
+                        if (!dispatch || !selectedFlight) return;
+                        onUpdateDispatch({
+                          selectedFlight: {
+                            ...selectedFlight,
+                            flightNumber: value,
+                            callsign: value || selectedFlight.callsign,
+                          },
+                        });
+                      }}
+                      onOpenFlightPicker={() => {
+                        if (locked) return;
+                        setAircraftPickerOpen(false);
+                        setDepartureProcedurePickerOpen(false);
+                        setArrivalProcedurePickerOpen(false);
+                        setFlightPickerOpen(true);
+                      }}
+                      plannedDeparture={plannedDeparture}
+                      plannedArrival={plannedArrival}
+                      onPlannedDepartureChange={(value) => onUpdateDispatch({ localPlannedDepartureTime: value })}
+                      onPlannedArrivalChange={(value) => onUpdateDispatch({ localPlannedArrivalTime: value })}
+                      dep={dep}
+                      arr={arr}
+                      departureName={departureAirport?.name ?? '--'}
+                      arrivalName={arrivalAirport?.name ?? '--'}
+                      distanceLabel={distanceLabel}
+                      estimatedTime={estimatedTime}
+                      aircraftSelection={aircraftSelection}
+                      aircraftSelectionEnabled={aircraftSelectionEnabled}
+                      missingAircraft={missingAircraft}
+                      onOpenAircraftPicker={() => {
+                        if (locked || !aircraftSelectionEnabled) return;
+                        setFlightPickerOpen(false);
+                        setDepartureProcedurePickerOpen(false);
+                        setArrivalProcedurePickerOpen(false);
+                        setAircraftPickerOpen(true);
+                      }}
+                      routeText={routeText}
+                      routePlaceholder={`${dep} DCT ${arr}`}
+                      onRouteChange={(value) => onUpdateDispatch({ route: value })}
+                      onRouteCommit={(value) => onRouteCommit(value)}
+                      departureProcedureLabel={departureProcedureLabel}
+                      arrivalProcedureLabel={arrivalProcedureLabel}
+                      onOpenDepartureProcedurePicker={() => {
+                        setAircraftPickerOpen(false);
+                        setFlightPickerOpen(false);
+                        setArrivalProcedurePickerOpen(false);
+                        setDepartureProcedurePickerOpen(true);
+                      }}
+                      onOpenArrivalProcedurePicker={() => {
+                        setAircraftPickerOpen(false);
+                        setFlightPickerOpen(false);
+                        setDepartureProcedurePickerOpen(false);
+                        setArrivalProcedurePickerOpen(true);
+                      }}
+                      cruiseLevel={cruiseLevel}
+                      onCruiseLevelChange={(value) => onUpdateDispatch({ flightLevel: value })}
+                      onCruiseLevelCommit={onCruiseLevelCommit}
+                      cruiseLevelLocked={cruiseLevelLocked}
+                      costIndex={costIndex}
+                      onCostIndexChange={(value) => onUpdateDispatch({ costIndex: Number(value) || 0 })}
+                      passengerCount={passengerCount}
+                      onPassengerCountChange={(value) => onUpdateDispatch({ passengerCount: Number(value) || 0 })}
+                      zfwKg={zfwKg}
+                      onZfwKgChange={(value) => onUpdateDispatch({ localZfwKg: Number(value) || 0 })}
+                      fuelKg={fuelKg}
+                      onFuelKgChange={(value) => onUpdateDispatch({ localFuelKg: Number(value) || 0 })}
+                      takeoffWeightKg={takeoffWeightKg}
+                      onTakeoffWeightKgChange={(value) => onUpdateDispatch({ localTakeoffWeightKg: Number(value) || 0 })}
+                      departureMetar={departureMetar}
+                      arrivalMetar={arrivalMetar}
+                      routeAvailability={routeAvailability}
+                    />
+                  </div>
+                ) : (
+                  <div className="min-h-0 flex-1 opacity-100 transition-opacity duration-300 ease-out">
+                    <SimbriefOfpPanel
+                      ofp={dispatch?.simbriefOfp}
+                      importing={simbriefImporting}
+                      onImportSimbrief={onImportSimbrief}
+                    />
+                  </div>
+                )}
               </div>
             </div>
           </div>

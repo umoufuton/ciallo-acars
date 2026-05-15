@@ -33,6 +33,14 @@ export interface DispatchBaseInfo {
   flightOptions: DispatchFlightOption[];
 }
 
+export interface SimbriefOfpDocument {
+  html: string;
+  text: string;
+  generatedAtMs: number;
+  importedAt: string;
+  source: 'simbrief';
+}
+
 export interface DispatchedFlight {
   id: string;
   dispatchId?: number;
@@ -95,6 +103,7 @@ export interface DispatchedFlight {
   bagPassengerCount: number;
   payloadKg: number;
   network: NetworkMode;
+  simbriefOfp?: SimbriefOfpDocument | null;
 }
 
 interface DispatchStore {

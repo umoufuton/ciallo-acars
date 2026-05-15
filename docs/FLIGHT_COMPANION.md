@@ -124,6 +124,470 @@ ZSPD -> RJAA
 
 航后总结可以支持分享图或 PIREP 附带文案，但初期只需要在客户端中展示。
 
+### 3.5 小助手视觉形象
+
+飞行小助手应有一个轻量、可爱、但不破坏 Phoenix 专业气质的形象。推荐方向是 mission dock 中的“表情状态图标”：不做完整人物、不做复杂 3D 角色，也不做明显屏幕外框，而是用一对发光眼睛、少量小道具和柔和动作表达情绪。
+
+形象定位：
+
+- 它不是卡通吉祥物，而是 mission dock 里的小型情绪图标。
+- 它可以有生命感，但不应像一个独立小屏幕或桌宠浮层。
+- 它通过眼睛、亮度、位移、眨眼、呼吸光和少量小道具表达状态。
+- 它可爱但不幼稚，应该融入 Phoenix 的工业风 UI。
+
+基础视觉结构：
+
+```text
+  ◜      ◝
+```
+
+建议默认尺寸：
+
+- 小型常驻：`48px` 到 `56px`
+- 卡片内展示：`64px` 到 `72px`
+- 航后总结或分享场景：可放大到 `96px`
+
+视觉元素：
+
+- 两只眼睛：核心表情来源。
+- 微弱发光：表达“活着”的感觉。
+- 小道具：鼻涕泡、汗滴、脸颊微光等，用于补充复合情绪。
+- 不建议第一版加入明显屏幕外框、复杂嘴巴、身体、手脚或完整角色造型。
+
+表情形态约束：
+
+- 眼睛只有两类持续状态：睁眼，以及笑眼。
+- 睁眼是圆润发光的小眼睛，可通过轻微位移表达注视、张望、低头。
+- 笑眼参考车载助手类的倒 U 弧线：开口朝下、端点圆润、线条柔和。
+- 眨眼是短促瞬间动作，可以临时压扁，但不作为持续表情。
+- 不使用“眯成缝”的持续眼睛状态。
+- 嘴巴默认不出现。只有在确实需要嘴巴表达动作时才使用，例如吃东西、喝水、吹气。
+- 困倦、尴尬、无聊、惊讶等状态优先通过眼睛、小道具和动作节奏表达，而不是嘴巴。
+
+颜色建议：
+
+| 状态 | 颜色方向 | 用途 |
+|---|---|---|
+| 默认 | 柔白 / 淡青白 | 常态、巡航、待机 |
+| 信息 | 淡蓝白 | 天气、航前简报 |
+| 关注 | 琥珀色 | 下降前、天气提醒 |
+| 冲击 | 珊瑚红短闪 | 偏重落地、异常接地 |
+| 完成 | 柔和绿色或高亮白 | 停机、航后完成 |
+
+颜色应保持克制，不做大面积彩色。珊瑚红只用于短暂反馈，不应让小助手长期处于告警状态。
+
+### 3.6 表情状态与动效方案
+
+小助手的表情应由飞行阶段和事件驱动，而不是随机卖萌。推荐建立阶段到表情的状态映射。
+
+动画应先从“一个可爱的女孩子在这个情境下会做什么小动作”出发，再抽象成眼睛、小道具和图标位移。例如无聊时不是机械左右移动，而是像坐在椅子上轻轻晃腿一样，有一点小雀跃；尴尬时不是夸张摆动，而是惊讶后轻轻垂下眼睛，再带一点汗滴和脸颊微光。
+
+动画分为三类：
+
+| 类型 | 说明 | 回落规则 |
+|---|---|---|
+| 待机动画 | 长时间循环，默认状态。可与鼠标做轻交互。 | 一直保持，直到被其他动画打断 |
+| 自主触发动画 | 用户不主动交互时触发，可随机触发，也可由飞行事件触发。 | 完整动作播完后回到主待机动画 |
+| 交互触发动画 | 由用户鼠标点击、悬停等交互触发。 | 完整动作播完后回到主待机动画 |
+
+主待机动画只有一个：睁眼、慢呼吸、随机眨眼，并在鼠标靠近时轻微目光跟随。其他待机感动作，例如“无聊左右张望后开心摇摆”，本质上是自主触发动画，不是新的主待机。它可以进入一段循环表演，但被打断或结束后必须回到主待机动画。
+
+所有自主触发动画和交互触发动画都必须包含开始和结束过渡：
+
+- 开始过渡：从主待机柔和进入动作，不允许直接硬切到目标姿态。可以使用轻微目光转移、整体让位、亮度变化或短暂停顿作为 anticipation。
+- 主动作：表达该动画的核心行为，例如追蝴蝶、喝咖啡、惊醒张望。
+- 结束过渡：先让眼睛、道具、图标位置回到主待机姿态，再结束动画层或切回主待机组件。
+- 动画系统不应在道具、眼睛、表情仍处于非待机状态时卸载动画。
+- 即使是短交互动画，也需要至少一个柔和的 settle 阶段。
+
+鼠标交互规则：
+
+- 目光跟随只在鼠标进入小助手周围一定感应半径后触发。
+- 鼠标离开感应半径后，目光应通过柔和非线性过渡回中。
+- 不做全屏追随鼠标，避免显得紧张或过度关注用户。
+- 点击触发动画只在明确可交互的状态生效，播完后回到主待机动画。
+
+| 阶段 / 事件 | 表情 | 动效 |
+|---|---|---|
+| 未签派 | 睁眼待机 | 慢速呼吸、随机眨眼 |
+| 签派完成 | 睁眼 | 轻轻亮起 |
+| 航前简报 | 睁眼期待 | 眼睛轻轻看向消息 |
+| 冷舱准备 | 专注眼 | 偶尔眨眼 |
+| 滑行 | 平静眼 | 轻微呼吸 |
+| 起飞 | 放大眼 | 短暂高亮 |
+| 爬升 | 笑眼 | 小幅上扬 |
+| 巡航 | 睁眼待机 | 慢呼吸，可自主触发小动作 |
+| 下降前 | 认真眼 | 亮度提高 |
+| 进近 | 专注眼 | 几乎不动 |
+| 接地轻柔 | 笑眼 | 快速亮一下 |
+| 接地偏重 | 放大眼 | 图标轻微冲击反馈 |
+| 重着陆 | 严肃眼 | 红色短闪后恢复 |
+| 停机完成 | 笑眼 | 轻轻回到主待机 |
+
+示例：
+
+```text
+漂亮落地：
+表情：倒 U 笑眼
+动效：眼睛高亮 500ms
+文案：漂亮！这一下很轻，像是把飞机放到跑道上的。
+```
+
+```text
+偏重落地：
+表情：放大睁眼
+动效：图标轻微冲击反馈 150ms 到 180ms
+文案：哇哦，真是……好扎实的落地呢。
+```
+
+#### 技术实现路线
+
+第一版推荐使用 `React + CSS Variables + CSS keyframes + 少量 React 状态` 实现，不建议上复杂 3D、Live2D、Canvas 角色系统或 GIF。
+
+原因：
+
+- 轻量，适合 Tauri 客户端常驻显示。
+- 与 React 状态和飞行阶段联动简单。
+- 易于遵循 `prefers-reduced-motion`。
+- 视觉上更像航电屏里的活体仪表，而不是外部贴纸。
+
+推荐文件结构：
+
+```text
+src/components/FlightCompanion/
+├── FlightCompanionAvatar.tsx
+├── flightCompanionExpressions.ts
+├── flightCompanionMotion.ts
+└── FlightCompanionAvatar.css
+```
+
+建议组件输入：
+
+```ts
+type CompanionPhase =
+  | "idle"
+  | "briefing"
+  | "preflight"
+  | "taxi"
+  | "takeoff"
+  | "climb"
+  | "cruise"
+  | "descent"
+  | "approach"
+  | "landing_soft"
+  | "landing_normal"
+  | "landing_firm"
+  | "landing_hard"
+  | "postflight";
+
+type CompanionMood =
+  | "sleepy"
+  | "neutral"
+  | "happy"
+  | "focused"
+  | "curious"
+  | "surprised"
+  | "serious";
+
+type FlightCompanionAvatarProps = {
+  phase: CompanionPhase;
+  mood?: CompanionMood;
+  speaking?: boolean;
+  alertLevel?: "none" | "info" | "caution" | "warning";
+  reduceMotion?: boolean;
+};
+```
+
+基础 DOM 结构：
+
+```tsx
+<div className="companion-avatar" data-phase={phase} data-mood={mood}>
+  <div className="companion-screen">
+    <span className="companion-eye companion-eye-left" />
+    <span className="companion-eye companion-eye-right" />
+  </div>
+</div>
+```
+
+眼睛使用 CSS 绘制，通过 CSS 变量切换表情：
+
+```css
+.companion-eye {
+  width: var(--eye-width);
+  height: var(--eye-height);
+  border-radius: var(--eye-radius);
+  background: var(--eye-fill);
+  box-shadow: var(--eye-shadow);
+  transform: translate(var(--eye-x), var(--eye-y));
+  transition:
+    width 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 680ms cubic-bezier(0.16, 1, 0.3, 1),
+    background 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 680ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.companion-eye::before {
+  border: var(--eye-smile-stroke) solid var(--eye-color);
+  border-bottom: 0;
+  border-radius: 999px 999px 0 0;
+  content: "";
+  height: var(--eye-smile-height);
+  opacity: var(--eye-smile-opacity);
+  width: var(--eye-smile-width);
+}
+
+.companion-avatar[data-expression="idle"] {
+  --eye-width: 10px;
+  --eye-height: 17px;
+  --eye-fill: var(--eye-color);
+  --eye-shadow: 0 0 8px var(--eye-glow), 0 0 22px var(--eye-glow);
+  --eye-smile-opacity: 0;
+}
+
+.companion-avatar[data-expression="happy"] {
+  --eye-width: 24px;
+  --eye-height: 16px;
+  --eye-fill: transparent;
+  --eye-shadow: none;
+  --eye-smile-opacity: 1;
+  --eye-smile-width: 25px;
+  --eye-smile-height: 16px;
+  --eye-smile-stroke: 4px;
+}
+
+.companion-avatar[data-expression="blink"] .companion-eye {
+  transition:
+    width 90ms ease-out,
+    height 90ms ease-out,
+    transform 90ms ease-out;
+}
+```
+
+持续表情不使用细缝眼。眨眼是短促动作，不作为稳定表情。
+
+主待机的鼠标追随建议使用感应半径：
+
+```ts
+const activationRadius = Math.max(rect.width, rect.height) * 1.55;
+const distance = Math.hypot(pointerX - centerX, pointerY - centerY);
+
+if (distance > activationRadius) {
+  setGaze({ x: 0, y: 0 });
+  return;
+}
+
+setGaze({
+  x: clamp((pointerX - centerX) / activationRadius, -1, 1) * 7,
+  y: clamp((pointerY - centerY) / activationRadius, -1, 1) * 5,
+});
+```
+
+交互触发动画建议建模为完整序列：
+
+```ts
+const SHY_STARTLE_SEQUENCE = [
+  { expression: "startled", duration: 800 },
+  { expression: "downcast", duration: 1800 },
+  { expression: "embarrassed", duration: 1500 },
+];
+```
+
+序列播完后必须回到主待机。
+
+不推荐的旧写法：
+
+```css
+.companion-avatar[data-mood="sleepy"] {
+  --eye-width: 20px;
+  --eye-height: 4px;
+  --eye-y: 0px;
+}
+```
+
+这种写法会把困倦表达成细缝眼，和当前形象规范冲突。
+
+基础动效建议只做 5 类：
+
+1. 呼吸光：待机、巡航时使用，亮度轻微变化。
+2. 随机眨眼：用 React 定时器随机触发，避免机械感。
+3. 新消息高亮：文案出现时眼睛轻轻亮一下。
+4. 落地冲击：偏重落地时屏幕短暂震动。
+5. 进近专注：进近阶段减少或关闭动画。
+
+呼吸光示例：
+
+```css
+.companion-screen {
+  animation: companion-breathe 4s ease-in-out infinite;
+}
+
+@keyframes companion-breathe {
+  0%, 100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.08);
+  }
+}
+```
+
+随机眨眼建议由 React 触发：
+
+```ts
+useEffect(() => {
+  if (reduceMotion) return;
+
+  let timer: number;
+
+  const scheduleBlink = () => {
+    const delay = 8000 + Math.random() * 12000;
+    timer = window.setTimeout(() => {
+      setBlinking(true);
+      window.setTimeout(() => setBlinking(false), 120);
+      scheduleBlink();
+    }, delay);
+  };
+
+  scheduleBlink();
+
+  return () => window.clearTimeout(timer);
+}, [reduceMotion]);
+```
+
+落地冲击示例：
+
+```css
+.companion-avatar[data-phase="landing_firm"] .companion-screen {
+  animation: companion-bump 180ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@keyframes companion-bump {
+  0% { transform: translateY(0); }
+  30% { transform: translateY(2px) rotate(-1deg); }
+  60% { transform: translateY(-1px) rotate(1deg); }
+  100% { transform: translateY(0); }
+}
+```
+
+阶段映射建议集中管理，不要把大量判断写在组件中：
+
+```ts
+const PHASE_EXPRESSION_MAP: Record<CompanionPhase, CompanionMood> = {
+  idle: "sleepy",
+  briefing: "curious",
+  preflight: "neutral",
+  taxi: "neutral",
+  takeoff: "surprised",
+  climb: "happy",
+  cruise: "sleepy",
+  descent: "focused",
+  approach: "focused",
+  landing_soft: "happy",
+  landing_normal: "happy",
+  landing_firm: "surprised",
+  landing_hard: "serious",
+  postflight: "happy",
+};
+```
+
+落地阶段可由接地数据驱动：
+
+```ts
+function getLandingPhase(verticalRate: number, gForce?: number): CompanionPhase {
+  const rate = Math.abs(verticalRate);
+
+  if (rate <= 120) return "landing_soft";
+  if (rate <= 300) return "landing_normal";
+  if (rate <= 550) return "landing_firm";
+  return "landing_hard";
+}
+```
+
+阈值后续应按机型、服务端评分标准和真实测试数据调整。
+
+#### 与文案系统的关系
+
+建议拆成两个层：
+
+```text
+CompanionBrain
+负责根据飞行阶段、天气、落地数据决定说什么。
+
+CompanionAvatar
+只负责根据阶段、心情、事件做表情和动画。
+```
+
+事件示例：
+
+```ts
+type CompanionEvent =
+  | { type: "dispatch_created" }
+  | { type: "takeoff_detected" }
+  | { type: "cruise_reached" }
+  | { type: "tod_reached" }
+  | { type: "landing_detected"; verticalRate: number; gForce?: number }
+  | { type: "parking_brake_set" };
+```
+
+事件流示例：
+
+```text
+landing_detected
+-> 判断 landing_firm
+-> Avatar 变成 surprised
+-> 播放 bump 动画
+-> 文案卡片显示落地点评
+```
+
+这样后续无论文案来自模板、服务端还是大语言模型，都不会影响表情组件的稳定性。
+
+#### 动效边界
+
+动效原则：
+
+- 先设计“动作意图”，再设计图形变化。动画应像一个可爱的女孩子自然做出的小动作，而不是机械地移动图标。
+- 主待机动画必须可以长时间循环，低存在感、低打扰。
+- 自主触发动画和交互触发动画必须是完整动作，播完回到主待机。
+- 自主触发动画和交互触发动画必须有开始过渡和结束过渡，禁止首尾硬切。
+- 状态切换使用慢速、柔和、非线性过渡，推荐 `cubic-bezier(0.16, 1, 0.3, 1)` 一类缓动。
+- 普通眼睛位移、表情切换、道具出现建议在 `520ms` 到 `760ms` 范围内完成。
+- 眨眼自然随机，每 8 到 20 秒一次。
+- 呼吸光只做 3% 到 8% 的亮度变化。
+- 鼠标目光跟随只在小助手周围一定距离内触发，离开后柔和回中。
+- 无聊、尴尬、困倦等复合情绪优先使用小道具、眼睛位移和节奏表达。
+- 落地震动持续不超过 180ms。
+- 新消息高亮不超过 500ms。
+- 进近阶段减少动画，避免分散注意力。
+- 不使用大幅弹跳、机械匀速晃动、粒子特效或频繁表情切换。
+- 不使用持续细缝眼。
+- 不在常规情绪中使用嘴巴。
+
+必须支持减少动态效果：
+
+```css
+@media (prefers-reduced-motion: reduce) {
+  .companion-screen,
+  .companion-eye {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+```
+
+建议设置项：
+
+```text
+飞行小助手动效：完整 / 减弱 / 关闭
+```
+
+减弱模式：
+
+- 保留表情切换。
+- 关闭呼吸动画。
+- 关闭随机眨眼。
+- 落地冲击只闪光，不震动。
+
 ## 4. 真实世界信息设计
 
 ### 4.1 信息分层
@@ -786,6 +1250,11 @@ ZSPD 到 RJAA，短中程航线刚刚好。东京现在已经入夜，雨里的�
 6. 停机后一条航后总结
 7. 语气模式先只提供“陪伴模式”和“稳重模式”
 8. 支持“换一句”和“太吵了”
+9. 提供一个轻量眼睛形象组件，用表情响应飞行阶段
+10. 支持主待机动画：慢呼吸、随机眨眼、鼠标靠近时目光跟随、离开后回中
+11. 支持自主触发动画：完整动作播完后回到主待机
+12. 支持交互触发动画：点击或悬停触发完整动作，播完后回到主待机
+13. 支持减少动态效果设置
 
 第一版真实世界信息建议使用：
 
@@ -796,6 +1265,21 @@ ZSPD 到 RJAA，短中程航线刚刚好。东京现在已经入夜，雨里的�
 - 日出日落
 - 用户是否第一次飞该机场
 - 用户该机场最近落地表现
+
+第一版形象和动效建议使用：
+
+- React DOM + CSS 实现，不引入复杂角色引擎。
+- 只做一对眼睛和少量小道具，不做小型深色屏幕。
+- 持续眼睛状态只允许“睁眼”和“倒 U 笑眼”两类。
+- 嘴巴默认不出现，除非是吃东西、喝水等确实需要嘴的动作。
+- 支持 `idle`、`blink`、`startled`、`downcast`、`embarrassed`、`cheerful` 等基础状态。
+- 航前、起飞、巡航、下降、进近、落地、航后都有基础状态映射。
+- 主待机是唯一基础态，其他动画都应回到主待机。
+- 动画使用慢速、柔和、非线性过渡。
+- 鼠标目光跟随只在小助手周围感应半径内触发。
+- 进近阶段减少动画。
+- 偏重落地使用 180ms 以内的轻微图标冲击反馈。
+- 重着陆只做短暂红色高亮，不长期告警化。
 
 ### 10.2 暂不做
 
@@ -808,7 +1292,12 @@ ZSPD 到 RJAA，短中程航线刚刚好。东京现在已经入夜，雨里的�
 - 复杂角色养成
 - 语音播报
 - 社交分享图
-- 过多表情或卡通形象
+- 过多表情或完整卡通形象
+- 3D 角色
+- Live2D / Spine
+- 大量 GIF 或视频动画
+- 粒子特效
+- 可自由拖拽的桌宠式助手
 
 这些能力容易扩大范围，也可能让小助手偏离“轻量陪伴”的核心。
 

@@ -194,7 +194,7 @@ impl PhaseDetector {
             }
             FlightPhase::TaxiingIn => {
                 self.reset_approach_tracking();
-                if data.ground_speed < 0.5 && data.engines_running == 0 {
+                if data.ground_speed < 5.0 && data.engines_running == 0 {
                     FlightPhase::Arriving
                 } else {
                     FlightPhase::TaxiingIn

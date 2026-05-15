@@ -52,6 +52,26 @@ export async function fetchRouteCandidates(departure: string, arrival: string, s
   });
 }
 
+export async function fetchDepartureRouteNetwork(departure: string, signal?: AbortSignal): Promise<RouteApiRecord[]> {
+  const dep = normalizeIcao(departure);
+  if (dep.length !== 4) return [];
+
+  const params = new URLSearchParams({
+    departure: dep,
+    hidden: 'false',
+    limit: '200',
+  });
+  const response = await apiRequest<RoutesApiResponse>(`/api/routes?${params.toString()}`, {
+    method: 'GET',
+    signal,
+  });
+  return (response.data ?? []).filter((route) => {
+    const routeDep = normalizeIcao(route.departure_airport_code);
+    const routeArr = normalizeIcao(route.arrival_airport_code);
+    return routeDep === dep && routeArr.length === 4 && routeArr !== dep;
+  });
+}
+
 export function fetchCurrentDispatch(token: string) {
   return apiRequest<DispatchCurrentApi>('/api/dispatch/current', {
     method: 'GET',

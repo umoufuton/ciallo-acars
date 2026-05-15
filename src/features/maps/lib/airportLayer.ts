@@ -66,7 +66,14 @@ export function pickVisibleAirportPoints(
   zoom: number
 ) {
   const bounds = map.getBounds().pad(0.12);
-  const inView = airports.filter((airport) => bounds.contains(L.latLng(airport.latitude, airport.longitude)));
+  const inView = airports.flatMap((airport) =>
+    [-360, 0, 360]
+      .map((longitudeOffset) => ({
+        ...airport,
+        displayLongitude: airport.longitude + longitudeOffset,
+      }))
+      .filter((candidate) => bounds.contains(L.latLng(candidate.latitude, candidate.displayLongitude)))
+  );
   const maxCount = airportLayerMaxCountForZoom(zoom);
   const gridSize = airportLayerGridSizeForZoom(zoom);
 
@@ -76,7 +83,7 @@ export function pickVisibleAirportPoints(
 
   const cells = new Map<string, AirportMapPoint>();
   for (const airport of inView) {
-    const point = map.latLngToContainerPoint([airport.latitude, airport.longitude]);
+    const point = map.latLngToContainerPoint([airport.latitude, airport.displayLongitude ?? airport.longitude]);
     const key = `${Math.floor(point.x / gridSize)}:${Math.floor(point.y / gridSize)}`;
     const current = cells.get(key);
     if (!current || airportDisplayPriority(airport) > airportDisplayPriority(current)) {

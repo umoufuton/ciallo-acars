@@ -18,3 +18,10 @@ export type RouteAvailability = {
   routeCount: number;
   routes: RouteApiRecord[];
 };
+
+export type DepartureRouteNetwork = {
+  status: 'idle' | 'checking' | 'available' | 'empty' | 'error';
+  departureIcao: string | null;
+  routeCount: number;
+  routes: RouteApiRecord[];
+};
