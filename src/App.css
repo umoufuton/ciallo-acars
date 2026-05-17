@@ -95,6 +95,35 @@ button {
   background: rgba(229, 231, 235, 0.16);
 }
 
+.quick-dispatch-overlay {
+  --quick-dispatch-overlay-width: 420px;
+  position: absolute;
+  z-index: 1350;
+  left: calc(var(--quick-dispatch-workspace-width, 310px) + 1rem);
+  top: clamp(82px, 15vh, 132px);
+  width: min(
+    var(--quick-dispatch-overlay-width),
+    calc(100% - var(--quick-dispatch-workspace-width, 310px) - 2rem)
+  );
+  max-height: calc(100% - 7rem);
+}
+
+.quick-dispatch-overlay--aircraft {
+  --quick-dispatch-overlay-width: 380px;
+}
+
+.quick-dispatch-overlay--flight {
+  --quick-dispatch-overlay-width: 420px;
+}
+
+.quick-dispatch-overlay--vcca-aircraft {
+  --quick-dispatch-overlay-width: 430px;
+}
+
+.quick-dispatch-overlay--procedure {
+  --quick-dispatch-overlay-width: 560px;
+}
+
 @keyframes codex-fade-in {
   from {
     opacity: 0;

@@ -34,8 +34,8 @@ export function HomeMapControls({
 }) {
   return (
     <>
-      <div className="absolute right-3 top-3 z-[1200] flex max-w-[calc(100%-6rem)] flex-col items-end gap-1.5">
-        <div className="flex items-center gap-2 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
+      <div className="absolute right-3 top-3 z-[1200] flex max-w-[min(720px,calc(100%-6rem))] flex-col items-end gap-1.5">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 rounded-[8px] border border-white/[0.12] bg-black/50 px-2 py-1.5 text-[10px] text-[#d4dbe8] backdrop-blur-sm">
           <button
             type="button"
             onClick={onToggleWeather}

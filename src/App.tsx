@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
-import { TitleBar } from '@/components/TitleBar';
+import { TitleBar, WindowResizeFrame } from '@/components/TitleBar';
 import { HomeV2Page } from '@/pages/HomeV2Page';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
@@ -300,6 +300,7 @@ function App() {
   if (authStatus === 'hydrating') {
     return (
       <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
+        <WindowResizeFrame />
         <TitleBar />
         <div className="flex flex-1 items-center justify-center">
           <div className="rounded-[10px] border border-white/[0.06] bg-[#151515] px-4 py-3 text-[12px] text-[#9ca3af]">
@@ -313,6 +314,7 @@ function App() {
   return (
     <BrowserRouter>
       <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
+        <WindowResizeFrame />
         <TitleBar />
         {isAuthenticated ? (
           <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--app-bg)]">

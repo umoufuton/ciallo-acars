@@ -179,7 +179,7 @@ export function ProcedureSelectorOverlay({
   };
 
   return (
-    <section className="pointer-events-auto absolute left-[326px] top-[132px] z-[1350] w-[560px] overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+    <section className="quick-dispatch-overlay quick-dispatch-overlay--procedure pointer-events-auto overflow-hidden rounded-[10px] border border-[#2A2B2B]/95 bg-[#101010]/94 shadow-[0_22px_70px_rgba(0,0,0,0.5)] backdrop-blur-xl">
       <div className="border-b border-white/[0.07] px-3.5 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">

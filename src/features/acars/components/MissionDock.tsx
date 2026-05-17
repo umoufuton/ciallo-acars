@@ -1,5 +1,6 @@
-import { useMemo, type ReactNode } from 'react';
-import { ArrowRight, ChevronDown, ChevronUp, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowRight, Camera, ChevronDown, ChevronUp, Minus, Plus, Trash2, Upload, X } from 'lucide-react';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightEvent } from '@/stores/flight';
 import { formatDurationCompact } from '@/features/acars/lib/duration';
@@ -11,6 +12,17 @@ import { cn } from '@/lib/utils';
 
 type AirportPickerRole = 'departure' | 'arrival';
 type MissionDockMode = 'explore' | 'route-draft' | 'preflight' | 'active-flight';
+
+const AVATAR_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
+const AVATAR_VIEW_SIZE = 260;
+const AVATAR_CROP_SIZE = 220;
+const AVATAR_OUTPUT_SIZE = 512;
+
+type AvatarImageState = {
+  url: string;
+  width: number;
+  height: number;
+};
 
 function formatEventTime(iso: string) {
   try {
@@ -167,6 +179,7 @@ export function HomeJourneyProgress({
   telemetry,
   dockShifted,
   dockOffsetPx,
+  compactLayout = false,
 }: {
   visible: boolean;
   departureIcao: string;
@@ -182,6 +195,7 @@ export function HomeJourneyProgress({
   };
   dockShifted: boolean;
   dockOffsetPx?: number;
+  compactLayout?: boolean;
 }) {
   const safeProgress = Math.min(1, Math.max(0, progress));
   const markerLeft = `${safeProgress * 100}%`;
@@ -190,13 +204,14 @@ export function HomeJourneyProgress({
   return (
     <section
       className={cn(
-        'pointer-events-none absolute bottom-[154px] right-5 z-[500] px-1.5 py-1 transition-[left,opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        'pointer-events-none absolute right-5 z-[500] px-1.5 py-1 transition-[left,bottom,opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        compactLayout ? 'bottom-[146px]' : 'bottom-[154px]',
         dockShifted ? '' : 'left-5',
         visible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0'
       )}
       style={dockShifted ? { left: dockOffsetPx ?? 350 } : undefined}
     >
-      <div className="flex items-center justify-between gap-3">
+      <div className={cn('flex items-center justify-between gap-3', compactLayout ? 'flex-wrap gap-y-1' : '')}>
         <div className="min-w-0">
           <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
           <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[#e5e7eb] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
@@ -206,7 +221,7 @@ export function HomeJourneyProgress({
             <span className="rounded-full border border-cyan-300/16 bg-cyan-300/10 px-1.5 py-0.5 text-[9px] text-cyan-100/90">{progressLabel}</span>
           </div>
         </div>
-        <div className="grid shrink-0 grid-cols-2 gap-2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
+        <div className={cn('grid shrink-0 grid-cols-2 gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]', compactLayout ? 'text-left' : 'text-right')}>
           <div>
             <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">Remaining</div>
             <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{remainingDistanceNm == null ? '--' : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString('zh-CN')} nm</div>
@@ -230,7 +245,7 @@ export function HomeJourneyProgress({
         <div className="pointer-events-none absolute top-[0px] h-[22px] w-16 -translate-x-1/2 rounded-full bg-[radial-gradient(circle,rgba(103,232,249,0.14),rgba(103,232,249,0)_66%)] blur-sm transition-[left] duration-500 ease-out" style={{ left: markerLeft }} />
       </div>
 
-      <div className="mt-1.5 grid grid-cols-4 gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
+      <div className={cn('mt-1.5 grid gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]', compactLayout ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-4')}>
         {[
           ['Level', telemetry.flightLevel],
           ['GS', telemetry.groundSpeed],
@@ -244,6 +259,255 @@ export function HomeJourneyProgress({
         ))}
       </div>
     </section>
+  );
+}
+
+function clampAvatarPan(image: AvatarImageState | null, zoom: number, pan: { x: number; y: number }) {
+  if (!image) return pan;
+  const baseScale = Math.max(AVATAR_VIEW_SIZE / image.width, AVATAR_VIEW_SIZE / image.height);
+  const displayWidth = image.width * baseScale * zoom;
+  const displayHeight = image.height * baseScale * zoom;
+  const maxX = Math.max(0, (displayWidth - AVATAR_CROP_SIZE) / 2);
+  const maxY = Math.max(0, (displayHeight - AVATAR_CROP_SIZE) / 2);
+
+  return {
+    x: Math.min(maxX, Math.max(-maxX, pan.x)),
+    y: Math.min(maxY, Math.max(-maxY, pan.y)),
+  };
+}
+
+function loadAvatarImage(file: File) {
+  return new Promise<AvatarImageState>((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      resolve({
+        url,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      });
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('无法读取头像图片'));
+    };
+    image.src = url;
+  });
+}
+
+async function cropAvatarImage(imageState: AvatarImageState, zoom: number, pan: { x: number; y: number }) {
+  const image = new Image();
+  image.src = imageState.url;
+  await image.decode();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = AVATAR_OUTPUT_SIZE;
+  canvas.height = AVATAR_OUTPUT_SIZE;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('当前环境不支持头像裁剪');
+
+  const safePan = clampAvatarPan(imageState, zoom, pan);
+  const baseScale = Math.max(AVATAR_VIEW_SIZE / imageState.width, AVATAR_VIEW_SIZE / imageState.height);
+  const scale = baseScale * zoom;
+  const displayWidth = imageState.width * scale;
+  const displayHeight = imageState.height * scale;
+  const imageLeft = AVATAR_VIEW_SIZE / 2 + safePan.x - displayWidth / 2;
+  const imageTop = AVATAR_VIEW_SIZE / 2 + safePan.y - displayHeight / 2;
+  const cropLeft = (AVATAR_VIEW_SIZE - AVATAR_CROP_SIZE) / 2;
+  const cropTop = (AVATAR_VIEW_SIZE - AVATAR_CROP_SIZE) / 2;
+  const sourceX = (cropLeft - imageLeft) / scale;
+  const sourceY = (cropTop - imageTop) / scale;
+  const sourceSize = AVATAR_CROP_SIZE / scale;
+
+  context.fillStyle = '#0a0a0a';
+  context.fillRect(0, 0, AVATAR_OUTPUT_SIZE, AVATAR_OUTPUT_SIZE);
+  context.drawImage(
+    image,
+    sourceX,
+    sourceY,
+    sourceSize,
+    sourceSize,
+    0,
+    0,
+    AVATAR_OUTPUT_SIZE,
+    AVATAR_OUTPUT_SIZE
+  );
+
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+function AvatarEditorDialog({
+  open,
+  image,
+  uploading,
+  error,
+  zoom,
+  pan,
+  onClose,
+  onFileChange,
+  onZoomChange,
+  onPanChange,
+  onSave,
+}: {
+  open: boolean;
+  image: AvatarImageState | null;
+  uploading: boolean;
+  error: string | null;
+  zoom: number;
+  pan: { x: number; y: number };
+  onClose: () => void;
+  onFileChange: (file: File | null) => void;
+  onZoomChange: (zoom: number) => void;
+  onPanChange: (pan: { x: number; y: number }) => void;
+  onSave: () => void;
+}) {
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
+
+  if (!open) return null;
+  if (typeof document === 'undefined') return null;
+
+  const displayStyle = image
+    ? {
+        width: image.width,
+        height: image.height,
+        transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${Math.max(
+          AVATAR_VIEW_SIZE / image.width,
+          AVATAR_VIEW_SIZE / image.height
+        ) * zoom})`,
+      }
+    : undefined;
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (!image || uploading) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: pan.x,
+      originY: pan.y,
+    };
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId || !image || uploading) return;
+    onPanChange(clampAvatarPan(image, zoom, {
+      x: drag.originX + event.clientX - drag.startX,
+      y: drag.originY + event.clientY - drag.startY,
+    }));
+  };
+
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === event.pointerId) {
+      dragRef.current = null;
+    }
+  };
+
+  return createPortal(
+    <div className="pointer-events-auto fixed inset-0 z-[900] flex items-center justify-center bg-black/70 px-5 backdrop-blur-sm">
+      <div className="w-[min(440px,calc(100vw-40px))] rounded-[8px] border border-white/[0.09] bg-[#101010]/96 p-4 shadow-[0_28px_90px_rgba(0,0,0,0.62)]">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <div className="font-mono text-[9px] uppercase tracking-[0.2em] text-[#7f8794]">Pilot Avatar</div>
+            <div className="mt-1 text-[16px] font-semibold text-[#FEFEFE]">上传并裁剪头像</div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={uploading}
+            className="flex h-8 w-8 items-center justify-center rounded-[6px] border border-white/[0.08] bg-white/[0.025] text-[#9aa3b2] transition-colors hover:border-white/[0.16] hover:text-white disabled:opacity-50"
+            title="关闭"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-[6px] border border-dashed border-white/[0.12] bg-white/[0.025] px-3 py-2.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#cbd5e1] transition-colors hover:border-cyan-200/25 hover:bg-cyan-200/[0.05]">
+          <Upload className="h-4 w-4" />
+          选择不大于 5MB 的图片
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            disabled={uploading}
+            onChange={(event) => {
+              onFileChange(event.currentTarget.files?.[0] ?? null);
+              event.currentTarget.value = '';
+            }}
+          />
+        </label>
+
+        <div className="mt-4 flex justify-center">
+          <div
+            className="relative h-[260px] w-[260px] touch-none overflow-hidden rounded-[8px] border border-white/[0.08] bg-[#070707]"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+          >
+            {image ? (
+              <img
+                src={image.url}
+                alt=""
+                draggable={false}
+                className="absolute left-1/2 top-1/2 max-w-none origin-center select-none"
+                style={displayStyle}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center px-8 text-center text-[11px] leading-5 text-[#747d8c]">
+                选择图片后，可拖动头像位置并用滑块缩放。
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,transparent_61%,rgba(0,0,0,0.58)_62%)]" />
+            <div className="pointer-events-none absolute left-1/2 top-1/2 h-[220px] w-[220px] -translate-x-1/2 -translate-y-1/2 rounded-[7px] border border-cyan-100/55 shadow-[0_0_0_999px_rgba(0,0,0,0.30),inset_0_0_0_1px_rgba(0,0,0,0.28)]" />
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-2">
+          <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.16em] text-[#7f8794]">
+            <span>Scale</span>
+            <span>{Math.round(zoom * 100)}%</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <Minus className="h-3.5 w-3.5 text-[#747d8c]" />
+            <input
+              type="range"
+              min="1"
+              max="3"
+              step="0.01"
+              value={zoom}
+              disabled={!image || uploading}
+              onChange={(event) => onZoomChange(Number(event.currentTarget.value))}
+              className="h-1 flex-1 accent-[#9ee7f2]"
+            />
+            <Plus className="h-3.5 w-3.5 text-[#747d8c]" />
+          </div>
+        </div>
+
+        {error ? <div className="mt-3 rounded-[6px] border border-rose-300/18 bg-rose-300/[0.07] px-3 py-2 text-[11px] text-rose-100/90">{error}</div> : null}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={uploading}
+            className="h-9 rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-4 font-mono text-[9px] uppercase tracking-[0.12em] text-[#a7b0bf] transition-colors hover:bg-white/[0.05] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={!image || uploading}
+            className="h-9 rounded-[6px] border border-cyan-200/30 bg-cyan-200/[0.12] px-4 font-mono text-[9px] uppercase tracking-[0.12em] text-cyan-50 transition-colors hover:bg-cyan-200/[0.18] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {uploading ? 'Saving...' : 'Save Avatar'}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -264,7 +528,7 @@ function MissionDockButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[5px] border px-3 font-mono text-[8px] uppercase tracking-[0.12em] transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100',
+        'inline-flex h-8 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 text-center font-mono text-[8px] uppercase tracking-[0.1em] transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100',
         disabled
           ? 'border-white/[0.05] bg-white/[0.015] text-[#555] opacity-70'
           : variant === 'primary'
@@ -282,6 +546,7 @@ function AirportPickerField({
   airport,
   metar,
   placeholder,
+  compact = false,
   onOpen,
   onClear,
 }: {
@@ -289,6 +554,7 @@ function AirportPickerField({
   airport: SelectedAirport | null;
   metar: AirportMetarStatus;
   placeholder: string;
+  compact?: boolean;
   onOpen: () => void;
   onClear: () => void;
 }) {
@@ -308,23 +574,24 @@ function AirportPickerField({
         }
       }}
       className={cn(
-        'group flex h-[74px] min-w-0 cursor-pointer items-center gap-3 rounded-[6px] border bg-[#0A0A0A]/62 px-3 py-2 text-left transition-colors',
+        'group flex min-w-0 cursor-pointer items-center rounded-[6px] border bg-[#0A0A0A]/62 text-left transition-colors',
+        compact ? 'h-[66px] gap-2 px-2.5 py-2' : 'h-[74px] gap-3 px-3 py-2',
         selected
           ? 'border-[#FF6363]/24 shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]'
           : 'border-[#2A2B2B] hover:border-white/[0.13]'
       )}
     >
-      <span className="min-w-[92px] shrink-0">
+      <span className={cn('shrink-0', compact ? 'min-w-[68px]' : 'min-w-[92px]')}>
         <span className="flex items-center gap-1.5">
           <span className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">{label}</span>
           {airport?.isBase ? <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-1.5 py-0.5 font-mono text-[7px] uppercase tracking-[0.08em] text-amber-100">Base</span> : null}
         </span>
         {selected ? (
-          <span className="mt-2 block whitespace-nowrap font-mono text-[15px] leading-none text-[#FEFEFE]">{code}</span>
+          <span className={cn('mt-2 block whitespace-nowrap font-mono leading-none text-[#FEFEFE]', compact ? 'text-[13px]' : 'text-[15px]')}>{code}</span>
         ) : null}
       </span>
 
-      <span className="h-9 w-px shrink-0 bg-white/[0.08]" />
+      <span className={cn('w-px shrink-0 bg-white/[0.08]', compact ? 'h-8' : 'h-9')} />
 
       <span className="min-w-0 flex-1">
         {selected ? (
@@ -362,6 +629,7 @@ function AirportPickerField({
 export function MissionDock({
   pilotName,
   pilotCode,
+  pilotAvatarUrl,
   currentAirport,
   lastFlightSince,
   departure,
@@ -384,6 +652,8 @@ export function MissionDock({
   quickDispatchHudCollapsed,
   dockOffsetPx,
   compactLeftSection,
+  compactLayout = false,
+  denseLayout = false,
   acarsLogExpanded,
   onOpenAirportSearch,
   onClearAirport,
@@ -397,9 +667,11 @@ export function MissionDock({
   onDeleteDispatch,
   onStartDelete,
   onCancelDelete,
+  onAvatarChange,
 }: {
   pilotName: string;
   pilotCode: string;
+  pilotAvatarUrl?: string | null;
   currentAirport: string;
   lastFlightSince: string;
   departure: string;
@@ -422,6 +694,8 @@ export function MissionDock({
   quickDispatchHudCollapsed: boolean;
   dockOffsetPx?: number;
   compactLeftSection?: boolean;
+  compactLayout?: boolean;
+  denseLayout?: boolean;
   acarsLogExpanded: boolean;
   onOpenAirportSearch: (role: AirportPickerRole) => void;
   onClearAirport: (role: AirportPickerRole) => void;
@@ -435,7 +709,14 @@ export function MissionDock({
   onDeleteDispatch: () => void;
   onStartDelete: () => void;
   onCancelDelete: () => void;
+  onAvatarChange?: (imageDataUrl: string) => Promise<void>;
 }) {
+  const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
+  const [avatarImage, setAvatarImage] = useState<AvatarImageState | null>(null);
+  const [avatarZoom, setAvatarZoom] = useState(1);
+  const [avatarPan, setAvatarPan] = useState({ x: 0, y: 0 });
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [avatarSaving, setAvatarSaving] = useState(false);
   const hasRouteDraft = departure.length > 0 || arrival.length > 0;
   const hasPreflight = Boolean(dispatch) || quickDispatchPreflight;
   const mode: MissionDockMode = isTracking ? 'active-flight' : hasPreflight ? 'preflight' : hasRouteDraft ? 'route-draft' : 'explore';
@@ -470,12 +751,69 @@ export function MissionDock({
   const initials = (pilotCode !== '----' ? pilotCode : pilotName).slice(0, 2).toUpperCase();
   const hasVccaRoute = routeAvailability.status === 'available' && routeAvailability.routeCount > 0;
   const canQuickDispatch = departureAirport != null && arrivalAirport != null;
-  const hideLeftSection = compactLeftSection || (mode === 'active-flight' && acarsLogExpanded);
+  const hideLeftSection = compactLeftSection || compactLayout || (mode === 'active-flight' && acarsLogExpanded);
+  const fieldCompact = compactLayout || denseLayout;
+
+  useEffect(() => {
+    return () => {
+      if (avatarImage?.url) URL.revokeObjectURL(avatarImage.url);
+    };
+  }, [avatarImage]);
+
+  const handleAvatarFileChange = useCallback(async (file: File | null) => {
+    if (!file) return;
+    setAvatarError(null);
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setAvatarError('请选择 JPEG、PNG 或 WebP 格式的图片。');
+      return;
+    }
+
+    if (file.size > AVATAR_FILE_LIMIT_BYTES) {
+      setAvatarError('头像文件不能超过 5MB。');
+      return;
+    }
+
+    try {
+      const nextImage = await loadAvatarImage(file);
+      setAvatarImage(nextImage);
+      setAvatarZoom(1);
+      setAvatarPan({ x: 0, y: 0 });
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : '无法读取头像图片。');
+    }
+  }, []);
+
+  const handleAvatarZoomChange = useCallback((nextZoom: number) => {
+    const safeZoom = Math.min(3, Math.max(1, nextZoom));
+    setAvatarZoom(safeZoom);
+    setAvatarPan((current) => clampAvatarPan(avatarImage, safeZoom, current));
+  }, [avatarImage]);
+
+  const handleAvatarSave = useCallback(async () => {
+    if (!avatarImage || !onAvatarChange) return;
+
+    setAvatarSaving(true);
+    setAvatarError(null);
+    try {
+      const dataUrl = await cropAvatarImage(avatarImage, avatarZoom, avatarPan);
+      await onAvatarChange(dataUrl);
+      setAvatarDialogOpen(false);
+      setAvatarImage(null);
+      setAvatarZoom(1);
+      setAvatarPan({ x: 0, y: 0 });
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : '头像保存失败。');
+    } finally {
+      setAvatarSaving(false);
+    }
+  }, [avatarImage, avatarPan, avatarZoom, onAvatarChange]);
 
   return (
     <section
       className={cn(
-        'absolute bottom-5 right-5 z-[500] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 px-4 py-3.5 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,height,background-color,border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        'absolute bottom-5 right-5 z-[500] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,height,background-color,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        denseLayout ? 'px-3 py-3' : 'px-4 py-3.5',
         quickDispatchHudOpen && !quickDispatchHudCollapsed ? '' : 'left-5',
         mode === 'active-flight' && acarsLogExpanded ? 'h-[min(560px,calc(100vh-128px))]' : 'h-[120px]',
         mode === 'active-flight'
@@ -492,10 +830,14 @@ export function MissionDock({
           hideLeftSection
             ? mode === 'active-flight'
               ? 'grid-cols-[0px_minmax(0,1fr)] gap-0'
-              : 'grid-cols-[0px_minmax(0,1fr)_auto]'
+              : denseLayout
+                ? 'grid-cols-[0px_minmax(0,1fr)_minmax(126px,auto)] gap-3'
+                : 'grid-cols-[0px_minmax(0,1fr)_minmax(148px,auto)]'
             : mode === 'active-flight'
               ? 'grid-cols-[248px_minmax(0,1fr)]'
-              : 'grid-cols-[minmax(248px,0.48fr)_minmax(420px,1.5fr)_auto]'
+              : compactLayout
+                ? 'grid-cols-[0px_minmax(0,1fr)_minmax(148px,auto)]'
+                : 'grid-cols-[minmax(248px,0.48fr)_minmax(420px,1.5fr)_auto]'
         )}
       >
         <div
@@ -507,8 +849,31 @@ export function MissionDock({
           )}
         >
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] border border-[#FF6363]/22 bg-[#FF6363]/8 font-mono text-[12px] text-[#FEFEFE]">
-              {initials}
+            <div className="group/avatar relative h-10 w-10 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!onAvatarChange) return;
+                  setAvatarDialogOpen(true);
+                  setAvatarError(null);
+                }}
+                className={cn(
+                  'flex h-10 w-10 items-center justify-center overflow-hidden rounded-[6px] border border-[#FF6363]/22 bg-[#FF6363]/8 font-mono text-[12px] text-[#FEFEFE] transition-colors',
+                  onAvatarChange ? 'hover:border-cyan-200/35 hover:bg-cyan-200/[0.08]' : 'cursor-default'
+                )}
+                title={onAvatarChange ? '修改头像' : undefined}
+              >
+                {pilotAvatarUrl ? (
+                  <img src={pilotAvatarUrl} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  initials
+                )}
+              </button>
+              {onAvatarChange ? (
+                <span className="pointer-events-none absolute -right-1 -top-1 flex h-5 w-5 scale-90 items-center justify-center rounded-full border border-cyan-100/35 bg-[#0b1418] text-cyan-100 opacity-0 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-[opacity,transform] duration-150 group-hover/avatar:scale-100 group-hover/avatar:opacity-100">
+                  <Camera className="h-3 w-3" />
+                </span>
+              ) : null}
             </div>
 
             <div className="min-w-0 flex-1">
@@ -576,7 +941,8 @@ export function MissionDock({
             <>
               <div
                 className={cn(
-                  'absolute inset-0 grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  'absolute inset-0 grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  fieldCompact ? 'gap-1.5' : 'gap-2.5',
                   isLocalQuickPreflight
                     ? 'pointer-events-none translate-y-2 scale-[0.985] opacity-0 blur-[1px]'
                     : 'translate-y-0 scale-100 opacity-100 blur-0'
@@ -587,6 +953,7 @@ export function MissionDock({
                   airport={departureAirport}
                   metar={departureMetar}
                   placeholder="搜索机场，或从地图选择"
+                  compact={fieldCompact}
                   onOpen={() => onOpenAirportSearch('departure')}
                   onClear={() => onClearAirport('departure')}
                 />
@@ -596,6 +963,7 @@ export function MissionDock({
                   airport={arrivalAirport}
                   metar={arrivalMetar}
                   placeholder="搜索机场，或从地图选择"
+                  compact={fieldCompact}
                   onOpen={() => onOpenAirportSearch('arrival')}
                   onClear={() => onClearAirport('arrival')}
                 />
@@ -603,7 +971,8 @@ export function MissionDock({
 
               <div
                 className={cn(
-                  'absolute inset-0 grid h-full min-w-0 grid-cols-[minmax(0,1fr)_minmax(176px,0.42fr)] items-center gap-5 transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  'absolute inset-0 grid h-full min-w-0 items-center transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  fieldCompact ? 'grid-cols-[minmax(0,1fr)_minmax(126px,0.36fr)] gap-3' : 'grid-cols-[minmax(0,1fr)_minmax(176px,0.42fr)] gap-5',
                   isLocalQuickPreflight
                     ? 'translate-y-0 scale-100 opacity-100 blur-0'
                     : 'pointer-events-none -translate-y-2 scale-[0.985] opacity-0 blur-[1px]'
@@ -611,7 +980,7 @@ export function MissionDock({
               >
                 <div className="min-w-0">
                   <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">Preflight Route</div>
-                  <div className="mt-1.5 truncate font-mono text-[18px] leading-none text-[#FEFEFE]">{title}</div>
+                  <div className={cn('mt-1.5 truncate font-mono leading-none text-[#FEFEFE]', fieldCompact ? 'text-[16px]' : 'text-[18px]')}>{title}</div>
                   <div className={cn('mt-1.5 truncate text-[11px] leading-none', shouldUseWaitingText ? 'codex-waiting-text' : 'text-[#E8E8E8]')}>{statusText}</div>
                 </div>
 
@@ -625,7 +994,12 @@ export function MissionDock({
         </div>
 
         {mode !== 'active-flight' ? (
-          <div className="flex w-[178px] shrink-0 flex-col items-stretch justify-center gap-2 border-l border-white/[0.07] pl-4 transition-[width,opacity,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]">
+          <div
+            className={cn(
+              'flex shrink-0 flex-col items-stretch justify-center border-l border-white/[0.07] transition-[width,opacity,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              denseLayout ? 'w-[126px] gap-1.5 pl-3' : compactLayout ? 'w-[148px] gap-1.5 pl-3' : 'w-[178px] gap-2 pl-4'
+            )}
+          >
             {mode === 'explore' || mode === 'route-draft' ? (
               <>
                 {hasVccaRoute ? (
@@ -706,6 +1080,23 @@ export function MissionDock({
           </div>
         ) : null}
       </div>
+      <AvatarEditorDialog
+        open={avatarDialogOpen}
+        image={avatarImage}
+        uploading={avatarSaving}
+        error={avatarError}
+        zoom={avatarZoom}
+        pan={avatarPan}
+        onClose={() => {
+          if (avatarSaving) return;
+          setAvatarDialogOpen(false);
+          setAvatarError(null);
+        }}
+        onFileChange={handleAvatarFileChange}
+        onZoomChange={handleAvatarZoomChange}
+        onPanChange={setAvatarPan}
+        onSave={() => void handleAvatarSave()}
+      />
     </section>
   );
 }

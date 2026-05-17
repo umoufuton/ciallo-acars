@@ -12,6 +12,7 @@ import type {
   PublicPilot,
   RegisterResponse,
   SendEmailVerificationCodeResponse,
+  UpdateAvatarResponse,
   VerifyEmailCodeResponse,
 } from '@/types/auth';
 
@@ -55,6 +56,7 @@ type AuthStore = {
     email: string;
     code: string;
   }) => Promise<void>;
+  updateAvatar: (imageDataUrl: string) => Promise<AccountContext>;
   logout: () => void;
 };
 
@@ -250,6 +252,30 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     set((state) => ({
       pilot: state.pilot?.id === result.pilot.id ? result.pilot : state.pilot,
     }));
+  },
+
+  updateAvatar: async (imageDataUrl: string) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error('not authenticated');
+    }
+
+    const result = await apiRequest<UpdateAvatarResponse>('/api/me/avatar', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: { imageDataUrl },
+    });
+
+    set((state) => ({
+      account: result.account,
+      lastAuthDebug: state.lastAuthDebug && typeof state.lastAuthDebug === 'object'
+        ? { ...state.lastAuthDebug, account: result.account }
+        : state.lastAuthDebug,
+    }));
+
+    return result.account;
   },
 
   logout: () => {

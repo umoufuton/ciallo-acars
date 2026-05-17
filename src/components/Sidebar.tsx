@@ -36,7 +36,7 @@ export function Sidebar() {
   ];
 
   return (
-    <aside className="flex w-[72px] flex-col bg-[#101010] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)]">
+    <aside className="flex w-[72px] shrink-0 flex-col bg-[#101010] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)]">
       <div className="flex h-16 items-center justify-center">
         <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-[#191919] shadow-[0_10px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.03)]">
           <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-[#e5e7eb]">CA</span>

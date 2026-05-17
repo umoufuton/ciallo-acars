@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useAuthStore } from '@/stores/auth';
@@ -90,6 +90,37 @@ function formatUnknownError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function useElementSize<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return undefined;
+
+    const updateSize = () => {
+      const rect = node.getBoundingClientRect();
+      setSize({
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      });
+    };
+
+    updateSize();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateSize);
+      observer.observe(node);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  return [ref, size] as const;
+}
+
 function isCruiseLevelLockedPhase(phase: string | null | undefined) {
   const normalized = phase?.trim().toUpperCase() ?? '';
   return ['CRUISING', 'STEP_CLIMB', 'STEPCLIMB', 'DESCENDING', 'APPROACHING', 'TAXIING_IN', 'TAXIINGIN', 'ARRIVING', 'ARRIVED'].includes(normalized);
@@ -116,11 +147,13 @@ function MapAdvisory({ advisory }: { advisory: Notice }) {
 }
 
 export function HomeV2Page() {
+  const [homeShellRef, homeShellSize] = useElementSize<HTMLDivElement>();
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
   const account = useAuthStore((state) => state.account);
   const memberships = useAuthStore((state) => state.memberships);
+  const updateAvatar = useAuthStore((state) => state.updateAvatar);
   const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
   const dispatch = useDispatchStore((state) => state.dispatchedFlight);
   const acarsActivated = useDispatchStore((state) => state.acarsActivated);
@@ -149,6 +182,8 @@ export function HomeV2Page() {
   const setQuickDispatchHudCollapsed = useHomeV2UiStore((state) => state.setQuickDispatchHudCollapsed);
   const setQuickDispatchPreflight = useHomeV2UiStore((state) => state.setQuickDispatchPreflight);
   const resetHomeDispatchUi = useHomeV2UiStore((state) => state.resetDispatchUi);
+  const homeContentWidth = homeShellSize.width || 1440;
+  const homeContentHeight = homeShellSize.height || 860;
   const localQuickDispatchActive = Boolean(dispatch?.localOnly) || quickDispatchPreflight;
   const acarsLogExpanded = useHomeV2UiStore((state) => state.acarsLogExpanded);
   const setAcarsLogExpanded = useHomeV2UiStore((state) => state.setAcarsLogExpanded);
@@ -379,9 +414,13 @@ export function HomeV2Page() {
           : '签派已就绪。进入模拟器冷舱/静止状态后即可开始执飞。';
   const shouldShowWaitMotion = Boolean((dispatch || quickDispatchPreflight) && !isTracking);
   const shouldUseWaitingText = isTracking || shouldShowWaitMotion;
-  const quickDispatchDockOffsetPx =
-    quickDispatchHudOpen && !quickDispatchHudCollapsed ? quickDispatchDockOffset(quickDispatchWorkspaceTab) : 350;
-  const quickDispatchOFPActive = quickDispatchHudOpen && !quickDispatchHudCollapsed && quickDispatchWorkspaceTab === 'ofp';
+  const quickDispatchPanelOpen = quickDispatchHudOpen && !quickDispatchHudCollapsed;
+  const quickDispatchDockOffsetPx = quickDispatchPanelOpen ? quickDispatchDockOffset(quickDispatchWorkspaceTab, homeContentWidth) : 350;
+  const quickDispatchOFPActive = quickDispatchPanelOpen && quickDispatchWorkspaceTab === 'ofp';
+  const missionDockLeftPx = quickDispatchPanelOpen ? quickDispatchDockOffsetPx : 20;
+  const missionDockAvailableWidth = Math.max(0, homeContentWidth - missionDockLeftPx - 20);
+  const compactMissionDock = quickDispatchOFPActive || missionDockAvailableWidth < 820;
+  const denseMissionDock = missionDockAvailableWidth < 640 || homeContentHeight < 660;
   const [advisoryIndex, setAdvisoryIndex] = useState(0);
   const activeAdvisory = NOTICES[advisoryIndex % NOTICES.length] ?? NOTICES[0];
   const {
@@ -526,6 +565,18 @@ export function HomeV2Page() {
     })();
   }, [flightData, isDebugPilot, isTracking, refreshStatus]);
 
+  const handleAvatarChange = useCallback(async (imageDataUrl: string) => {
+    try {
+      await updateAvatar(imageDataUrl);
+    } catch (error) {
+      setAcarsStartNotice({
+        title: '头像保存失败',
+        body: formatUnknownError(error),
+      });
+      throw error;
+    }
+  }, [updateAvatar]);
+
   useEffect(() => {
     if (!dispatch || !acarsEntryState.canStart || acarsStarting || acarsActivated || isTracking) return;
 
@@ -590,7 +641,7 @@ export function HomeV2Page() {
   };
 
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden bg-[#080808] text-[#FEFEFE]">
+    <div ref={homeShellRef} className="relative h-full min-h-0 w-full overflow-hidden bg-[#080808] text-[#FEFEFE]">
       <AirlineOperationsMap
         className="m-0 h-full min-h-0 rounded-none border-0"
         simconnectStatus={simconnectStatus}
@@ -619,6 +670,7 @@ export function HomeV2Page() {
       <QuickDispatchHud
         open={quickDispatchHudOpen}
         collapsed={quickDispatchHudCollapsed}
+        availableWidth={homeContentWidth}
         dispatch={dispatch}
         departureAirport={departureAirport}
         arrivalAirport={arrivalAirport}
@@ -650,13 +702,15 @@ export function HomeV2Page() {
         remainingDistanceNm={journeyProgress.remainingDistanceNm}
         remainingSeconds={journeyProgress.remainingSeconds}
         telemetry={journeyTelemetry}
-        dockShifted={quickDispatchHudOpen && !quickDispatchHudCollapsed}
+        dockShifted={quickDispatchPanelOpen}
         dockOffsetPx={quickDispatchDockOffsetPx}
+        compactLayout={compactMissionDock}
       />
 
       <MissionDock
         pilotName={welcomeName}
         pilotCode={pilot?.username || '----'}
+        pilotAvatarUrl={account?.avatar_url ?? null}
         currentAirport={currentAirport}
         lastFlightSince={lastFlightSince}
         departure={departure}
@@ -678,7 +732,9 @@ export function HomeV2Page() {
         quickDispatchHudOpen={quickDispatchHudOpen}
         quickDispatchHudCollapsed={quickDispatchHudCollapsed}
         dockOffsetPx={quickDispatchDockOffsetPx}
-        compactLeftSection={quickDispatchOFPActive}
+        compactLeftSection={quickDispatchOFPActive || compactMissionDock}
+        compactLayout={compactMissionDock}
+        denseLayout={denseMissionDock}
         acarsLogExpanded={acarsLogExpanded}
         onOpenAirportSearch={openAirportSearch}
         onClearAirport={handleClearAirport}
@@ -692,6 +748,7 @@ export function HomeV2Page() {
         onDeleteDispatch={() => void handleDeleteDispatch()}
         onStartDelete={() => setConfirmingDelete(true)}
         onCancelDelete={() => setConfirmingDelete(false)}
+        onAvatarChange={handleAvatarChange}
       />
 
       <AcarsSessionOverlays

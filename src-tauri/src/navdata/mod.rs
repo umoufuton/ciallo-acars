@@ -1247,6 +1247,24 @@ pub fn navdata_resolve_route(
             continue;
         }
 
+        if let Some(point) = parse_route_coordinate_point(token) {
+            if let Some(previous) = &last_fix {
+                if previous.ident != point.ident {
+                    segments.push(ResolvedRouteSegment {
+                        kind: "DCT".to_string(),
+                        name: None,
+                        from: previous.ident.clone(),
+                        to: point.ident.clone(),
+                        points: vec![previous.clone(), point.clone()],
+                    });
+                }
+            }
+            append_point(&mut resolved_points, &point);
+            last_fix = Some(point);
+            idx += 1;
+            continue;
+        }
+
         if let Some(mut procedure_points) =
             resolve_procedure_segment(&conn, token, last_fix.as_ref(), tokens.get(idx + 1))?
         {
@@ -4583,6 +4601,9 @@ fn find_fix(conn: &Connection, ident: &str) -> Result<Option<ResolvedRoutePoint>
     if ident.is_empty() {
         return Ok(None);
     }
+    if let Some(point) = parse_route_coordinate_point(&ident) {
+        return Ok(Some(point));
+    }
 
     if let Some(point) = conn
         .query_row(
@@ -4709,6 +4730,9 @@ fn find_fix_candidates(conn: &Connection, ident: &str) -> Result<Vec<ResolvedRou
     let ident = ident.trim().to_uppercase();
     if ident.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Some(point) = parse_route_coordinate_point(&ident) {
+        return Ok(vec![point]);
     }
 
     let mut candidates = Vec::new();
@@ -6169,6 +6193,108 @@ fn normalize_route_token(token: &str) -> String {
     token.to_string()
 }
 
+fn parse_route_coordinate_point(token: &str) -> Option<ResolvedRoutePoint> {
+    let ident = normalize_route_token(token);
+    if ident.len() < 5 || !ident.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return None;
+    }
+
+    if let Some(ns_index) = ident.find(|ch| matches!(ch, 'N' | 'S')) {
+        if ns_index > 0 {
+            let ns = ident.as_bytes().get(ns_index).copied()? as char;
+            let rest = &ident[ns_index + 1..];
+            if let Some(ew_offset) = rest.find(|ch| matches!(ch, 'E' | 'W')) {
+                let ew_index = ns_index + 1 + ew_offset;
+                if ew_index + 1 != ident.len() {
+                    return None;
+                }
+                let lat = parse_coordinate_component(&ident[..ns_index], 2, ns)?;
+                let lon = parse_coordinate_component(
+                    &ident[ns_index + 1..ew_index],
+                    3,
+                    ident.as_bytes().get(ew_index).copied()? as char,
+                )?;
+                return coordinate_point(ident, lat, lon);
+            }
+        }
+    }
+
+    let first = ident.chars().next()?;
+    if matches!(first, 'N' | 'S') {
+        let rest = &ident[1..];
+        if let Some(ew_offset) = rest.find(|ch| matches!(ch, 'E' | 'W')) {
+            let ew_index = 1 + ew_offset;
+            let lat = parse_coordinate_component(&ident[1..ew_index], 2, first)?;
+            let lon = parse_coordinate_component(
+                &ident[ew_index + 1..],
+                3,
+                ident.as_bytes().get(ew_index).copied()? as char,
+            )?;
+            return coordinate_point(ident, lat, lon);
+        }
+    }
+
+    None
+}
+
+fn parse_coordinate_component(value: &str, degree_digits: usize, hemisphere: char) -> Option<f64> {
+    if value.len() != degree_digits
+        && value.len() != degree_digits + 2
+        && value.len() != degree_digits + 4
+        || !value.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let degrees = value.get(..degree_digits)?.parse::<f64>().ok()?;
+    let minutes = if value.len() >= degree_digits + 2 {
+        value
+            .get(degree_digits..degree_digits + 2)?
+            .parse::<f64>()
+            .ok()?
+    } else {
+        0.0
+    };
+    let seconds = if value.len() >= degree_digits + 4 {
+        value
+            .get(degree_digits + 2..degree_digits + 4)?
+            .parse::<f64>()
+            .ok()?
+    } else {
+        0.0
+    };
+    if minutes >= 60.0 || seconds >= 60.0 {
+        return None;
+    }
+
+    let limit = if matches!(hemisphere, 'N' | 'S') {
+        90.0
+    } else {
+        180.0
+    };
+    let coordinate = degrees + minutes / 60.0 + seconds / 3600.0;
+    if coordinate > limit {
+        return None;
+    }
+    Some(if matches!(hemisphere, 'S' | 'W') {
+        -coordinate
+    } else {
+        coordinate
+    })
+}
+
+fn coordinate_point(ident: String, lat: f64, lon: f64) -> Option<ResolvedRoutePoint> {
+    if lat.abs() > 90.0 || lon.abs() > 180.0 {
+        return None;
+    }
+    Some(ResolvedRoutePoint {
+        ident,
+        kind: "COORDINATE".to_string(),
+        lat,
+        lon,
+    })
+}
+
 fn is_airway_token(token: &str) -> bool {
     let token = token.trim();
     token.len() >= 2
@@ -6202,8 +6328,53 @@ fn fix_too_far_for_dct(
 }
 
 fn is_unsupported_dct_jump(previous: &ResolvedRoutePoint, point: &ResolvedRoutePoint) -> bool {
-    if previous.ident == point.ident || point.kind == "AIRPORT" {
+    if previous.ident == point.ident || point.kind == "AIRPORT" || point.kind == "COORDINATE" {
         return false;
     }
     haversine_nm(previous.lat, previous.lon, point.lat, point.lon) > MAX_UNSUPPORTED_DCT_DISTANCE_NM
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 0.000_001,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn parses_compact_oceanic_coordinates() {
+        let point = parse_route_coordinate_point("5530N02000W").expect("coordinate");
+        assert_eq!(point.ident, "5530N02000W");
+        assert_eq!(point.kind, "COORDINATE");
+        assert_close(point.lat, 55.5);
+        assert_close(point.lon, -20.0);
+    }
+
+    #[test]
+    fn parses_short_oceanic_coordinates_that_look_like_airways() {
+        let point = parse_route_coordinate_point("56N030W").expect("coordinate");
+        assert_eq!(point.ident, "56N030W");
+        assert_close(point.lat, 56.0);
+        assert_close(point.lon, -30.0);
+        assert!(is_airway_token("56N030W"));
+    }
+
+    #[test]
+    fn parses_hemisphere_prefix_coordinates() {
+        let point = parse_route_coordinate_point("N5530W02000").expect("coordinate");
+        assert_eq!(point.ident, "N5530W02000");
+        assert_close(point.lat, 55.5);
+        assert_close(point.lon, -20.0);
+    }
+
+    #[test]
+    fn rejects_invalid_coordinates() {
+        assert!(parse_route_coordinate_point("9160N02000W").is_none());
+        assert!(parse_route_coordinate_point("5530N18100W").is_none());
+        assert!(parse_route_coordinate_point("ABC123").is_none());
+    }
 }

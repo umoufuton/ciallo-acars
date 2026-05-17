@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import type { DispatchProcedureSelection, DispatchedFlight } from '@/stores/dispatch';
@@ -16,7 +16,7 @@ import {
   routeRoutingText,
   routeScheduleTime,
 } from '@/features/dispatch/lib/routeRecords';
-import { quickDispatchWorkspaceWidth } from '@/features/dispatch/lib/workspaceLayout';
+import { quickDispatchDockGap, quickDispatchWorkspaceWidth } from '@/features/dispatch/lib/workspaceLayout';
 import type { RouteApiRecord } from '@/features/dispatch/types';
 import type { RouteAvailability, SelectedAirport } from '@/features/dispatch/uiTypes';
 import { ProcedureSelectorOverlay } from '@/features/navdata/components/ProcedureSelectorOverlay';
@@ -58,6 +58,7 @@ function procedureBundleLabel(params: {
 export function QuickDispatchHud({
   open,
   collapsed,
+  availableWidth,
   dispatch,
   departureAirport,
   arrivalAirport,
@@ -79,6 +80,7 @@ export function QuickDispatchHud({
 }: {
   open: boolean;
   collapsed: boolean;
+  availableWidth?: number;
   dispatch: DispatchedFlight | null;
   departureAirport: SelectedAirport | null;
   arrivalAirport: SelectedAirport | null;
@@ -136,8 +138,12 @@ export function QuickDispatchHud({
   const missingFlightNumber = missingRequiredFields.includes('航班号');
   const missingAircraft = missingRequiredFields.includes('机型') || missingRequiredFields.includes('飞机');
   const hasSimbriefOfp = Boolean(dispatch?.simbriefOfp?.html.trim() || dispatch?.simbriefOfp?.text.trim());
-  const workspaceWidth = quickDispatchWorkspaceWidth(workspaceTab);
+  const workspaceWidth = quickDispatchWorkspaceWidth(workspaceTab, availableWidth);
+  const workspaceGap = quickDispatchDockGap(availableWidth);
   const collapsedOffset = -(workspaceWidth + 18);
+  const responsiveStyle = {
+    '--quick-dispatch-workspace-width': `${workspaceWidth}px`,
+  } as CSSProperties;
 
   const handleSelectVccaRoute = (route: RouteApiRecord) => {
     if (!dispatch || !selectedFlight) return;
@@ -194,12 +200,12 @@ export function QuickDispatchHud({
   });
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-[1250] p-4">
+    <div className="pointer-events-none absolute inset-0 z-[1250] p-4" style={responsiveStyle}>
       <div
         className="relative grid h-full min-h-0 transition-[grid-template-columns,column-gap] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
         style={{
           gridTemplateColumns: collapsed ? '0px minmax(0,1fr)' : `${workspaceWidth}px minmax(0,1fr)`,
-          columnGap: collapsed ? '0px' : '0.625rem',
+          columnGap: collapsed ? '0px' : `${Math.max(10, Math.round(workspaceGap / 4))}px`,
         }}
       >
         <div className="relative min-h-0 overflow-visible rounded-[12px] bg-transparent">

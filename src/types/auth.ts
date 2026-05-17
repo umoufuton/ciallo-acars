@@ -107,6 +107,11 @@ export type AuthMeResponse = {
   memberships?: AirlineMembershipContext[];
 };
 
+export type UpdateAvatarResponse = {
+  account: AccountContext;
+  avatar_url: string;
+};
+
 export type SendEmailVerificationCodeResponse = {
   sent: boolean;
   delivered: boolean;

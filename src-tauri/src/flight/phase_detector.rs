@@ -13,6 +13,10 @@ const GO_AROUND_RECOVERY_MARGIN_FT: f64 = 200.0;
 const GO_AROUND_POSITIVE_VS_FPM: f64 = 500.0;
 const GO_AROUND_MIN_GS_KTS: f64 = 80.0;
 const CLIMBING_DESCENT_FALLBACK_VS_FPM: f64 = -500.0;
+const CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS: u64 = 60;
+const CLIMBING_DESCENT_FALLBACK_MIN_DROP_FT: f64 = 1_500.0;
+const CLIMBING_DESCENT_FALLBACK_MIN_TOP_ALT_FT: f64 = 8_000.0;
+const CLIMBING_DESCENT_FALLBACK_PLANNED_MARGIN_FT: f64 = 2_000.0;
 
 pub struct PhaseDetector {
     current_phase: FlightPhase,
@@ -31,6 +35,10 @@ pub struct PhaseDetector {
 
     // Track the lowest radio altitude reached during descent/approach to identify a missed approach.
     approach_lowest_radio_altitude: Option<f64>,
+
+    // Climbing fallback tracking: used only when cruise was never formally captured.
+    climbing_max_altitude: Option<f64>,
+    climbing_descent_candidate_since: Option<std::time::Instant>,
 }
 
 impl PhaseDetector {
@@ -43,6 +51,8 @@ impl PhaseDetector {
             cruise_altitude: None,
             step_climb_candidate_since: None,
             approach_lowest_radio_altitude: None,
+            climbing_max_altitude: None,
+            climbing_descent_candidate_since: None,
         }
     }
 
@@ -109,17 +119,17 @@ impl PhaseDetector {
             }
             FlightPhase::Climbing => {
                 self.reset_approach_tracking();
+                self.update_climbing_max_altitude(data);
                 if data.on_ground && data.ground_speed < 50.0 {
+                    self.reset_climbing_descent_fallback();
                     FlightPhase::TaxiingIn
                 } else if self.check_and_capture_initial_cruise(data) {
+                    self.reset_climbing_descent_fallback();
                     FlightPhase::Cruising
-                } else if data.vertical_speed <= CLIMBING_DESCENT_FALLBACK_VS_FPM {
+                } else if self.should_fallback_from_climbing_to_descending(data) {
                     self.reset_level_capture_tracking();
-                    if data.radio_altitude < 10_000.0 {
-                        FlightPhase::Approaching
-                    } else {
-                        FlightPhase::Descending
-                    }
+                    self.reset_climbing_descent_fallback();
+                    FlightPhase::Descending
                 } else {
                     FlightPhase::Climbing
                 }
@@ -273,11 +283,57 @@ impl PhaseDetector {
     fn reset_cruise_tracking(&mut self) {
         self.reset_level_capture_tracking();
         self.reset_step_climb_detection();
+        self.reset_climbing_descent_fallback();
         self.cruise_altitude = None;
     }
 
     fn reset_step_climb_detection(&mut self) {
         self.step_climb_candidate_since = None;
+    }
+
+    fn update_climbing_max_altitude(&mut self, data: &AircraftData) {
+        if data.on_ground {
+            return;
+        }
+        self.climbing_max_altitude = Some(
+            self.climbing_max_altitude
+                .map(|altitude| altitude.max(data.altitude))
+                .unwrap_or(data.altitude),
+        );
+    }
+
+    fn should_fallback_from_climbing_to_descending(&mut self, data: &AircraftData) -> bool {
+        let Some(max_altitude) = self.climbing_max_altitude else {
+            self.reset_climbing_descent_candidate();
+            return false;
+        };
+
+        let altitude_drop = max_altitude - data.altitude;
+        let close_to_planned_cruise =
+            max_altitude >= self.planned_cruise_altitude - CLIMBING_DESCENT_FALLBACK_PLANNED_MARGIN_FT;
+        let descending = !data.on_ground
+            && (max_altitude >= CLIMBING_DESCENT_FALLBACK_MIN_TOP_ALT_FT
+                || close_to_planned_cruise)
+            && altitude_drop >= CLIMBING_DESCENT_FALLBACK_MIN_DROP_FT
+            && data.vertical_speed <= CLIMBING_DESCENT_FALLBACK_VS_FPM;
+
+        if !descending {
+            self.reset_climbing_descent_candidate();
+            return false;
+        }
+
+        let now = std::time::Instant::now();
+        let since = self.climbing_descent_candidate_since.get_or_insert(now);
+        now.duration_since(*since).as_secs() >= CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS
+    }
+
+    fn reset_climbing_descent_candidate(&mut self) {
+        self.climbing_descent_candidate_since = None;
+    }
+
+    fn reset_climbing_descent_fallback(&mut self) {
+        self.climbing_max_altitude = None;
+        self.reset_climbing_descent_candidate();
     }
 
     fn update_approach_tracking(&mut self, data: &AircraftData) {
@@ -332,5 +388,109 @@ impl PhaseDetector {
 
     pub fn approach_lowest_radio_altitude(&self) -> Option<f64> {
         self.approach_lowest_radio_altitude
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn aircraft_data(altitude: f64, radio_altitude: f64, vertical_speed: f64) -> AircraftData {
+        AircraftData {
+            latitude: 0.0,
+            longitude: 0.0,
+            altitude,
+            radio_altitude,
+            indicated_airspeed: 250.0,
+            mach: 0.5,
+            ground_speed: 250.0,
+            heading: 0.0,
+            vertical_speed,
+            timestamp: 0,
+            on_ground: false,
+            bank_angle: 0.0,
+            pitch_angle: 5.0,
+            fuel_on_board: 10_000.0,
+            flaps_index: 0,
+            engine_count: 2,
+            engines_running: 2,
+            engine_n1: [70.0, 70.0, 0.0, 0.0],
+            landing_lights: true,
+            strobe_lights: true,
+            beacon_lights: true,
+            gear_down: false,
+            spoilers_armed: false,
+            spoilers_handle_position: 0.0,
+            spoilers_left_position: 0.0,
+            spoilers_right_position: 0.0,
+            reverse_nozzle_percent: [0.0; 4],
+            sim_rate: 1.0,
+            g_force: 1.0,
+            max_g_force: 1.0,
+            min_g_force: 1.0,
+            is_slew_active: false,
+            stall_warning: false,
+            overspeed_warning: false,
+            flap_speed_exceeded: false,
+            flaps_speed_limit: 0.0,
+            gear_damage_by_speed: false,
+            reference_speed_max_ias: 330.0,
+            reference_speed_max_ias_gear_down: 250.0,
+            mach_max_operate: 0.82,
+            on_any_runway: true,
+            surface_type: 0,
+            surface_info_valid: true,
+        }
+    }
+
+    fn climbing_detector() -> PhaseDetector {
+        let mut detector = PhaseDetector::new(35_000.0);
+        detector.current_phase = FlightPhase::Climbing;
+        detector
+    }
+
+    #[test]
+    fn climbing_altitude_constraint_dip_stays_climbing() {
+        let mut detector = climbing_detector();
+        detector.climbing_max_altitude = Some(12_000.0);
+        detector.climbing_descent_candidate_since = Some(
+            Instant::now()
+                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 10),
+        );
+
+        let data = aircraft_data(11_100.0, 11_000.0, -800.0);
+        assert_eq!(detector.next_phase(&data), FlightPhase::Climbing);
+        assert!(detector.climbing_descent_candidate_since.is_none());
+    }
+
+    #[test]
+    fn climbing_fallback_requires_confirmed_large_descent() {
+        let mut detector = climbing_detector();
+        detector.climbing_max_altitude = Some(12_000.0);
+        let data = aircraft_data(10_400.0, 9_500.0, -800.0);
+
+        assert_eq!(detector.next_phase(&data), FlightPhase::Climbing);
+        assert!(detector.climbing_descent_candidate_since.is_some());
+
+        detector.climbing_descent_candidate_since = Some(
+            Instant::now()
+                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
+        );
+        assert_eq!(detector.next_phase(&data), FlightPhase::Descending);
+    }
+
+    #[test]
+    fn climbing_fallback_allows_low_planned_cruise_routes() {
+        let mut detector = PhaseDetector::new(6_000.0);
+        detector.current_phase = FlightPhase::Climbing;
+        detector.climbing_max_altitude = Some(5_500.0);
+        detector.climbing_descent_candidate_since = Some(
+            Instant::now()
+                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
+        );
+
+        let data = aircraft_data(3_900.0, 3_800.0, -800.0);
+        assert_eq!(detector.next_phase(&data), FlightPhase::Descending);
     }
 }

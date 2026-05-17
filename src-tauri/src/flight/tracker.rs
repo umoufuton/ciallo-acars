@@ -78,6 +78,7 @@ const TOUCHDOWN_BANK_LIMIT_DEGREES: f64 = 10.0;
 
 // Radio altitudes at which a FinalApproach callout is recorded (ft, descending order)
 const FINAL_APPROACH_CALLOUTS: &[u32] = &[1500, 1000, 500, 300, 200, 100, 50, 40, 30, 20, 10];
+const FINAL_APPROACH_RESET_RA_FT: f64 = 1_600.0;
 
 pub struct FlightTracker {
     pub flight: Flight,
@@ -603,9 +604,7 @@ impl FlightTracker {
         now: DateTime<Utc>,
         events: &mut Vec<FlightEvent>,
     ) {
-        if self.touchdown_lat.is_some()
-            && data.on_ground
-            && data.ground_speed <= TAXI_OVERSPEED_KTS
+        if self.touchdown_lat.is_some() && data.on_ground && data.ground_speed <= TAXI_OVERSPEED_KTS
         {
             self.landing_roll_slowed_to_taxi_speed = true;
         }
@@ -1340,12 +1339,19 @@ impl FlightTracker {
 
         // ── Final approach callouts ───────────────────────────────────────────
         // Only fire when airborne AND in Approaching phase (not during climb-out).
-        // Each altitude fires exactly once per approach; bitmask resets on touchdown.
+        // Each altitude fires once per approach; reset only after climbing out of the callout window.
         let in_approach = matches!(
             self.flight.phase,
             FlightPhase::Approaching | FlightPhase::Descending
         );
-        if !data.on_ground && in_approach {
+        let recent_touchdown = self
+            .last_touchdown_at
+            .map(|ts| {
+                let secs = (now - ts).num_seconds();
+                secs >= 0 && secs <= BOUNCE_WINDOW_SECS
+            })
+            .unwrap_or(false);
+        if !data.on_ground && in_approach && !recent_touchdown {
             let ra = data.radio_altitude;
             for (i, &threshold) in FINAL_APPROACH_CALLOUTS.iter().enumerate() {
                 let bit = 1u16 << i;
@@ -1376,8 +1382,7 @@ impl FlightTracker {
                     ));
                 }
             }
-        } else {
-            // Reset callouts after landing so a go-around + second approach works
+        } else if !data.on_ground && data.radio_altitude > FINAL_APPROACH_RESET_RA_FT {
             self.final_approach_fired = 0;
         }
 
@@ -2010,6 +2015,10 @@ mod tests {
         events.iter().any(|event| event.kind == kind)
     }
 
+    fn event_count(events: &[FlightEvent], kind: EventKind) -> usize {
+        events.iter().filter(|event| event.kind == kind).count()
+    }
+
     fn first_event<'a>(events: &'a [FlightEvent], kind: EventKind) -> &'a FlightEvent {
         events
             .iter()
@@ -2457,6 +2466,46 @@ mod tests {
             &touchdown_events(0.0, |_| {}),
             EventKind::TooLightLanding
         ));
+    }
+
+    #[test]
+    fn final_approach_callouts_do_not_refire_during_bounce() {
+        let mut tracker = tracker_in_phase(FlightPhase::Cruising);
+        tracker.phase_detector.force_cruising(35_000.0);
+
+        let mut approach = base_data(0);
+        approach.on_ground = false;
+        approach.radio_altitude = 20.0;
+        approach.altitude = 3_000.0;
+        approach.ground_speed = 130.0;
+        approach.indicated_airspeed = 130.0;
+        approach.vertical_speed = -450.0;
+        approach.flaps_index = 5;
+        approach.gear_down = true;
+        let approach_events = tracker.update(&approach);
+        assert!(has_event(&approach_events, EventKind::FinalApproach));
+
+        let mut touchdown = approach.clone();
+        touchdown.timestamp = 1_000;
+        touchdown.on_ground = true;
+        touchdown.radio_altitude = 0.0;
+        touchdown.ground_speed = 128.0;
+        touchdown.vertical_speed = -250.0;
+        let touchdown_events = tracker.update(&touchdown);
+        assert!(has_event(&touchdown_events, EventKind::Touchdown));
+        assert_eq!(event_count(&touchdown_events, EventKind::FinalApproach), 0);
+
+        let mut bounce_airborne = touchdown;
+        bounce_airborne.timestamp = 2_000;
+        bounce_airborne.on_ground = false;
+        bounce_airborne.radio_altitude = 9.0;
+        bounce_airborne.ground_speed = 124.0;
+        bounce_airborne.vertical_speed = -117.0;
+        let bounce_airborne_events = tracker.update(&bounce_airborne);
+        assert_eq!(
+            event_count(&bounce_airborne_events, EventKind::FinalApproach),
+            0
+        );
     }
 
     #[test]

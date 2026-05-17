@@ -141,8 +141,17 @@ type LandingTelemetryChartPoint = {
   onGround: boolean;
 };
 
+type LandingEventMarker = {
+  kind: 'TOUCHDOWN' | 'BOUNCE';
+  relativeSeconds: number;
+  label: string;
+  landingRate: number | null;
+  gForce: number | null;
+};
+
 type LandingAnalysis = {
   points: LandingTelemetryChartPoint[];
+  landingEvents: LandingEventMarker[];
   landingRate: number | null;
   observedLandingRate: number | null;
   gForce: number | null;
@@ -252,15 +261,42 @@ function landingTelemetryArray(payload: Record<string, unknown> | null | undefin
   return [];
 }
 
+function formatLandingRelativeTime(value: unknown, precision = 1): string {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return '--';
+  if (Math.abs(numeric) < 0.05) return 'TD';
+  return `${numeric > 0 ? '+' : ''}${numeric.toFixed(precision)}s`;
+}
+
 function extractLandingAnalysis(events: FlightEvent[] | null | undefined): LandingAnalysis | null {
   const eventList = events ?? [];
-  const touchdownEvent = [...eventList]
-    .reverse()
-    .find((event) => {
+  const landingEventRecords = eventList
+    .map((event) => {
       const kind = event.kind?.toUpperCase();
-      return kind === 'TOUCHDOWN' || kind === 'BOUNCE';
-    });
-  if (!touchdownEvent) return null;
+      if (kind !== 'TOUCHDOWN' && kind !== 'BOUNCE') return null;
+      const timestampMs = toTimestampMs(event.timestamp);
+      if (!Number.isFinite(timestampMs)) return null;
+      return {
+        event,
+        kind,
+        timestampMs,
+        payload: readObject(event.payload),
+      };
+    })
+    .filter(
+      (
+        item,
+      ): item is {
+        event: FlightEvent;
+        kind: 'TOUCHDOWN' | 'BOUNCE';
+        timestampMs: number;
+        payload: Record<string, unknown> | null;
+      } => Boolean(item),
+    )
+    .sort((left, right) => left.timestampMs - right.timestampMs);
+  const firstLandingEvent = landingEventRecords[0];
+  const touchdownEvent = landingEventRecords[landingEventRecords.length - 1]?.event;
+  if (!firstLandingEvent || !touchdownEvent) return null;
 
   const landedEvent = [...eventList]
     .reverse()
@@ -272,19 +308,37 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
 
   const touchdownPayload = readObject(touchdownEvent.payload);
   const landedPayload = readObject(landedEvent?.payload);
-  const touchdownTelemetry = landingTelemetryArray(touchdownPayload);
+  const touchdownTelemetry = landingEventRecords.reduce<unknown[]>((best, record) => {
+    const telemetry = landingTelemetryArray(record.payload);
+    return telemetry.length > best.length ? telemetry : best;
+  }, landingTelemetryArray(touchdownPayload));
   const landedTelemetry = landingTelemetryArray(landedPayload);
   const rawTelemetry = landedTelemetry.length > touchdownTelemetry.length ? landedTelemetry : touchdownTelemetry;
   if (rawTelemetry.length < 2) return null;
-  const firstGroundSample = rawTelemetry
-    .map((item) => readObject(item))
-    .filter((item): item is Record<string, unknown> => Boolean(item))
-    .find((item) => item.on_ground === true || item.onGround === true || item.og === 1 || item.og === true);
-  const eventMs = toTimestampMs(touchdownEvent.timestamp);
-  const touchdownTimestampMs =
-    (firstGroundSample ? landingTelemetryTimestampMs(firstGroundSample) : null) ??
-    (Number.isFinite(eventMs) ? eventMs : null);
-  if (touchdownTimestampMs == null) return null;
+  const touchdownTimestampMs = firstLandingEvent.timestampMs;
+
+  let bounceCount = 0;
+  let touchdownCount = 0;
+  const landingEvents = landingEventRecords.map((record) => {
+    const relativeSeconds = (record.timestampMs - touchdownTimestampMs) / 1000;
+    if (record.kind === 'BOUNCE') {
+      bounceCount += 1;
+    } else {
+      touchdownCount += 1;
+    }
+    return {
+      kind: record.kind,
+      relativeSeconds,
+      label:
+        record.kind === 'BOUNCE'
+          ? `BOUNCE ${bounceCount}`
+          : touchdownCount === 1
+            ? 'TOUCHDOWN'
+            : `TOUCHDOWN ${touchdownCount}`,
+      landingRate: toFiniteNumber(record.payload?.vertical_speed_fpm ?? record.payload?.verticalSpeedFpm),
+      gForce: toFiniteNumber(record.payload?.g_force ?? record.payload?.gForce),
+    } satisfies LandingEventMarker;
+  });
 
   const points = rawTelemetry
     .map((item) => {
@@ -298,7 +352,7 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
       const relativeSeconds = (timestampMs - touchdownTimestampMs) / 1000;
       return {
         relativeSeconds,
-        time: Math.abs(relativeSeconds) < 0.05 ? 'TD' : `${relativeSeconds > 0 ? '+' : ''}${relativeSeconds.toFixed(1)}s`,
+        time: formatLandingRelativeTime(relativeSeconds),
         radioAltitude: Math.max(0, Math.round(radioAltitude)),
         verticalSpeed: Math.round(verticalSpeed),
         gForce: Number(gForce.toFixed(2)),
@@ -315,6 +369,7 @@ function extractLandingAnalysis(events: FlightEvent[] | null | undefined): Landi
   const estimate = readObject(touchdownPayload?.landing_rate_estimate ?? touchdownPayload?.landingRateEstimate);
   return {
     points,
+    landingEvents,
     landingRate: toFiniteNumber(touchdownPayload?.vertical_speed_fpm ?? touchdownPayload?.verticalSpeedFpm),
     observedLandingRate: toFiniteNumber(touchdownPayload?.observed_vertical_speed_fpm ?? touchdownPayload?.observedVerticalSpeedFpm),
     gForce: toFiniteNumber(touchdownPayload?.g_force ?? touchdownPayload?.gForce),
@@ -1048,7 +1103,7 @@ function ReadonlyFlightReport(props: {
                     tick={{ fill: '#888888', fontSize: 10 }}
                     tickLine={false}
                     axisLine={{ stroke: '#2A2B2B' }}
-                    tickFormatter={(value) => (Math.abs(Number(value)) < 0.05 ? 'TD' : `${Number(value).toFixed(1)}s`)}
+                    tickFormatter={(value) => formatLandingRelativeTime(value)}
                     domain={['dataMin', 'dataMax']}
                   />
                   <YAxis
@@ -1070,7 +1125,7 @@ function ReadonlyFlightReport(props: {
                   <YAxis yAxisId="gs" orientation="right" hide domain={['dataMin - 5', 'dataMax + 5']} />
                   <YAxis yAxisId="reverse" orientation="right" hide domain={[0, 100]} />
                   <Tooltip
-                    labelFormatter={(value) => (Math.abs(Number(value)) < 0.05 ? 'TD' : `${Number(value).toFixed(2)}s`)}
+                    labelFormatter={(value) => formatLandingRelativeTime(value, 2)}
                     formatter={(value, name) => {
                       const unit =
                         name === 'G'
@@ -1093,20 +1148,26 @@ function ReadonlyFlightReport(props: {
                       fontSize: '11px',
                     }}
                   />
-                  <ReferenceLine
-                    yAxisId="left"
-                    x={0}
-                    stroke="#FF6363"
-                    strokeOpacity={0.78}
-                    strokeDasharray="3 3"
-                    label={{
-                      value: 'TOUCHDOWN',
-                      position: 'insideTopRight',
-                      fill: '#FFB4B4',
-                      fontSize: 10,
-                      letterSpacing: 1.4,
-                    }}
-                  />
+                  {landingAnalysis.landingEvents.map((event, index) => {
+                    const isBounce = event.kind === 'BOUNCE';
+                    return (
+                      <ReferenceLine
+                        key={`${event.kind}-${index}-${event.relativeSeconds.toFixed(2)}`}
+                        yAxisId="left"
+                        x={event.relativeSeconds}
+                        stroke={isBounce ? '#F59E0B' : '#FF6363'}
+                        strokeOpacity={isBounce ? 0.88 : 0.78}
+                        strokeDasharray={isBounce ? '2 4' : '3 3'}
+                        label={{
+                          value: event.label,
+                          position: index % 2 === 0 ? 'insideTopRight' : 'insideTopLeft',
+                          fill: isBounce ? '#FCD34D' : '#FFB4B4',
+                          fontSize: 10,
+                          letterSpacing: 1.2,
+                        }}
+                      />
+                    );
+                  })}
                   <Line
                     yAxisId="left"
                     type="basis"
@@ -1166,9 +1227,17 @@ function ReadonlyFlightReport(props: {
               </ResponsiveContainer>
             </div>
 
-            <div className="mt-2 grid grid-cols-3 gap-2 text-[10px] text-[#888888]">
+            <div className="mt-2 grid grid-cols-4 gap-2 text-[10px] text-[#888888]">
               <div>Source: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.estimateSource ?? '--'}</span></div>
               <div>Pitch: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.pitch == null ? '--' : `${landingAnalysis.pitch.toFixed(1)}°`}</span></div>
+              <div>
+                Events:{' '}
+                <span className="font-mono text-[#FEFEFE]/80">
+                  {landingAnalysis.landingEvents.filter((event) => event.kind === 'BOUNCE').length > 0
+                    ? `TD + ${landingAnalysis.landingEvents.filter((event) => event.kind === 'BOUNCE').length} bounce`
+                    : 'TD'}
+                </span>
+              </div>
               <div>Window: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.points[0]?.time ?? '--'} to {landingAnalysis.points[landingAnalysis.points.length - 1]?.time ?? '--'}</span></div>
             </div>
           </section>
