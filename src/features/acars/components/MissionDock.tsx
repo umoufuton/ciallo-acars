@@ -18,7 +18,7 @@ const AVATAR_VIEW_SIZE = 260;
 const AVATAR_CROP_SIZE = 220;
 const AVATAR_OUTPUT_SIZE = 512;
 
-type AvatarImageState = {
+export type AvatarImageState = {
   url: string;
   width: number;
   height: number;
@@ -262,7 +262,7 @@ export function HomeJourneyProgress({
   );
 }
 
-function clampAvatarPan(image: AvatarImageState | null, zoom: number, pan: { x: number; y: number }) {
+export function clampAvatarPan(image: AvatarImageState | null, zoom: number, pan: { x: number; y: number }) {
   if (!image) return pan;
   const baseScale = Math.max(AVATAR_VIEW_SIZE / image.width, AVATAR_VIEW_SIZE / image.height);
   const displayWidth = image.width * baseScale * zoom;
@@ -276,7 +276,7 @@ function clampAvatarPan(image: AvatarImageState | null, zoom: number, pan: { x: 
   };
 }
 
-function loadAvatarImage(file: File) {
+export function loadAvatarImage(file: File) {
   return new Promise<AvatarImageState>((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const image = new Image();
@@ -295,7 +295,7 @@ function loadAvatarImage(file: File) {
   });
 }
 
-async function cropAvatarImage(imageState: AvatarImageState, zoom: number, pan: { x: number; y: number }) {
+export async function cropAvatarImage(imageState: AvatarImageState, zoom: number, pan: { x: number; y: number }) {
   const image = new Image();
   image.src = imageState.url;
   await image.decode();
@@ -336,7 +336,7 @@ async function cropAvatarImage(imageState: AvatarImageState, zoom: number, pan: 
   return canvas.toDataURL('image/jpeg', 0.9);
 }
 
-function AvatarEditorDialog({
+export function AvatarEditorDialog({
   open,
   image,
   uploading,

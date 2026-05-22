@@ -7,8 +7,17 @@ const SCORE_BACKFILL_DELAY_MS = 1200;
 
 let scoreBackfillInFlight = false;
 
-function authHeaders(token: string) {
-  return { Authorization: `Bearer ${token.trim()}` };
+type PirepUploadOptions = {
+  idempotencyKey?: string | null;
+};
+
+function authHeaders(token: string, options?: PirepUploadOptions) {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token.trim()}` };
+  const idempotencyKey = options?.idempotencyKey?.trim();
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+  return headers;
 }
 
 export function fetchPirepsList(token: string, limit = 200, offset = 0) {
@@ -29,20 +38,20 @@ export function fetchPirepStats(token: string) {
   });
 }
 
-function postPirep(token: string, body: unknown) {
+function postPirep(token: string, body: unknown, options?: PirepUploadOptions) {
   return apiRequest<PirepUploadResponse>('/api/pireps', {
     method: 'POST',
-    headers: authHeaders(token),
+    headers: authHeaders(token, options),
     body,
   });
 }
 
-export async function uploadPirepWithFallback(token: string, payload: unknown) {
+export async function uploadPirepWithFallback(token: string, payload: unknown, options?: PirepUploadOptions) {
   try {
-    return await postPirep(token, { data: payload });
+    return await postPirep(token, { data: payload }, options);
   } catch (error) {
     if (error instanceof ApiError && [400, 404, 405, 415, 422].includes(error.status)) {
-      return postPirep(token, payload);
+      return postPirep(token, payload, options);
     }
     throw error;
   }

@@ -11,6 +11,7 @@ import {
   HudTextarea,
   ProcedureSelectButton,
 } from '@/features/dispatch/components/QuickDispatchFields';
+import { selectedFlightDisplayValue } from '@/features/dispatch/lib/flightSelection';
 import { cn } from '@/lib/utils';
 
 function BriefingSection({
@@ -281,7 +282,9 @@ export function DispatchBriefingPanel({
   const [routeExpanded, setRouteExpanded] = useState(false);
   const [flightNumberEditing, setFlightNumberEditing] = useState(false);
   const useVccaSelector = isVccaDispatch && selectedFlight && hasVccaRouteOptions;
-  const callSignValue = selectedFlight?.callsign || selectedFlight?.flightNumber || flightNumber;
+  const callSignValue = isVccaDispatch
+    ? selectedFlightDisplayValue(selectedFlight, true)
+    : selectedFlight?.callsign || selectedFlight?.flightNumber || flightNumber;
   const hasAirports = dep !== '----' && arr !== '----';
   const hasRoute = routeText.trim().length > 0;
   const eteMinutes = parseDurationToMinutes(estimatedTime);

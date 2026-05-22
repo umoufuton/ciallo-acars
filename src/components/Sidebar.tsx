@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Home, Settings, ScrollText } from 'lucide-react';
+import { Home, Settings, ScrollText, UserRound } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/stores/auth';
 
 export function Sidebar() {
   const [appVersion, setAppVersion] = useState('0.0.0');
+  const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
+  const canViewProfilePage = pilotUsername?.trim().toUpperCase() === 'CCA0002';
 
   useEffect(() => {
     let cancelled = false;
@@ -31,6 +34,7 @@ export function Sidebar() {
 
   const navItems = [
     { to: '/', icon: Home, label: '主页' },
+    ...(canViewProfilePage ? [{ to: '/profile', icon: UserRound, label: '个人信息' }] : []),
     { to: '/pireps', icon: ScrollText, label: 'PIREPs' },
     { to: '/settings', icon: Settings, label: '设置' },
   ];

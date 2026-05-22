@@ -16,6 +16,7 @@ import {
   routeRoutingText,
   routeScheduleTime,
 } from '@/features/dispatch/lib/routeRecords';
+import { isCompleteVccaFlightSelection } from '@/features/dispatch/lib/flightSelection';
 import { quickDispatchDockGap, quickDispatchWorkspaceWidth } from '@/features/dispatch/lib/workspaceLayout';
 import type { RouteApiRecord } from '@/features/dispatch/types';
 import type { RouteAvailability, SelectedAirport } from '@/features/dispatch/uiTypes';
@@ -133,7 +134,9 @@ export function QuickDispatchHud({
   const arrivalStar = dispatch?.arrivalStar ?? null;
   const arrivalApproach = dispatch?.arrivalApproach ?? null;
   const isVccaDispatch = dispatch?.localDispatchSource === 'vcca';
-  const hasSelectedFlightNumber = Boolean((selectedFlight?.callsign || selectedFlight?.flightNumber || '').trim());
+  const hasSelectedFlightNumber = isVccaDispatch
+    ? isCompleteVccaFlightSelection(selectedFlight)
+    : Boolean((selectedFlight?.callsign || selectedFlight?.flightNumber || '').trim());
   const aircraftSelectionEnabled = !isVccaDispatch || hasSelectedFlightNumber;
   const missingFlightNumber = missingRequiredFields.includes('航班号');
   const missingAircraft = missingRequiredFields.includes('机型') || missingRequiredFields.includes('飞机');

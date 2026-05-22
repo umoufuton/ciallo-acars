@@ -6,12 +6,14 @@ import { TitleBar, WindowResizeFrame } from '@/components/TitleBar';
 import { HomeV2Page } from '@/pages/HomeV2Page';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
+import { ProfilePage } from '@/pages/ProfilePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { FlightCompanionDemoPage } from '@/pages/FlightCompanionDemoPage';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useFlightStore } from '@/stores/flight';
 import { useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
+import { useWindowStatePersistence } from '@/hooks/useWindowStatePersistence';
 import {
   checkClientUpdate,
   startClientUpdateDownload,
@@ -77,6 +79,7 @@ function pickAutoNavdataPackage(scan: NavdataScanResult) {
 }
 
 function App() {
+  useWindowStatePersistence();
   const initSimListeners = useSimConnectStore((state) => state.initListeners);
   const initFlightListeners = useFlightStore((state) => state.initListeners);
   const authStatus = useAuthStore((state) => state.status);
@@ -85,6 +88,7 @@ function App() {
   const hydratePreferences = usePreferencesStore((state) => state.hydrate);
   const setCurrentUser = usePreferencesStore((state) => state.setCurrentUser);
   const isAuthenticated = authStatus === 'authenticated';
+  const canViewProfilePage = pilotUsername?.trim().toUpperCase() === 'CCA0002';
   const navdataAutoCheckStartedRef = useRef(false);
   const [updateDialog, setUpdateDialog] = useState<UpdateDialogState>({
     visible: false,
@@ -325,6 +329,7 @@ function App() {
                 <Route path="/home-v2" element={<Navigate to="/" replace />} />
                 <Route path="/acars" element={<Navigate to="/" replace />} />
                 <Route path="/companion-demo" element={<FlightCompanionDemoPage />} />
+                <Route path="/profile" element={canViewProfilePage ? <ProfilePage /> : <Navigate to="/" replace />} />
                 <Route path="/pireps" element={<PirepsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>

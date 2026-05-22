@@ -7,6 +7,7 @@ import {
   SelectableFieldLabel,
   VccaFlightSelectButton,
 } from '@/features/dispatch/components/QuickDispatchFields';
+import { selectedFlightDisplayValue } from '@/features/dispatch/lib/flightSelection';
 
 export function FlightInfoCard({
   simbriefImporting,
@@ -76,7 +77,7 @@ export function FlightInfoCard({
             {useVccaSelector ? <SelectableFieldLabel>Flight Number</SelectableFieldLabel> : <EditableFieldLabel>Flight Number</EditableFieldLabel>}
             {useVccaSelector ? (
               <VccaFlightSelectButton
-                value={selectedFlight.callsign || selectedFlight.flightNumber}
+                value={selectedFlightDisplayValue(selectedFlight, true)}
                 disabled={locked}
                 requiredMissing={missingFlightNumber}
                 onClick={onOpenFlightPicker}

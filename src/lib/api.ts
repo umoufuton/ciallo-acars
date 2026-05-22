@@ -5,6 +5,7 @@ const API_BASE_URL =
 
 type RequestInitWithBody = Omit<RequestInit, 'body'> & {
   body?: unknown;
+  skipAuthRetry?: boolean;
 };
 
 export class ApiError extends Error {
@@ -20,6 +21,14 @@ type ApiProxyResponse = {
   status: number;
   body: string;
 };
+
+type AuthRefreshHandler = () => Promise<string | null>;
+
+let authRefreshHandler: AuthRefreshHandler | null = null;
+
+export function setAuthRefreshHandler(handler: AuthRefreshHandler | null) {
+  authRefreshHandler = handler;
+}
 
 function isTauriRuntime() {
   if (typeof window === 'undefined') return false;
@@ -44,6 +53,35 @@ function normalizeHeaders(headers: HeadersInit | undefined): Record<string, stri
   return headers as Record<string, string>;
 }
 
+function findHeaderName(headers: Record<string, string>, name: string) {
+  const target = name.toLowerCase();
+  return Object.keys(headers).find((key) => key.toLowerCase() === target) ?? null;
+}
+
+function readHeader(headers: HeadersInit | undefined, name: string) {
+  const normalized = normalizeHeaders(headers);
+  const key = findHeaderName(normalized, name);
+  return key ? normalized[key] : null;
+}
+
+function hasBearerAuthorization(headers: HeadersInit | undefined) {
+  const value = readHeader(headers, 'Authorization');
+  return typeof value === 'string' && /^Bearer\s+\S+/i.test(value.trim());
+}
+
+function withBearerAuthorization(headers: HeadersInit | undefined, token: string): Record<string, string> {
+  const normalized = normalizeHeaders(headers);
+  const existingName = findHeaderName(normalized, 'Authorization');
+  if (existingName) {
+    normalized[existingName] = `Bearer ${token.trim()}`;
+    return normalized;
+  }
+  return {
+    ...normalized,
+    Authorization: `Bearer ${token.trim()}`,
+  };
+}
+
 async function parseErrorMessageFromBody(body: string, status: number) {
   try {
     const payload = JSON.parse(body) as { error?: string; detail?: string; warning?: string };
@@ -58,7 +96,7 @@ async function parseErrorMessageFromBody(body: string, status: number) {
   return `HTTP ${status}`;
 }
 
-export async function apiRequest<T>(path: string, init?: RequestInitWithBody): Promise<T> {
+async function performApiRequest<T>(path: string, init?: RequestInitWithBody): Promise<T> {
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
     ...(init?.headers ?? {}),
@@ -132,6 +170,35 @@ export async function apiRequest<T>(path: string, init?: RequestInitWithBody): P
     }
 
     return JSON.parse(proxy.body) as T;
+  }
+}
+
+export async function apiRequest<T>(path: string, init?: RequestInitWithBody): Promise<T> {
+  try {
+    return await performApiRequest<T>(path, init);
+  } catch (error) {
+    const refreshHandler = authRefreshHandler;
+    const canRefreshAndRetry =
+      !init?.skipAuthRetry &&
+      error instanceof ApiError &&
+      error.status === 401 &&
+      refreshHandler !== null &&
+      hasBearerAuthorization(init?.headers);
+
+    if (!canRefreshAndRetry) {
+      throw error;
+    }
+
+    const refreshedToken = await refreshHandler();
+    if (!refreshedToken) {
+      throw error;
+    }
+
+    return performApiRequest<T>(path, {
+      ...init,
+      headers: withBearerAuthorization(init?.headers, refreshedToken),
+      skipAuthRetry: true,
+    });
   }
 }
 

@@ -3,6 +3,7 @@ import { ApiError } from '@/lib/api';
 import { isArrivingPhase } from '@/features/acars/lib/phase';
 import { triggerPirepScoring, uploadPirepWithFallback } from '@/features/pireps/api';
 import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
+import { savePendingPirepUpload, type PendingPirepUploadInput } from '@/features/pireps/pendingUploads';
 import { useAuthStore } from '@/stores/auth';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightData, FlightEvent } from '@/stores/flight';
@@ -10,6 +11,41 @@ import type { PublicPilot } from '@/types/auth';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
+
+function idempotencyPart(value: string | number | null | undefined) {
+  const normalized = String(value ?? '').trim().replace(/[^A-Za-z0-9._:-]/g, '_');
+  return normalized || 'unknown';
+}
+
+function buildPirepIdempotencyKey(flightData: FlightData, dispatch: DispatchedFlight | null) {
+  const dispatchPart = dispatch?.dispatchId != null ? `dispatch-${idempotencyPart(dispatch.dispatchId)}` : 'manual';
+  return ['ciallo-pirep', dispatchPart, idempotencyPart(flightData.id)].join(':');
+}
+
+function pendingPirepUploadFromFlight(params: {
+  flightData: FlightData;
+  dispatch: DispatchedFlight | null;
+  payload: unknown;
+}): PendingPirepUploadInput {
+  const { flightData, dispatch, payload } = params;
+  return {
+    idempotencyKey: buildPirepIdempotencyKey(flightData, dispatch),
+    payload,
+    metadata: {
+      flightNumber: flightData.flight_number || dispatch?.selectedFlight.flightNumber || null,
+      departureIcao: flightData.departure_icao || dispatch?.departureIcao || null,
+      arrivalIcao: flightData.arrival_icao || dispatch?.arrivalIcao || null,
+      dispatchId: dispatch?.dispatchId ?? null,
+    },
+  };
+}
+
+function shouldSavePendingPirepUpload(error: unknown) {
+  if (error instanceof ApiError) {
+    return error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  return error instanceof Error;
+}
 
 function readAcarsSummaryState(flightId: string | null | undefined) {
   if (!flightId) return null;
@@ -113,14 +149,11 @@ export function useAcarsSummaryUpload({
       setUploadMessage('没有可上传的飞行日志。');
       return;
     }
-    const uploadToken = (useAuthStore.getState().token ?? token ?? '').trim();
-    if (!uploadToken) {
-      setUploadMessage('未登录，无法上传 PIREP。');
-      return;
-    }
 
     setUploadingPirep(true);
     setUploadMessage('');
+    let pendingUpload: PendingPirepUploadInput | null = null;
+
     try {
       const pirepPayload = buildVamsysPirepPayload({
         flightData,
@@ -128,13 +161,28 @@ export function useAcarsSummaryUpload({
         pilot,
         dispatch,
       });
+      pendingUpload = pendingPirepUploadFromFlight({
+        flightData,
+        dispatch,
+        payload: pirepPayload,
+      });
 
-      const response = await uploadPirepWithFallback(uploadToken, pirepPayload);
+      const uploadToken = ((await useAuthStore.getState().ensureFreshToken()) ?? token ?? '').trim();
+      if (!uploadToken) {
+        await savePendingPirepUpload(pendingUpload, 'not authenticated');
+        setUploadMessage('未登录，飞行日志已保存为待提交；重新登录后会自动补传。');
+        return;
+      }
+
+      const response = await uploadPirepWithFallback(uploadToken, pirepPayload, {
+        idempotencyKey: pendingUpload.idempotencyKey,
+      });
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
       if (nextId != null) {
-        void triggerPirepScoring(uploadToken, nextId).catch((scoreError) => {
+        const scoringToken = useAuthStore.getState().token ?? uploadToken;
+        void triggerPirepScoring(scoringToken, nextId).catch((scoreError) => {
           console.error('PIREP scoring trigger failed', {
             pirepId: nextId,
             error: scoreError,
@@ -177,7 +225,25 @@ export function useAcarsSummaryUpload({
         departure: flightData.departure_icao ?? dispatch?.departureIcao ?? null,
         arrival: flightData.arrival_icao ?? dispatch?.arrivalIcao ?? null,
       });
-      setUploadMessage(`PIREP 上传失败：${detail}`);
+
+      let savedPending = false;
+      if (pendingUpload && shouldSavePendingPirepUpload(error)) {
+        try {
+          await savePendingPirepUpload(pendingUpload, detail);
+          savedPending = true;
+        } catch (storageError) {
+          console.error('Failed to save pending PIREP upload', {
+            error: storageError,
+            idempotencyKey: pendingUpload.idempotencyKey,
+          });
+        }
+      }
+
+      setUploadMessage(
+        savedPending
+          ? `PIREP 上传失败，飞行日志已保存为待提交；重新登录或网络恢复后会自动补传。${detail}`
+          : `PIREP 上传失败：${detail}`
+      );
     } finally {
       setUploadingPirep(false);
     }

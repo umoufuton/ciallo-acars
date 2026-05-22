@@ -14,9 +14,11 @@ import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/featur
 import type { AirportMapPoint } from '@/features/maps/types';
 import { fetchMetarByIcao } from '@/features/weather/api';
 import { extractWeatherSummary, type MetarHighlight } from '@/features/weather/lib/metarParser';
+import { triggerPirepScoring, uploadPirepWithFallback } from '@/features/pireps/api';
 import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
+import { savePendingPirepUpload, type PendingPirepUploadInput } from '@/features/pireps/pendingUploads';
 import { apiRequest, ApiError } from '@/lib/api';
-import { useDispatchStore } from '@/stores/dispatch';
+import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
 import { useFlightStore, type FlightEvent, type FlightData, type PositionReport } from '@/stores/flight';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useAuthStore } from '@/stores/auth';
@@ -30,6 +32,42 @@ import type { ConnectionStatus } from '@/types/aircraft';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
+
+function idempotencyPart(value: string | number | null | undefined) {
+  const normalized = String(value ?? '').trim().replace(/[^A-Za-z0-9._:-]/g, '_');
+  return normalized || 'unknown';
+}
+
+function buildPirepIdempotencyKey(flightData: FlightData, dispatch: DispatchedFlight | null) {
+  const dispatchPart = dispatch?.dispatchId != null ? `dispatch-${idempotencyPart(dispatch.dispatchId)}` : 'manual';
+  return ['ciallo-pirep', dispatchPart, idempotencyPart(flightData.id)].join(':');
+}
+
+function pendingPirepUploadFromFlight(params: {
+  flightData: FlightData;
+  dispatch: DispatchedFlight | null;
+  payload: unknown;
+}): PendingPirepUploadInput {
+  const { flightData, dispatch, payload } = params;
+  return {
+    idempotencyKey: buildPirepIdempotencyKey(flightData, dispatch),
+    payload,
+    metadata: {
+      flightNumber: flightData.flight_number || dispatch?.selectedFlight.flightNumber || null,
+      departureIcao: flightData.departure_icao || dispatch?.departureIcao || null,
+      arrivalIcao: flightData.arrival_icao || dispatch?.arrivalIcao || null,
+      dispatchId: dispatch?.dispatchId ?? null,
+    },
+  };
+}
+
+function shouldSavePendingPirepUpload(error: unknown) {
+  if (error instanceof ApiError) {
+    return error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  return error instanceof Error;
+}
+
 function readAcarsSummaryState(flightId: string | null | undefined) {
   if (!flightId) return null;
   try {
@@ -2146,13 +2184,11 @@ export function AcarsPage() {
       setUploadMessage('没有可上传的飞行日志。');
       return;
     }
-    if (!authToken) {
-      setUploadMessage('未登录，无法上传 PIREP。');
-      return;
-    }
 
     setUploadingPirep(true);
     setUploadMessage('');
+    let pendingUpload: PendingPirepUploadInput | null = null;
+
     try {
       const pirepPayload = buildVamsysPirepPayload({
         flightData,
@@ -2160,33 +2196,34 @@ export function AcarsPage() {
         pilot,
         dispatch: dispatchedFlight,
       });
+      pendingUpload = pendingPirepUploadFromFlight({
+        flightData,
+        dispatch: dispatchedFlight,
+        payload: pirepPayload,
+      });
 
-      const postPirep = async (body: unknown) =>
-        apiRequest<{
-          ok?: boolean;
-          pirep?: { id?: string | number };
-          current_airport_icao?: string | null;
-        }>('/api/pireps', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-          },
-          body,
-        });
-
-      let response;
-      try {
-        response = await postPirep({ data: pirepPayload });
-      } catch (error) {
-        if (error instanceof ApiError && [400, 404, 405, 415, 422].includes(error.status)) {
-          response = await postPirep(pirepPayload);
-        } else {
-          throw error;
-        }
+      const uploadToken = ((await useAuthStore.getState().ensureFreshToken()) ?? authToken ?? '').trim();
+      if (!uploadToken) {
+        await savePendingPirepUpload(pendingUpload, 'not authenticated');
+        setUploadMessage('未登录，飞行日志已保存为待提交；重新登录后会自动补传。');
+        return;
       }
+
+      const response = await uploadPirepWithFallback(uploadToken, pirepPayload, {
+        idempotencyKey: pendingUpload.idempotencyKey,
+      });
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
+      if (nextId != null) {
+        const scoringToken = useAuthStore.getState().token ?? uploadToken;
+        void triggerPirepScoring(scoringToken, nextId).catch((scoreError) => {
+          console.error('PIREP scoring trigger failed', {
+            pirepId: nextId,
+            error: scoreError,
+          });
+        });
+      }
       clearAcarsSummaryState();
       clearDispatch();
       if (response.current_airport_icao) {
@@ -2222,13 +2259,24 @@ export function AcarsPage() {
         arrival: flightData.arrival_icao ?? dispatchedFlight?.arrivalIcao ?? null,
       });
 
-      if (error instanceof ApiError) {
-        setUploadMessage(`PIREP 上传失败：${unknownDetail}`);
-      } else if (error instanceof Error) {
-        setUploadMessage(`PIREP 上传失败：${unknownDetail}`);
-      } else {
-        setUploadMessage(`PIREP 上传失败：${unknownDetail}`);
+      let savedPending = false;
+      if (pendingUpload && shouldSavePendingPirepUpload(error)) {
+        try {
+          await savePendingPirepUpload(pendingUpload, unknownDetail);
+          savedPending = true;
+        } catch (storageError) {
+          console.error('Failed to save pending PIREP upload', {
+            error: storageError,
+            idempotencyKey: pendingUpload.idempotencyKey,
+          });
+        }
       }
+
+      setUploadMessage(
+        savedPending
+          ? `PIREP 上传失败，飞行日志已保存为待提交；重新登录或网络恢复后会自动补传。${unknownDetail}`
+          : `PIREP 上传失败：${unknownDetail}`
+      );
     } finally {
       setUploadingPirep(false);
     }

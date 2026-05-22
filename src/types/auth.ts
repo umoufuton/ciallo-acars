@@ -76,6 +76,8 @@ export type PrecheckResponse = {
 
 export type LoginResponse = {
   token: string;
+  accessToken?: string;
+  refreshToken?: string | null;
   expiresInSeconds: number;
   pilot: PublicPilot;
   account?: AccountContext;
@@ -83,6 +85,13 @@ export type LoginResponse = {
 };
 
 export type RegisterResponse = LoginResponse;
+
+export type RefreshTokenResponse = {
+  token?: string;
+  accessToken?: string;
+  refreshToken?: string | null;
+  expiresInSeconds?: number | null;
+};
 
 export type ExternalVerifyResponse = {
   bootstrapToken: string;

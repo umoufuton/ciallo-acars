@@ -41,6 +41,8 @@ const LANDING_RATE_WINDOW_START_MS: u64 = 900;
 const LANDING_RATE_WINDOW_END_MS: u64 = 100;
 const LANDING_RATE_FALLBACK_SAMPLES: usize = 7;
 const TAXI_OVERSPEED_KTS: f64 = 30.0;
+const TAXI_OVERSPEED_DURATION_SECS: i64 = 10;
+const TAKEOFF_ROLL_SUPPRESSION_N1_PERCENT: f64 = 60.0;
 const RUNWAY_EXCURSION_GS_KTS: f64 = 35.0;
 const TAKEOFF_RECONTACT_WINDOW_SECS: i64 = 30;
 const BANK_EXCEEDED_DEGREES: f64 = 35.0;
@@ -54,6 +56,7 @@ const LOW_ALTITUDE_SPEED_LIMIT_KTS: f64 = 260.0;
 const LOW_ALTITUDE_SPEED_DURATION_SECS: i64 = 10;
 const LOW_ALTITUDE_LIGHTS_ALT_FT: f64 = 9_000.0;
 const VERTICAL_SPEED_LIMIT_FPM: f64 = 4_000.0;
+const GEAR_OVERSPEED_MIN_VALID_LIMIT_KTS: f64 = 80.0;
 const APPROACH_HIGH_SPEED_KTS: f64 = 160.0;
 const APPROACH_MONITOR_RA_FT: f64 = 1_000.0;
 const LOW_ALTITUDE_MONITOR_RA_FT: f64 = 500.0;
@@ -105,6 +108,7 @@ pub struct FlightTracker {
     prev_sim_rate: Option<f64>,
     taxi_out_overspeed_recorded: bool,
     taxi_in_overspeed_recorded: bool,
+    taxi_overspeed_since: Option<DateTime<Utc>>,
     landing_roll_slowed_to_taxi_speed: bool,
     low_altitude_speed_exceeded_since: Option<DateTime<Utc>>,
     prev_low_altitude_speed_exceeded: Option<bool>,
@@ -183,6 +187,7 @@ impl FlightTracker {
             prev_sim_rate: None,
             taxi_out_overspeed_recorded: false,
             taxi_in_overspeed_recorded: false,
+            taxi_overspeed_since: None,
             landing_roll_slowed_to_taxi_speed: true,
             low_altitude_speed_exceeded_since: None,
             prev_low_altitude_speed_exceeded: None,
@@ -441,12 +446,33 @@ impl FlightTracker {
     }
 
     fn gear_overspeed_active(data: &AircraftData) -> bool {
-        data.gear_damage_by_speed
-            || (data.gear_down
-                && data.reference_speed_max_ias_gear_down.is_finite()
-                && data.reference_speed_max_ias_gear_down > 0.0
-                && data.indicated_airspeed
-                    > data.reference_speed_max_ias_gear_down + SPEED_LIMIT_TOLERANCE_KTS)
+        if data.on_ground {
+            return false;
+        }
+
+        let valid_limit = data.reference_speed_max_ias_gear_down.is_finite()
+            && data.reference_speed_max_ias_gear_down >= GEAR_OVERSPEED_MIN_VALID_LIMIT_KTS;
+        let exceeds_limit = valid_limit
+            && data.indicated_airspeed
+                > data.reference_speed_max_ias_gear_down + SPEED_LIMIT_TOLERANCE_KTS;
+
+        exceeds_limit && (data.gear_down || data.gear_damage_by_speed)
+    }
+
+    fn max_active_engine_n1(data: &AircraftData) -> f64 {
+        data.engine_n1
+            .iter()
+            .take(data.engine_count as usize)
+            .copied()
+            .fold(0.0, f64::max)
+    }
+
+    fn likely_takeoff_roll_while_taxiing_out(&self, data: &AircraftData) -> bool {
+        matches!(self.flight.phase, FlightPhase::TaxiingOut)
+            && data.flaps_index >= 1
+            && data.engine_count > 0
+            && data.engines_running >= data.engine_count
+            && Self::max_active_engine_n1(data) >= TAKEOFF_ROLL_SUPPRESSION_N1_PERCENT
     }
 
     fn overspeed_active(data: &AircraftData) -> bool {
@@ -619,16 +645,30 @@ impl FlightTracker {
         let taxi_overspeed = data.on_ground
             && data.ground_speed > TAXI_OVERSPEED_KTS
             && taxi_in_ready
+            && !self.likely_takeoff_roll_while_taxiing_out(data)
             && matches!(
                 self.flight.phase,
                 FlightPhase::TaxiingOut | FlightPhase::TaxiingIn
             );
-        if !taxi_overspeed_recorded && taxi_overspeed {
+        if taxi_overspeed && !taxi_overspeed_recorded && self.taxi_overspeed_since.is_none() {
+            self.taxi_overspeed_since = Some(now);
+        } else if !taxi_overspeed || taxi_overspeed_recorded {
+            self.taxi_overspeed_since = None;
+        }
+
+        let taxi_overspeed_duration = self
+            .taxi_overspeed_since
+            .map(|started_at| (now - started_at).num_seconds())
+            .unwrap_or(0);
+        if !taxi_overspeed_recorded
+            && taxi_overspeed
+            && taxi_overspeed_duration >= TAXI_OVERSPEED_DURATION_SECS
+        {
             events.push(Self::event(
                 EventKind::TaxiOverspeed,
                 format!(
-                    "Taxi overspeed: GS {:.0} kts in {:?}.",
-                    data.ground_speed, self.flight.phase
+                    "Taxi overspeed: GS {:.0} kts in {:?} for {}s.",
+                    data.ground_speed, self.flight.phase, taxi_overspeed_duration
                 ),
                 EventPayload::TaxiOverspeed {
                     ground_speed_kts: data.ground_speed,
@@ -2136,27 +2176,55 @@ mod tests {
 
         taxi.ground_speed = TAXI_OVERSPEED_KTS + 0.1;
         let mut tracker = tracker_in_phase(FlightPhase::TaxiingOut);
-        assert!(has_event(
+        assert!(!has_event(
             &monitor_events(&mut tracker, &taxi, 0),
+            EventKind::TaxiOverspeed
+        ));
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &taxi, TAXI_OVERSPEED_DURATION_SECS - 1),
+            EventKind::TaxiOverspeed
+        ));
+        assert!(has_event(
+            &monitor_events(&mut tracker, &taxi, TAXI_OVERSPEED_DURATION_SECS),
             EventKind::TaxiOverspeed
         ));
 
         taxi.ground_speed = TAXI_OVERSPEED_KTS - 1.0;
         assert!(!has_event(
-            &monitor_events(&mut tracker, &taxi, 1),
+            &monitor_events(&mut tracker, &taxi, TAXI_OVERSPEED_DURATION_SECS + 1),
             EventKind::TaxiOverspeed
         ));
 
         taxi.ground_speed = TAXI_OVERSPEED_KTS + 10.0;
         assert!(!has_event(
-            &monitor_events(&mut tracker, &taxi, 2),
+            &monitor_events(&mut tracker, &taxi, TAXI_OVERSPEED_DURATION_SECS + 12),
             EventKind::TaxiOverspeed
         ));
 
         tracker.flight.phase = FlightPhase::TaxiingIn;
         taxi.ground_speed = TAXI_OVERSPEED_KTS + 0.1;
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &taxi, TAXI_OVERSPEED_DURATION_SECS + 13),
+            EventKind::TaxiOverspeed
+        ));
         assert!(has_event(
-            &monitor_events(&mut tracker, &taxi, 3),
+            &monitor_events(&mut tracker, &taxi, (TAXI_OVERSPEED_DURATION_SECS * 2) + 13),
+            EventKind::TaxiOverspeed
+        ));
+
+        let mut takeoff_roll = base_data(0);
+        takeoff_roll.on_ground = true;
+        takeoff_roll.ground_speed = TAXI_OVERSPEED_KTS + 20.0;
+        takeoff_roll.flaps_index = 1;
+        takeoff_roll.engines_running = takeoff_roll.engine_count;
+        takeoff_roll.engine_n1 = [70.0, 70.0, 0.0, 0.0];
+        let mut tracker = tracker_in_phase(FlightPhase::TaxiingOut);
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &takeoff_roll, 0),
+            EventKind::TaxiOverspeed
+        ));
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &takeoff_roll, TAXI_OVERSPEED_DURATION_SECS + 5),
             EventKind::TaxiOverspeed
         ));
 
@@ -2280,9 +2348,32 @@ mod tests {
 
         let mut gear_flag = base_data(0);
         gear_flag.gear_damage_by_speed = true;
+        gear_flag.indicated_airspeed = 255.1;
         let mut tracker = tracker_in_phase(FlightPhase::Descending);
         assert!(has_event(
             &monitor_events(&mut tracker, &gear_flag, 0),
+            EventKind::GearOverspeed
+        ));
+
+        let mut startup_metadata = base_data(0);
+        startup_metadata.on_ground = true;
+        startup_metadata.indicated_airspeed = 0.0;
+        startup_metadata.gear_down = true;
+        startup_metadata.reference_speed_max_ias_gear_down = 4.0;
+        startup_metadata.gear_damage_by_speed = true;
+        let mut tracker = tracker_in_phase(FlightPhase::Preflight);
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &startup_metadata, 0),
+            EventKind::GearOverspeed
+        ));
+
+        let mut invalid_limit = base_data(0);
+        invalid_limit.reference_speed_max_ias_gear_down = 4.0;
+        invalid_limit.gear_damage_by_speed = true;
+        invalid_limit.indicated_airspeed = 120.0;
+        let mut tracker = tracker_in_phase(FlightPhase::Descending);
+        assert!(!has_event(
+            &monitor_events(&mut tracker, &invalid_limit, 0),
             EventKind::GearOverspeed
         ));
     }
@@ -2687,8 +2778,12 @@ mod tests {
         ));
 
         rollout.ground_speed = TAXI_OVERSPEED_KTS + 0.1;
-        assert!(has_event(
+        assert!(!has_event(
             &monitor_events(&mut tracker, &rollout, 4),
+            EventKind::TaxiOverspeed
+        ));
+        assert!(has_event(
+            &monitor_events(&mut tracker, &rollout, 4 + TAXI_OVERSPEED_DURATION_SECS),
             EventKind::TaxiOverspeed
         ));
     }

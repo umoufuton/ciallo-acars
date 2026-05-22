@@ -3,12 +3,12 @@ import { distanceKmBetween } from '@/features/maps/lib/routeGeometry';
 import type { SelectedAirport } from '@/features/dispatch/uiTypes';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { AircraftData } from '@/types/aircraft';
+import { isCompleteVccaFlightSelection } from '@/features/dispatch/lib/flightSelection';
 
 function missingVccaDispatchFields(dispatch: DispatchedFlight | null) {
   if (!dispatch || dispatch.localDispatchSource !== 'vcca') return [];
   const missing: string[] = [];
-  const callsign = dispatch.selectedFlight.callsign || dispatch.selectedFlight.flightNumber;
-  if (!callsign.trim()) missing.push('航班号');
+  if (!isCompleteVccaFlightSelection(dispatch.selectedFlight)) missing.push('航班号');
   if (!dispatch.selectedAircraftType || dispatch.selectedAircraftType === 'TBD' || dispatch.selectedAircraftType === 'UNK') missing.push('机型');
   if (!dispatch.selectedRegistration || dispatch.selectedRegistration === '--') missing.push('飞机');
   return missing;
