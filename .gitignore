@@ -25,6 +25,7 @@ dist-ssr
 
 # Tauri / Rust
 src-tauri/target/
+src-tauri/target-codex-check/
 **/*.rs.bk
 *.pdb
 
