@@ -1,5 +1,6 @@
 import { ArrowRight, Search } from 'lucide-react';
 import type { SelectedAirport } from '@/features/dispatch/uiTypes';
+import { useI18n } from '@/i18n';
 
 type AirportPickerRole = 'departure' | 'arrival';
 
@@ -24,26 +25,27 @@ export function AirportSearchOverlay({
   onSelect: (airport: SelectedAirport) => void;
   onClose: () => void;
 }) {
+  const { copy } = useI18n();
   if (!open) return null;
 
   return (
     <div className="absolute inset-0 z-[1600]">
-      <button type="button" aria-label="Close airport search" className="absolute inset-0 cursor-default bg-black/16" onClick={onClose} />
+      <button type="button" aria-label={copy.dispatch.airportSearch.closeLabel} className="absolute inset-0 cursor-default bg-black/16" onClick={onClose} />
       <section className="absolute bottom-[150px] left-1/2 w-[min(620px,calc(100vw-64px))] -translate-x-1/2 overflow-hidden rounded-[8px] border border-[#2A2B2B]/95 bg-[#101010]/92 shadow-[0_22px_70px_rgba(0,0,0,0.48)] backdrop-blur-md">
         <div className="border-b border-white/[0.07] px-4 py-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">
-                {role === 'departure' ? 'Departure Airport' : 'Arrival Airport'}
+                {role === 'departure' ? copy.common.fields.departure : copy.common.fields.arrival}
               </div>
-              <div className="mt-1 text-[13px] font-medium text-[#FEFEFE]">搜索并选择机场</div>
+              <div className="mt-1 text-[13px] font-medium text-[#FEFEFE]">{copy.dispatch.airportSearch.title}</div>
             </div>
             <button
               type="button"
               onClick={onClose}
               className="rounded-[5px] border border-white/[0.08] bg-white/[0.025] px-2.5 py-1.5 font-mono text-[8px] uppercase tracking-[0.12em] text-[#A0A0A0] hover:bg-white/[0.05]"
             >
-              Close
+              {copy.common.actions.close}
             </button>
           </div>
 
@@ -58,16 +60,16 @@ export function AirportSearchOverlay({
                 if (event.key === 'Escape') onClose();
               }}
               className="h-full min-w-0 border-0 bg-transparent p-0 font-mono text-[13px] text-[#FEFEFE] outline-none placeholder:text-[#565656]"
-              placeholder="ICAO / IATA / Airport name"
+              placeholder={copy.dispatch.airportSearch.placeholder}
             />
           </label>
         </div>
 
         <div className="max-h-[310px] overflow-auto p-2">
-          {loading ? <div className="px-3 py-8 text-center text-[11px] text-[#858585]">正在搜索机场...</div> : null}
+          {loading ? <div className="px-3 py-8 text-center text-[11px] text-[#858585]">{copy.dispatch.airportSearch.searching}</div> : null}
           {!loading && error ? <div className="px-3 py-8 text-center text-[11px] text-rose-200/80">{error}</div> : null}
           {!loading && !error && results.length === 0 ? (
-            <div className="px-3 py-8 text-center text-[11px] text-[#858585]">输入 ICAO、IATA 或机场名称开始搜索。</div>
+            <div className="px-3 py-8 text-center text-[11px] text-[#858585]">{copy.dispatch.airportSearch.emptyHint}</div>
           ) : null}
           {!loading && !error
             ? results.map((airport) => (
@@ -86,7 +88,7 @@ export function AirportSearchOverlay({
                     <div className="mt-1 truncate text-[10px] text-[#7f8794]">{[airport.countryName, airport.category].filter(Boolean).join(' · ') || 'Airport'}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {airport.isBase ? <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-2 py-0.5 font-mono text-[8px] uppercase text-amber-100">Base</span> : null}
+                    {airport.isBase ? <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-2 py-0.5 font-mono text-[8px] uppercase text-amber-100">{copy.dispatch.airportSearch.base}</span> : null}
                     <ArrowRight className="h-3.5 w-3.5 text-[#FF736D]" />
                   </div>
                 </button>

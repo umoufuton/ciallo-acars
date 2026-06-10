@@ -1,11 +1,21 @@
 import { ApiError, apiRequest } from '@/lib/api';
 
-import type { PirepsListApiResponse, PirepStatsApiResponse, PirepUploadResponse } from '@/features/pireps/types';
+import type {
+  PilotHubFlightsApiResponse,
+  PirepsListApiResponse,
+  PirepStatsApiResponse,
+  PirepUploadResponse,
+  ProgressionBackfillStatus,
+  ProgressionBackfillStatusApiResponse,
+  ProgressionBackfillTriggerApiResponse,
+} from '@/features/pireps/types';
 
 const SCORE_BACKFILL_PAGE_SIZE = 100;
 const SCORE_BACKFILL_DELAY_MS = 1200;
+const PROGRESSION_BACKFILL_ENDPOINT = '/api/pilot-hub/progression/backfill';
 
 let scoreBackfillInFlight = false;
+let progressionBackfillInFlight = false;
 
 type PirepUploadOptions = {
   idempotencyKey?: string | null;
@@ -31,9 +41,34 @@ export function fetchPirepsList(token: string, limit = 200, offset = 0) {
   });
 }
 
+export function fetchPilotHubFlights(token: string, limit = 200, offset = 0) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiRequest<PilotHubFlightsApiResponse>(`/api/pilot-hub/flights?${params.toString()}`, {
+    method: 'GET',
+    headers: authHeaders(token),
+  });
+}
+
 export function fetchPirepStats(token: string) {
   return apiRequest<PirepStatsApiResponse>('/api/pireps/stats', {
     method: 'GET',
+    headers: authHeaders(token),
+  });
+}
+
+export function fetchProgressionBackfillStatus(token: string) {
+  return apiRequest<ProgressionBackfillStatusApiResponse>(PROGRESSION_BACKFILL_ENDPOINT, {
+    method: 'GET',
+    headers: authHeaders(token),
+  });
+}
+
+export function triggerProgressionBackfill(token: string) {
+  return apiRequest<ProgressionBackfillTriggerApiResponse>(PROGRESSION_BACKFILL_ENDPOINT, {
+    method: 'POST',
     headers: authHeaders(token),
   });
 }
@@ -159,5 +194,39 @@ export async function backfillUnscoredPireps(token: string) {
     };
   } finally {
     scoreBackfillInFlight = false;
+  }
+}
+
+export async function ensureProgressionBackfill(token: string): Promise<{
+  started: boolean;
+  reason: 'in_flight' | 'not_needed' | 'queued' | 'already_running' | 'unknown';
+  status: ProgressionBackfillStatus | null;
+}> {
+  if (progressionBackfillInFlight) {
+    return { started: false, reason: 'in_flight', status: null };
+  }
+
+  progressionBackfillInFlight = true;
+
+  try {
+    const statusResponse = await fetchProgressionBackfillStatus(token);
+    const status = statusResponse.data ?? null;
+    if (!status?.needsBackfill) {
+      return { started: false, reason: 'not_needed', status };
+    }
+
+    const triggerResponse = await triggerProgressionBackfill(token);
+    const data = triggerResponse.data ?? null;
+    const reason = data?.reason;
+    return {
+      started: Boolean(data?.started),
+      reason:
+        reason === 'queued' || reason === 'already_running' || reason === 'not_needed'
+          ? reason
+          : 'unknown',
+      status: data?.status ?? status,
+    };
+  } finally {
+    progressionBackfillInFlight = false;
   }
 }

@@ -8,10 +8,9 @@ import { usePreferencesStore } from '@/stores/preferences';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useHomeV2UiStore } from '@/stores/homeV2Ui';
 import { cn } from '@/lib/utils';
-import { toRecord } from '@/lib/nestedRecords';
 import { NoticeDialog } from '@/shared/ui/NoticeDialog';
 import { AcarsSessionOverlays } from '@/features/acars/components/AcarsSessionOverlays';
-import { HomeJourneyProgress, MissionDock } from '@/features/acars/components/MissionDock';
+import { HomeJourneyProgress, MissionDock, type MissionDockProgression } from '@/features/acars/components/MissionDock';
 import { useAcarsEntryGate } from '@/features/acars/hooks/useAcarsEntryGate';
 import { useLiveAcarsPositionReporter } from '@/features/acars/hooks/useLiveAcarsPositionReporter';
 import { useHomeJourneyProgress } from '@/features/acars/hooks/useHomeJourneyProgress';
@@ -29,10 +28,11 @@ import { AirlineOperationsMap } from '@/features/maps/components/AirlineOperatio
 import { useLiveAcarsTraffic } from '@/features/maps/hooks/useLiveAcarsTraffic';
 import { useProcedureCatalogs } from '@/features/navdata/hooks/useProcedureCatalogs';
 import { useRouteOverlayResolver } from '@/features/navdata/hooks/useRouteOverlayResolver';
-import { fetchPirepsList, fetchPirepStats } from '@/features/pireps/api';
-import { pickLatestPirepTimestamp } from '@/features/pireps/lib/pirepList';
+import { fetchPirepStats } from '@/features/pireps/api';
+import { pilotHubDetailPath } from '@/features/pireps/pilotHubFocus';
 import type { PirepStatsPayload } from '@/features/pireps/types';
 import { useSimbriefDispatchImport } from '@/features/simbrief/hooks/useSimbriefDispatchImport';
+import { useI18n } from '@/i18n';
 
 type Notice = {
   id: string;
@@ -41,6 +41,62 @@ type Notice = {
   tag: string;
   time: string;
 };
+
+type HomeProgressionSummary = {
+  prestige?: {
+    tier?: string | null;
+    subtier?: string | null;
+    label?: string | null;
+    xp?: number | string | null;
+    next?: {
+      tier?: string | null;
+      subtier?: string | null;
+      label?: string | null;
+      xp?: number | string | null;
+      remainingXp?: number | string | null;
+      remainingBlockSeconds?: number | string | null;
+    } | null;
+  } | null;
+  professionalReputation?: {
+    rank?: string | null;
+    label?: string | null;
+  } | null;
+  lifetime?: {
+    blockSeconds?: number | string | null;
+  } | null;
+};
+
+type PrestigeProgressThreshold = {
+  tier: string;
+  subtier: string | null;
+  label: string;
+  xp: number;
+  minBlockSeconds: number;
+};
+
+const PRESTIGE_PROGRESS_THRESHOLDS: PrestigeProgressThreshold[] = [
+  { tier: 'Member', subtier: null, label: 'Member', xp: 0, minBlockSeconds: 0 },
+  { tier: 'Basalt', subtier: 'I', label: 'Basalt I', xp: 500, minBlockSeconds: 0 },
+  { tier: 'Basalt', subtier: 'II', label: 'Basalt II', xp: 2000, minBlockSeconds: 0 },
+  { tier: 'Basalt', subtier: 'III', label: 'Basalt III', xp: 4000, minBlockSeconds: 0 },
+  { tier: 'Basalt', subtier: 'IV', label: 'Basalt IV', xp: 6500, minBlockSeconds: 0 },
+  { tier: 'Basalt', subtier: 'V', label: 'Basalt V', xp: 8500, minBlockSeconds: 0 },
+  { tier: 'Granite', subtier: 'I', label: 'Granite I', xp: 10000, minBlockSeconds: 0 },
+  { tier: 'Granite', subtier: 'II', label: 'Granite II', xp: 17500, minBlockSeconds: 0 },
+  { tier: 'Granite', subtier: 'III', label: 'Granite III', xp: 25000, minBlockSeconds: 0 },
+  { tier: 'Granite', subtier: 'IV', label: 'Granite IV', xp: 35000, minBlockSeconds: 0 },
+  { tier: 'Granite', subtier: 'V', label: 'Granite V', xp: 43000, minBlockSeconds: 0 },
+  { tier: 'Marble', subtier: 'I', label: 'Marble I', xp: 50000, minBlockSeconds: 0 },
+  { tier: 'Marble', subtier: 'II', label: 'Marble II', xp: 75000, minBlockSeconds: 0 },
+  { tier: 'Marble', subtier: 'III', label: 'Marble III', xp: 105000, minBlockSeconds: 0 },
+  { tier: 'Marble', subtier: 'IV', label: 'Marble IV', xp: 135000, minBlockSeconds: 0 },
+  { tier: 'Marble', subtier: 'V', label: 'Marble V', xp: 155000, minBlockSeconds: 0 },
+  { tier: 'Onyx', subtier: 'I', label: 'Onyx I', xp: 160000, minBlockSeconds: 5000 * 3600 },
+  { tier: 'Onyx', subtier: 'II', label: 'Onyx II', xp: 200000, minBlockSeconds: 6250 * 3600 },
+  { tier: 'Onyx', subtier: 'III', label: 'Onyx III', xp: 240000, minBlockSeconds: 7500 * 3600 },
+  { tier: 'Onyx', subtier: 'IV', label: 'Onyx IV', xp: 280000, minBlockSeconds: 8750 * 3600 },
+  { tier: 'Onyx', subtier: 'V', label: 'Onyx V', xp: 320000, minBlockSeconds: 10000 * 3600 },
+];
 
 const NOTICES: Notice[] = [
   {
@@ -90,6 +146,77 @@ function formatUnknownError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function toFiniteNumber(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function compactPrestigeLabel(label: unknown, tier: unknown, subtier: unknown) {
+  const text = typeof label === 'string' ? label.trim() : '';
+  if (text) return text.replace(/^Prestige\s+/i, '');
+  const tierText = typeof tier === 'string' && tier.trim() ? tier.trim() : 'Member';
+  const subtierText = typeof subtier === 'string' && subtier.trim() ? ` ${subtier.trim()}` : '';
+  return `${tierText}${subtierText}`;
+}
+
+function formatProgressionScore(value: number) {
+  return `${Math.max(0, Math.floor(value)).toLocaleString('zh-CN')} XP`;
+}
+
+function normalizeProgressionRank(rank: unknown) {
+  const normalized = typeof rank === 'string' ? rank.trim().toUpperCase() : '';
+  if (/^R[0-7]$/.test(normalized)) return normalized;
+  return 'R0';
+}
+
+function thresholdForPrestige(tier: unknown, subtier: unknown, label: unknown) {
+  const tierText = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+  const subtierText = typeof subtier === 'string' && subtier.trim() ? subtier.trim().toUpperCase() : null;
+  const labelText = compactPrestigeLabel(label, tier, subtier).toLowerCase();
+  return PRESTIGE_PROGRESS_THRESHOLDS.find((item) => (
+    (tierText && item.tier.toLowerCase() === tierText && item.subtier === subtierText) ||
+    item.label.toLowerCase() === labelText
+  )) ?? PRESTIGE_PROGRESS_THRESHOLDS[0];
+}
+
+function buildMissionDockProgression(progression: HomeProgressionSummary | null): MissionDockProgression {
+  const prestige = progression?.prestige ?? null;
+  const next = prestige?.next ?? null;
+  const currentThreshold = thresholdForPrestige(prestige?.tier, prestige?.subtier, prestige?.label);
+  const nextThreshold = next ? thresholdForPrestige(next.tier, next.subtier, next.label) : null;
+  const xp = Math.max(0, Math.floor(toFiniteNumber(prestige?.xp) ?? currentThreshold.xp));
+  const blockSeconds = Math.max(0, Math.floor(toFiniteNumber(progression?.lifetime?.blockSeconds) ?? 0));
+  const xpProgress = nextThreshold && nextThreshold.xp > currentThreshold.xp
+    ? (xp - currentThreshold.xp) / (nextThreshold.xp - currentThreshold.xp)
+    : 1;
+  const blockProgress = nextThreshold && nextThreshold.minBlockSeconds > currentThreshold.minBlockSeconds
+    ? (blockSeconds - currentThreshold.minBlockSeconds) / (nextThreshold.minBlockSeconds - currentThreshold.minBlockSeconds)
+    : 1;
+  const progressPercent = nextThreshold
+    ? Math.round(Math.min(1, Math.max(0, Math.min(xpProgress, blockProgress))) * 100)
+    : 100;
+  const rank = normalizeProgressionRank(progression?.professionalReputation?.rank);
+
+  return {
+    reputation: {
+      rank,
+      label: progression?.professionalReputation?.label || 'Novice',
+      theme: rank.toLowerCase(),
+    },
+    prestige: {
+      currentLabel: compactPrestigeLabel(prestige?.label, prestige?.tier, prestige?.subtier),
+      nextLabel: next ? compactPrestigeLabel(next.label, next.tier, next.subtier) : 'Max Level',
+      currentScore: formatProgressionScore(xp),
+      targetScore: nextThreshold ? formatProgressionScore(nextThreshold.xp) : 'Max Level',
+      progressPercent,
+    },
+  };
+}
+
 function useElementSize<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -127,6 +254,7 @@ function isCruiseLevelLockedPhase(phase: string | null | undefined) {
 }
 
 function MapAdvisory({ advisory }: { advisory: Notice }) {
+  const { copy } = useI18n();
   return (
     <div className="codex-float-sheen pointer-events-auto flex w-[min(520px,calc(100vw-172px))] min-w-0 items-center overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 bg-[#101010]/74 px-3 py-2.5 shadow-[0_14px_44px_rgba(0,0,0,0.34)] backdrop-blur-md">
       <div className="mr-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-[#FF6363]/20 bg-[#FF6363]/8">
@@ -134,7 +262,7 @@ function MapAdvisory({ advisory }: { advisory: Notice }) {
       </div>
       <div key={advisory.id} className="codex-advisory-swap min-w-0 flex-1">
         <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#9A9A9A]">
-          Advisory // {advisory.tag} // {advisory.time}
+          {copy.home.advisoryLabel} // {advisory.tag} // {advisory.time}
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-[11px] text-[#FEFEFE]">{advisory.title}</span>
@@ -147,12 +275,14 @@ function MapAdvisory({ advisory }: { advisory: Notice }) {
 }
 
 export function HomeV2Page() {
+  const { copy } = useI18n();
   const [homeShellRef, homeShellSize] = useElementSize<HTMLDivElement>();
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
   const account = useAuthStore((state) => state.account);
   const memberships = useAuthStore((state) => state.memberships);
+  const authProgression = useAuthStore((state) => state.progression);
   const updateAvatar = useAuthStore((state) => state.updateAvatar);
   const simbriefUsername = usePreferencesStore((state) => state.simbriefUsername);
   const dispatch = useDispatchStore((state) => state.dispatchedFlight);
@@ -188,8 +318,8 @@ export function HomeV2Page() {
   const acarsLogExpanded = useHomeV2UiStore((state) => state.acarsLogExpanded);
   const setAcarsLogExpanded = useHomeV2UiStore((state) => state.setAcarsLogExpanded);
   const [acarsStartNotice, setAcarsStartNotice] = useState<{ title: string; body: string } | null>(null);
-  const [lastFlightTimestampMs, setLastFlightTimestampMs] = useState<number | null>(null);
   const [localPirepStats, setLocalPirepStats] = useState<PirepStatsPayload | null>(null);
+  const [homeProgression, setHomeProgression] = useState<HomeProgressionSummary | null>(null);
   const simconnectReady = simconnectStatus === 'connected';
   const isDebugPilot = pilot?.username?.trim().toUpperCase() === 'CCA0002';
   const { departureProcedures, arrivalProcedures } = useProcedureCatalogs(dispatch);
@@ -284,29 +414,27 @@ export function HomeV2Page() {
   const resetDispatchUiAfterPirepUpload = useCallback(() => {
     resetHomeDispatchUi();
   }, [resetHomeDispatchUi]);
-  const navigateToPireps = useCallback(() => navigate('/pireps'), [navigate]);
+  const navigateToPilotHubDetail = useCallback((pirepId: string | null) => navigate(pilotHubDetailPath(pirepId)), [navigate]);
 
   useEffect(() => {
     if (!token) {
-      setLastFlightTimestampMs(null);
       setLocalPirepStats(null);
+      setHomeProgression(null);
       return;
     }
 
     let cancelled = false;
     const run = async () => {
       try {
-        const response = await fetchPirepsList(token, 200);
-        const root = toRecord(response);
-        const rows = Array.isArray(root.data) ? root.data : [];
-        const latestTimestamp = pickLatestPirepTimestamp(rows);
-        if (!cancelled) setLastFlightTimestampMs(latestTimestamp);
         const statsResponse = await fetchPirepStats(token);
-        if (!cancelled) setLocalPirepStats(statsResponse.stats ?? null);
+        if (!cancelled) {
+          setLocalPirepStats(statsResponse.stats ?? null);
+          setHomeProgression((statsResponse.progression as HomeProgressionSummary | null | undefined) ?? null);
+        }
       } catch {
         if (!cancelled) {
-          setLastFlightTimestampMs(null);
           setLocalPirepStats(null);
+          setHomeProgression(null);
         }
       }
     };
@@ -344,7 +472,7 @@ export function HomeV2Page() {
     resetAcars,
     resetRouteOverlay,
     setCurrentAirportIcao,
-    navigateToPireps,
+    navigateToPilotHubDetail,
     onResetDispatchUi: resetDispatchUiAfterPirepUpload,
   });
 
@@ -353,7 +481,7 @@ export function HomeV2Page() {
     acarsStarting,
     dispatchLocked,
     setAcarsStarting,
-    vccaMissingFields,
+    missingRequiredFields,
   } = useAcarsEntryGate({
     dispatch,
     departureAirport,
@@ -380,19 +508,10 @@ export function HomeV2Page() {
   });
 
   const welcomeName = pilot?.name || pilot?.username || 'Pilot';
-  const currentAirport = pilot?.current_airport_icao || pilot?.location_airport_icao || '----';
-  const lastFlightSince = useMemo(() => {
-    if (lastFlightTimestampMs == null) return '还未执飞过航班';
-    const diff = Date.now() - lastFlightTimestampMs;
-    if (!Number.isFinite(diff) || diff < 0) return '刚刚';
-    const dayMs = 24 * 60 * 60 * 1000;
-    if (diff < dayMs) {
-      const hours = Math.max(1, Math.floor(diff / (60 * 60 * 1000)));
-      return `${hours}小时前`;
-    }
-    const days = Math.max(1, Math.floor(diff / dayMs));
-    return `${days}天前`;
-  }, [lastFlightTimestampMs]);
+  const missionDockProgression = useMemo(
+    () => buildMissionDockProgression(homeProgression ?? authProgression),
+    [authProgression, homeProgression]
+  );
   useEffect(() => {
     if (!acarsActivated && !isTracking) {
       setAcarsLogExpanded(false);
@@ -449,6 +568,8 @@ export function HomeV2Page() {
       pilot_avatar_url: account?.avatar_url ?? null,
       pilot_signature: null,
       pilot_rank: membership?.airline?.code ? `${membership.airline.code} Pilot` : 'Ciallo Pilot',
+      pilot_career_label: missionDockProgression.prestige.currentLabel,
+      pilot_reputation_label: missionDockProgression.reputation.label,
       pilot_total_hours: localPirepStats ? localPirepStats.total_flight_seconds / 3600 : null,
       pilot_total_flights: localPirepStats?.total_flights ?? null,
       pilot_badges: [dispatch?.selectedAircraftType, acarsPhase, 'Ownship'].filter((item): item is string => Boolean(item && item.trim())),
@@ -460,7 +581,7 @@ export function HomeV2Page() {
       aircraft_registration: dispatch?.selectedRegistration && dispatch.selectedRegistration !== '--' ? dispatch.selectedRegistration : null,
       phase: acarsPhase,
     };
-  }, [account?.avatar_url, account?.display_name, account?.username, acarsPhase, dispatch, flightData, localPirepStats, memberships, pilot]);
+  }, [account?.avatar_url, account?.display_name, account?.username, acarsPhase, dispatch, flightData, localPirepStats, memberships, missionDockProgression.prestige.currentLabel, missionDockProgression.reputation.label, pilot]);
 
   useEffect(() => {
     if (NOTICES.length <= 1) return undefined;
@@ -528,6 +649,13 @@ export function HomeV2Page() {
     if (!Number.isFinite(plannedCruiseAltitude) || plannedCruiseAltitude <= 0) return;
 
     if (!acarsActivated && !isTracking) return;
+    const currentPlannedCruiseAltitude = useFlightStore.getState().flightData?.planned_cruise_altitude;
+    if (
+      Number.isFinite(currentPlannedCruiseAltitude) &&
+      Math.abs(Number(currentPlannedCruiseAltitude) - plannedCruiseAltitude) < 1
+    ) {
+      return;
+    }
     void (async () => {
       try {
         await updatePlannedCruiseAltitude(plannedCruiseAltitude);
@@ -681,7 +809,7 @@ export function HomeV2Page() {
         arrivalProcedures={arrivalProcedures}
         locked={dispatchLocked}
         cruiseLevelLocked={cruiseLevelLocked}
-        missingRequiredFields={vccaMissingFields}
+        missingRequiredFields={missingRequiredFields}
         simbriefImporting={simbriefImporting}
         onImportSimbrief={() => void handleImportSimbrief()}
         onUpdateDispatch={handleUpdateLocalDispatch}
@@ -711,8 +839,7 @@ export function HomeV2Page() {
         pilotName={welcomeName}
         pilotCode={pilot?.username || '----'}
         pilotAvatarUrl={account?.avatar_url ?? null}
-        currentAirport={currentAirport}
-        lastFlightSince={lastFlightSince}
+        progression={missionDockProgression}
         departure={departure}
         arrival={arrival}
         departureAirport={departureAirport}
@@ -782,7 +909,7 @@ export function HomeV2Page() {
         eyebrow="ACARS"
         title={acarsStartNotice?.title ?? ''}
         body={acarsStartNotice?.body ?? ''}
-        actionLabel="OK"
+        actionLabel={copy.home.ok}
         onClose={() => setAcarsStartNotice(null)}
       />
 
@@ -791,7 +918,7 @@ export function HomeV2Page() {
         eyebrow="SimBrief"
         title={simbriefNotice?.title ?? ''}
         body={simbriefNotice?.body ?? ''}
-        actionLabel="OK"
+        actionLabel={copy.home.ok}
         onClose={() => setSimbriefNotice(null)}
       />
     </div>

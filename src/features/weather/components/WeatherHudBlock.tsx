@@ -1,16 +1,20 @@
 import type { AirportMetarStatus } from '@/features/weather/types';
 import { extractMetarHighlights } from '@/features/weather/lib/metarParser';
+import { formatCopy, useI18n } from '@/i18n';
 
-function formatMetarUpdatedAt(timestamp: number | null | undefined) {
-  if (!timestamp) return 'Updated --:--';
+function formatMetarUpdatedAt(timestamp: number | null | undefined, locale: string, copy: ReturnType<typeof useI18n>['copy']) {
+  if (!timestamp) return copy.weather.updatedUnknown;
   const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return 'Updated --:--';
-  return `Updated ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+  if (Number.isNaN(date.getTime())) return copy.weather.updatedUnknown;
+  return formatCopy(copy.weather.updatedAt, {
+    time: date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false }),
+  });
 }
 
 export function WeatherHudBlock({ label, icao, metar }: { label: string; icao: string; metar: AirportMetarStatus }) {
+  const { copy, locale } = useI18n();
   const highlights = extractMetarHighlights(metar.raw);
-  const updatedLabel = metar.loading && metar.updatedAt == null ? 'Updating...' : formatMetarUpdatedAt(metar.updatedAt);
+  const updatedLabel = metar.loading && metar.updatedAt == null ? copy.weather.updating : formatMetarUpdatedAt(metar.updatedAt, locale, copy);
   return (
     <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2">
       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -21,7 +25,7 @@ export function WeatherHudBlock({ label, icao, metar }: { label: string; icao: s
         </span>
       </div>
       <div className="mb-2 rounded-[7px] bg-white/[0.03] px-2 py-1.5 font-mono text-[9px] leading-4 text-[#b9c4d3]">
-        {metar.loading && !metar.raw ? 'METAR LOADING' : metar.raw ?? metar.error ?? 'METAR PENDING'}
+        {metar.loading && !metar.raw ? copy.weather.metarLoading : metar.raw ?? metar.error ?? copy.weather.metarPending}
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         {highlights.map((item) => (

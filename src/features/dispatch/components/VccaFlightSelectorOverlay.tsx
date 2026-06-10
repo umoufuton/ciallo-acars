@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import type { DispatchFlightOption } from '@/stores/dispatch';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 import type { RouteApiRecord } from '@/features/dispatch/types';
 import {
   normalizeOperatorCode,
@@ -28,6 +29,7 @@ export function VccaFlightSelectorOverlay({
   onSelectRoute: (route: RouteApiRecord) => void;
   onClose: () => void;
 }) {
+  const { copy } = useI18n();
   const selectedOperator = normalizeOperatorCode(selectedFlight?.operator) || normalizeOperatorCode(selectedFlight?.callsign) || 'CCA';
   const operatorOptions = useMemo(() => Array.from(new Set(routes.map(routeOperatorCode))).sort(), [routes]);
   const [activeOperator, setActiveOperator] = useState(selectedOperator);
@@ -59,17 +61,17 @@ export function VccaFlightSelectorOverlay({
       <div className="border-b border-white/[0.07] px-3.5 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">vCCA Flight</div>
-            <div className="mt-1 text-[13px] font-medium text-white">选择虚航航班号</div>
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{copy.dispatch.vccaFlight.title}</div>
+            <div className="mt-1 text-[13px] font-medium text-white">{copy.dispatch.vccaFlight.description}</div>
           </div>
           <button type="button" onClick={onClose} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
-            Close
+            {copy.common.actions.close}
           </button>
         </div>
       </div>
       <div className="grid min-h-[340px] grid-cols-[104px_minmax(0,1fr)]">
         <div className="border-r border-white/[0.07] bg-black/20 p-2">
-          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Airline</div>
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{copy.dispatch.vccaFlight.airline}</div>
           <div className="space-y-1">
             {visibleOperators.map((operator) => {
               const count = routes.filter((route) => routeOperatorCode(route) === operator).length;
@@ -97,11 +99,11 @@ export function VccaFlightSelectorOverlay({
               value={query}
               onChange={(event) => setQuery(event.target.value.toUpperCase())}
               className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
-              placeholder="搜索航班号 / 航线"
+              placeholder={copy.dispatch.vccaFlight.searchPlaceholder}
             />
           </label>
           <div className="mt-2.5 max-h-[280px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {routeOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">当前虚航下没有匹配航班。</div> : null}
+            {routeOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.dispatch.vccaFlight.noMatch}</div> : null}
             {routeOptions.map((route) => {
               const callsign = routeCallsign(route);
               const commercialNumber = routeFlightNumber(route);
@@ -126,7 +128,7 @@ export function VccaFlightSelectorOverlay({
                       {normalizeIcao(route.departure_airport_code)} → {normalizeIcao(route.arrival_airport_code)}
                     </span>
                   </span>
-                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">Select</span>
+                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{copy.common.actions.select}</span>
                 </button>
               );
             })}

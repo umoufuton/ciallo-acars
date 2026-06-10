@@ -128,6 +128,19 @@ pub struct FixResult {
     cycle: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct LandingAirportCandidate {
+    pub icao: String,
+    pub name: Option<String>,
+    pub distance_nm: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LandingAirportResolution {
+    pub planned_airport: Option<LandingAirportCandidate>,
+    pub nearest_airport: Option<LandingAirportCandidate>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedRoutePoint {
@@ -871,6 +884,210 @@ pub fn navdata_search_fix(
     }
 
     Ok(results)
+}
+
+pub fn navdata_resolve_landing_airport(
+    app_handle: &tauri::AppHandle,
+    planned_arrival_icao: &str,
+    landing_lat: f64,
+    landing_lon: f64,
+    nearest_search_radius_nm: f64,
+) -> Result<LandingAirportResolution, String> {
+    if !landing_lat.is_finite()
+        || !landing_lon.is_finite()
+        || !nearest_search_radius_nm.is_finite()
+        || nearest_search_radius_nm <= 0.0
+    {
+        return Ok(LandingAirportResolution {
+            planned_airport: None,
+            nearest_airport: None,
+        });
+    }
+
+    let db_path = navdata_db_path(app_handle)?;
+    if !db_path.exists() {
+        return Ok(LandingAirportResolution {
+            planned_airport: None,
+            nearest_airport: None,
+        });
+    }
+
+    let conn = open_navdata_connection(&db_path)?;
+    ensure_schema(&conn).map_err(|err| format!("Failed to verify navdata schema: {err}"))?;
+
+    let planned_icao = normalize_route_token(planned_arrival_icao);
+    let planned_airport = if planned_icao.is_empty() {
+        None
+    } else {
+        landing_airport_by_icao(&conn, &planned_icao, landing_lat, landing_lon)?
+    };
+    let nearest_airport = nearest_landing_airport(
+        &conn,
+        landing_lat,
+        landing_lon,
+        nearest_search_radius_nm,
+        planned_airport
+            .as_ref()
+            .map(|airport| airport.icao.as_str()),
+    )?;
+
+    Ok(LandingAirportResolution {
+        planned_airport,
+        nearest_airport,
+    })
+}
+
+fn landing_airport_by_icao(
+    conn: &Connection,
+    icao: &str,
+    landing_lat: f64,
+    landing_lon: f64,
+) -> Result<Option<LandingAirportCandidate>, String> {
+    conn.query_row(
+        "SELECT icao, name, lat, lon FROM airports WHERE icao = ?1",
+        params![icao],
+        |row| {
+            let lat = row.get::<_, f64>(2)?;
+            let lon = row.get::<_, f64>(3)?;
+            Ok(LandingAirportCandidate {
+                icao: row.get(0)?,
+                name: row.get(1)?,
+                distance_nm: haversine_nm(landing_lat, landing_lon, lat, lon),
+            })
+        },
+    )
+    .optional()
+    .map_err(|err| format!("Failed to lookup landing destination airport {icao}: {err}"))
+}
+
+fn nearest_landing_airport(
+    conn: &Connection,
+    landing_lat: f64,
+    landing_lon: f64,
+    radius_nm: f64,
+    exclude_icao: Option<&str>,
+) -> Result<Option<LandingAirportCandidate>, String> {
+    let bounds = landing_airport_search_bounds(landing_lat, landing_lon, radius_nm);
+    let mut candidates = Vec::new();
+
+    let mut push_rows = |sql: &str, values: &[f64]| -> Result<(), String> {
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|err| format!("Failed to prepare nearest landing airport query: {err}"))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                let lat = row.get::<_, f64>(2)?;
+                let lon = row.get::<_, f64>(3)?;
+                Ok(LandingAirportCandidate {
+                    icao: row.get(0)?,
+                    name: row.get(1)?,
+                    distance_nm: haversine_nm(landing_lat, landing_lon, lat, lon),
+                })
+            })
+            .map_err(|err| format!("Failed to query nearest landing airports: {err}"))?;
+
+        for row in rows {
+            let candidate =
+                row.map_err(|err| format!("Failed to read nearest landing airport row: {err}"))?;
+            if exclude_icao.is_some_and(|icao| candidate.icao.eq_ignore_ascii_case(icao)) {
+                continue;
+            }
+            if candidate.distance_nm <= radius_nm {
+                candidates.push(candidate);
+            }
+        }
+
+        Ok(())
+    };
+
+    match bounds.lon {
+        LandingLongitudeBounds::All => {
+            push_rows(
+                "SELECT icao, name, lat, lon FROM airports WHERE lat BETWEEN ?1 AND ?2",
+                &[bounds.min_lat, bounds.max_lat],
+            )?;
+        }
+        LandingLongitudeBounds::Range { min_lon, max_lon } => {
+            push_rows(
+                "SELECT icao, name, lat, lon FROM airports WHERE lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4",
+                &[bounds.min_lat, bounds.max_lat, min_lon, max_lon],
+            )?;
+        }
+        LandingLongitudeBounds::Wrapped {
+            west_min_lon,
+            east_max_lon,
+        } => {
+            push_rows(
+                "SELECT icao, name, lat, lon FROM airports WHERE lat BETWEEN ?1 AND ?2 AND (lon >= ?3 OR lon <= ?4)",
+                &[bounds.min_lat, bounds.max_lat, west_min_lon, east_max_lon],
+            )?;
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.distance_nm
+            .partial_cmp(&b.distance_nm)
+            .unwrap_or(Ordering::Equal)
+    });
+    Ok(candidates.into_iter().next())
+}
+
+struct LandingAirportSearchBounds {
+    min_lat: f64,
+    max_lat: f64,
+    lon: LandingLongitudeBounds,
+}
+
+enum LandingLongitudeBounds {
+    All,
+    Range {
+        min_lon: f64,
+        max_lon: f64,
+    },
+    Wrapped {
+        west_min_lon: f64,
+        east_max_lon: f64,
+    },
+}
+
+fn landing_airport_search_bounds(
+    landing_lat: f64,
+    landing_lon: f64,
+    radius_nm: f64,
+) -> LandingAirportSearchBounds {
+    let lat_delta = radius_nm / 60.0;
+    let min_lat = (landing_lat - lat_delta).max(-90.0);
+    let max_lat = (landing_lat + lat_delta).min(90.0);
+    let cos_lat = landing_lat.to_radians().cos().abs().max(0.01);
+    let lon_delta = (radius_nm / (60.0 * cos_lat)).min(180.0);
+
+    let lon = if lon_delta >= 180.0 {
+        LandingLongitudeBounds::All
+    } else {
+        let mut min_lon = landing_lon - lon_delta;
+        let mut max_lon = landing_lon + lon_delta;
+        if min_lon < -180.0 {
+            min_lon += 360.0;
+            LandingLongitudeBounds::Wrapped {
+                west_min_lon: min_lon,
+                east_max_lon: max_lon,
+            }
+        } else if max_lon > 180.0 {
+            max_lon -= 360.0;
+            LandingLongitudeBounds::Wrapped {
+                west_min_lon: min_lon,
+                east_max_lon: max_lon,
+            }
+        } else {
+            LandingLongitudeBounds::Range { min_lon, max_lon }
+        }
+    };
+
+    LandingAirportSearchBounds {
+        min_lat,
+        max_lat,
+        lon,
+    }
 }
 
 #[tauri::command]
@@ -4017,6 +4234,7 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
           source TEXT,
           cycle TEXT
         );
+        CREATE INDEX IF NOT EXISTS idx_airports_lat_lon ON airports(lat, lon);
 
         CREATE TABLE IF NOT EXISTS waypoints (
           id INTEGER PRIMARY KEY,
@@ -6376,5 +6594,33 @@ mod tests {
         assert!(parse_route_coordinate_point("9160N02000W").is_none());
         assert!(parse_route_coordinate_point("5530N18100W").is_none());
         assert!(parse_route_coordinate_point("ABC123").is_none());
+    }
+
+    #[test]
+    fn nearest_landing_airport_excludes_planned_destination() {
+        let conn = Connection::open_in_memory().expect("in-memory navdata");
+        ensure_schema(&conn).expect("schema");
+
+        conn.execute(
+            "INSERT INTO airports (icao, name, lat, lon, source) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["ZSPD", "Shanghai Pudong", 31.143, 121.805, "test"],
+        )
+        .expect("insert planned");
+        conn.execute(
+            "INSERT INTO airports (icao, name, lat, lon, source) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["ZSNJ", "Nanjing Lukou", 31.742, 118.862, "test"],
+        )
+        .expect("insert alternate");
+
+        let planned = landing_airport_by_icao(&conn, "ZSPD", 31.742, 118.862)
+            .expect("planned lookup")
+            .expect("planned airport");
+        assert!(planned.distance_nm > 5.0);
+
+        let nearest = nearest_landing_airport(&conn, 31.742, 118.862, 15.0, Some("ZSPD"))
+            .expect("nearest lookup")
+            .expect("nearest airport");
+        assert_eq!(nearest.icao, "ZSNJ");
+        assert!(nearest.distance_nm < 0.1);
     }
 }

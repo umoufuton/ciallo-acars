@@ -18,6 +18,7 @@ import type {
   AirlineAircraftApiResponse,
   RouteFleetTypesApiResponse,
 } from '@/features/dispatch/types';
+import { formatCopy, useI18n } from '@/i18n';
 
 export type AccountAircraftItem = {
   id: number;
@@ -182,6 +183,7 @@ export function AircraftSelectorOverlay({
   onSelectVcca?: (aircraft: AirlineAircraftItem) => void;
   onClose: () => void;
 }) {
+  const { copy } = useI18n();
   const token = useAuthStore((state) => state.token);
   const [createOpen, setCreateOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -207,7 +209,7 @@ export function AircraftSelectorOverlay({
   const loadAccountAircraft = useCallback(async (search = query) => {
     if (!token) {
       setAccountAircraft([]);
-      setAccountError('请先登录后选择个人飞机');
+      setAccountError(copy.dispatch.aircraftSelector.loginRequired);
       return;
     }
     setAccountLoading(true);
@@ -216,11 +218,11 @@ export function AircraftSelectorOverlay({
       const payload = await listAccountAircraft(token, search);
       setAccountAircraft(normalizeAccountAircraftPayload(payload));
     } catch (error) {
-      setAccountError(error instanceof Error ? error.message : '个人飞机加载失败');
+      setAccountError(error instanceof Error ? error.message : copy.dispatch.aircraftSelector.personalLoadFailed);
     } finally {
       setAccountLoading(false);
     }
-  }, [query, token]);
+  }, [copy.dispatch.aircraftSelector.loginRequired, copy.dispatch.aircraftSelector.personalLoadFailed, query, token]);
 
   useEffect(() => {
     if (!open || mode !== 'personal') return;
@@ -267,7 +269,7 @@ export function AircraftSelectorOverlay({
         }
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') return;
-        setAirlineError(error instanceof Error ? error.message : '虚航机队加载失败');
+        setAirlineError(error instanceof Error ? error.message : copy.dispatch.aircraftSelector.fleetLoadFailed);
       } finally {
         setAirlineLoading(false);
       }
@@ -276,7 +278,7 @@ export function AircraftSelectorOverlay({
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [createOpen, importQuery, mode, open, selectedVccaType, vccaOperatorKey, vccaRouteKey]);
+  }, [copy.dispatch.aircraftSelector.fleetLoadFailed, createOpen, importQuery, mode, open, selectedVccaType, vccaOperatorKey, vccaRouteKey]);
 
   useEffect(() => {
     if (!open || mode !== 'vcca') return;
@@ -306,14 +308,14 @@ export function AircraftSelectorOverlay({
         if (error instanceof Error && error.name === 'AbortError') return;
         setVccaFleetTypes([]);
         setSelectedVccaType(null);
-        setAirlineError(error instanceof Error ? error.message : '机型列表加载失败');
+        setAirlineError(error instanceof Error ? error.message : copy.dispatch.aircraftSelector.typeListLoadFailed);
       } finally {
         setVccaFleetTypesLoading(false);
       }
     };
     void run();
     return () => controller.abort();
-  }, [mode, open, vccaOperatorKey, vccaRouteKey]);
+  }, [copy.dispatch.aircraftSelector.typeListLoadFailed, mode, open, vccaOperatorKey, vccaRouteKey]);
 
   const resetCreateFlow = useCallback(() => {
     setCreateOpen(false);
@@ -357,7 +359,7 @@ export function AircraftSelectorOverlay({
         await loadAccountAircraft('');
       }
     } catch (error) {
-      setManualError(error instanceof Error ? error.message : '创建飞机失败');
+      setManualError(error instanceof Error ? error.message : copy.dispatch.aircraftSelector.createFailed);
     } finally {
       setManualSaving(false);
     }
@@ -374,7 +376,7 @@ export function AircraftSelectorOverlay({
           ? { aircraft_id: internalAircraftId, source_airline_id: 265 }
           : null;
     if (!importBody) {
-      setImportError('这架飞机缺少可导入的源 ID');
+      setImportError(copy.dispatch.aircraftSelector.missingImportSource);
       return;
     }
     setImportingId(aircraft.id);
@@ -390,7 +392,7 @@ export function AircraftSelectorOverlay({
         await loadAccountAircraft('');
       }
     } catch (error) {
-      setImportError(error instanceof Error ? error.message : '导入飞机失败');
+      setImportError(error instanceof Error ? error.message : copy.dispatch.aircraftSelector.importFailed);
       await loadAccountAircraft('');
     } finally {
       setImportingId(null);
@@ -403,20 +405,20 @@ export function AircraftSelectorOverlay({
         <div className="border-b border-white/[0.07] px-3.5 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">vCCA Fleet</div>
-              <div className="mt-1 text-[13px] font-medium text-white">选择机型与执飞飞机</div>
+              <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{copy.dispatch.aircraftSelector.title}</div>
+              <div className="mt-1 text-[13px] font-medium text-white">{copy.dispatch.aircraftSelector.description}</div>
             </div>
             <button type="button" onClick={closeSelector} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
-              Close
+              {copy.common.actions.close}
             </button>
           </div>
         </div>
         <div className="grid min-h-[382px] grid-cols-[132px_minmax(0,1fr)]">
           <div className="border-r border-white/[0.07] bg-black/20 p-2">
-            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Aircraft Type</div>
+            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{copy.dispatch.aircraftSelector.aircraftType}</div>
             <div className="max-h-[330px] space-y-1 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-              {vccaFleetTypesLoading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">Loading...</div> : null}
-              {!vccaFleetTypesLoading && vccaFleetTypes.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">无可用机型</div> : null}
+              {vccaFleetTypesLoading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">{copy.common.loading}</div> : null}
+              {!vccaFleetTypesLoading && vccaFleetTypes.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">{copy.dispatch.aircraftSelector.noAircraftTypes}</div> : null}
               {!vccaFleetTypesLoading
                 ? vccaFleetTypes.map((type) => (
                     <button
@@ -433,7 +435,7 @@ export function AircraftSelectorOverlay({
                     >
                       <span className="min-w-0">
                         <span className="block truncate font-mono text-[10px]">{type.typeCode}</span>
-                        <span className="mt-0.5 block truncate text-[8px] text-[#69707d]">{type.fleetName ?? 'vCCA fleet'}</span>
+                        <span className="mt-0.5 block truncate text-[8px] text-[#69707d]">{type.fleetName ?? copy.dispatch.aircraftSelector.fleetNameFallback}</span>
                       </span>
                       <span className="font-mono text-[8px] text-[#69707d]">{type.sourceFleetIds.length}</span>
                     </button>
@@ -448,18 +450,22 @@ export function AircraftSelectorOverlay({
                 value={importQuery}
                 onChange={(event) => setImportQuery(event.target.value.toUpperCase())}
                 className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
-                placeholder={selectedVccaType ? `搜索 ${selectedVccaType} 注册号 / SELCAL` : '先选择机型'}
+                placeholder={
+                  selectedVccaType
+                    ? formatCopy(copy.dispatch.aircraftSelector.searchVccaPlaceholder, { type: selectedVccaType })
+                    : copy.dispatch.aircraftSelector.selectTypeFirstPlaceholder
+                }
                 disabled={!selectedVccaType}
               />
             </label>
             <div className="mt-2 rounded-[7px] border border-[#FF6363]/12 bg-[#FF6363]/[0.035] px-2.5 py-2 text-[9px] leading-3 text-[#aab3c2]">
-              先选机型，再加载该机型下的可用飞机。选择后不会导入到个人资产库。
+              {copy.dispatch.aircraftSelector.loadHint}
             </div>
             <div className="mt-2.5 max-h-[286px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-              {airlineLoading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">正在加载 {selectedVccaType ?? ''} 飞机...</div> : null}
+              {airlineLoading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{formatCopy(copy.dispatch.aircraftSelector.loadingAircraft, { type: selectedVccaType ?? '' })}</div> : null}
               {!airlineLoading && airlineError ? <div className="py-6 text-center text-[11px] text-rose-200/80">{airlineError}</div> : null}
-              {!airlineLoading && !airlineError && !selectedVccaType ? <div className="py-10 text-center text-[11px] text-[#7f8794]">请选择一个机型。</div> : null}
-              {!airlineLoading && !airlineError && selectedVccaType && airlineAircraft.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">该机型下没有可用飞机。</div> : null}
+              {!airlineLoading && !airlineError && !selectedVccaType ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.dispatch.aircraftSelector.chooseTypeFirst}</div> : null}
+              {!airlineLoading && !airlineError && selectedVccaType && airlineAircraft.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.dispatch.aircraftSelector.emptyForType}</div> : null}
               {!airlineLoading && !airlineError
                 ? airlineAircraft.map((aircraft) => (
                     <button
@@ -481,7 +487,7 @@ export function AircraftSelectorOverlay({
                         <span className="block truncate font-mono text-[11px] text-white">{aircraft.registration}</span>
                         <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">{aircraft.fleetTypeCode ?? 'TYPE --'} · {aircraft.name}</span>
                       </span>
-                      <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">Select</span>
+                      <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{copy.common.actions.select}</span>
                     </button>
                   ))
                 : null}
@@ -497,17 +503,17 @@ export function AircraftSelectorOverlay({
       <div className="border-b border-white/[0.07] px-3.5 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">Aircraft Asset</div>
-            <div className="mt-1 text-[13px] font-medium text-white">{createOpen ? '快速创建飞机' : '选择飞机'}</div>
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{copy.dispatch.aircraftSelector.aircraftAsset}</div>
+            <div className="mt-1 text-[13px] font-medium text-white">{createOpen ? copy.dispatch.aircraftSelector.createTitle : copy.dispatch.aircraftSelector.selectTitle}</div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {createOpen ? (
               <button type="button" onClick={() => setCreateOpen(false)} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
-                Back
+                {copy.common.actions.back}
               </button>
             ) : null}
             <button type="button" onClick={closeSelector} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
-              Close
+              {copy.common.actions.close}
             </button>
           </div>
         </div>
@@ -521,20 +527,20 @@ export function AircraftSelectorOverlay({
               value={query}
               onChange={(event) => setQuery(event.target.value.toUpperCase())}
               className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
-              placeholder="搜索注册号 / 机型"
+              placeholder={copy.dispatch.aircraftSelector.searchAssetPlaceholder}
             />
           </label>
 
           <div className="mt-2.5 max-h-[192px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {accountLoading ? <div className="py-8 text-center text-[11px] text-[#7f8794]">正在加载个人飞机...</div> : null}
+            {accountLoading ? <div className="py-8 text-center text-[11px] text-[#7f8794]">{copy.dispatch.aircraftSelector.loadingPersonalAircraft}</div> : null}
             {!accountLoading && accountError ? <div className="py-8 text-center text-[11px] text-rose-200/80">{accountError}</div> : null}
             {!accountLoading && !accountError && accountAircraft.length === 0 ? (
               <div className="py-8 text-center text-[11px] text-[#7f8794]">
-                还没有个人飞机，可以
+                {copy.dispatch.aircraftSelector.noPersonalAircraftPrefix}
                 <button type="button" onClick={() => setCreateOpen(true)} className="mx-1 text-rose-100 underline decoration-[#FF6363]/45 underline-offset-4 hover:text-white">
-                  快速创建
+                  {copy.dispatch.aircraftSelector.quickCreateLink}
                 </button>
-                。
+                {copy.dispatch.aircraftSelector.noPersonalAircraftSuffix}
               </div>
             ) : null}
             {!accountLoading && !accountError
@@ -557,46 +563,46 @@ export function AircraftSelectorOverlay({
                       <span className="block truncate font-mono text-[11px] text-white">{aircraft.registration}</span>
                       <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">{aircraft.aircraftTypeIcao}{aircraft.nickname ? ` · ${aircraft.nickname}` : ''}</span>
                     </span>
-                    <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{aircraft.sourceType === 'airline_import' ? 'Imported' : 'Manual'}</span>
+                    <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{aircraft.sourceType === 'airline_import' ? copy.dispatch.aircraftSelector.imported : copy.dispatch.aircraftSelector.manual}</span>
                   </button>
                 ))
               : null}
           </div>
           {accountAircraft.length > 0 ? (
             <button type="button" onClick={() => setCreateOpen(true)} className="mt-3 h-8 w-full rounded-[6px] border border-white/[0.08] bg-white/[0.025] font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] transition-colors hover:border-[#FF6363]/25 hover:bg-[#FF6363]/[0.06] hover:text-white">
-              Quick Create
+              {copy.dispatch.aircraftSelector.quickCreate}
             </button>
           ) : null}
         </div>
       ) : (
         <div className="p-3">
           <div className="rounded-[8px] border border-white/[0.08] bg-black/20 p-2.5">
-            <div className="font-mono text-[8px] uppercase tracking-[0.16em] text-[#7f8794]">Manual Aircraft</div>
+            <div className="font-mono text-[8px] uppercase tracking-[0.16em] text-[#7f8794]">{copy.dispatch.aircraftSelector.manualAircraft}</div>
             <div className="mt-2 grid grid-cols-[minmax(0,1fr)_84px_auto] gap-1.5">
               <input value={manualRegistration} onChange={(event) => setManualRegistration(event.target.value.toUpperCase())} className="h-8 min-w-0 rounded-[6px] border border-white/[0.08] bg-black/24 px-2 font-mono text-[10px] text-white outline-none focus:border-[#FF6363]/45" placeholder="B-308M" />
               <input value={manualType} onChange={(event) => setManualType(event.target.value.toUpperCase())} className="h-8 min-w-0 rounded-[6px] border border-white/[0.08] bg-black/24 px-2 font-mono text-[10px] text-white outline-none focus:border-[#FF6363]/45" placeholder="B738" />
               <button type="button" disabled={manualSaving || !manualRegistration.trim() || !manualType.trim()} onClick={() => void handleCreateManual()} className="h-8 rounded-[6px] border border-[#FF6363]/30 bg-[#FF6363]/10 px-2 font-mono text-[8px] uppercase tracking-[0.1em] text-rose-100 transition-colors hover:bg-[#FF6363]/16 disabled:cursor-not-allowed disabled:border-white/[0.06] disabled:bg-white/[0.02] disabled:text-[#565f6b]">
-                Create
+                {copy.common.actions.create}
               </button>
             </div>
             {manualError ? <div className="mt-2 text-[9px] text-rose-200/80">{manualError}</div> : null}
           </div>
 
-          <div className="mt-3 font-mono text-[8px] uppercase tracking-[0.16em] text-[#7f8794]">Or Import From Fleet</div>
+          <div className="mt-3 font-mono text-[8px] uppercase tracking-[0.16em] text-[#7f8794]">{copy.dispatch.aircraftSelector.importFromFleet}</div>
           <label className="grid h-8 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-[6px] border border-white/[0.08] bg-black/20 px-2.5">
             <Search className="h-3 w-3 text-[#7f8794]" />
             <input
               value={importQuery}
               onChange={(event) => setImportQuery(event.target.value.toUpperCase())}
               className="h-full min-w-0 bg-transparent font-mono text-[10px] text-white outline-none placeholder:text-[#565f6b]"
-              placeholder="搜索虚航注册号 / 机型 / SELCAL"
+              placeholder={copy.dispatch.aircraftSelector.searchFleetPlaceholder}
             />
           </label>
           <div className="mt-2.5 max-h-[300px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {airlineLoading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">正在加载虚航机队...</div> : null}
+            {airlineLoading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.dispatch.aircraftSelector.loadingFleet}</div> : null}
             {!airlineLoading && airlineError ? <div className="py-6 text-center text-[11px] text-rose-200/80">{airlineError}</div> : null}
             {!airlineLoading && !airlineError && importError ? <div className="rounded-[7px] border border-rose-300/18 bg-rose-300/[0.06] px-2.5 py-2 text-[10px] text-rose-100/85">{importError}</div> : null}
-            {!airlineLoading && !airlineError && airlineAircraft.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">没有匹配到虚航飞机。</div> : null}
+            {!airlineLoading && !airlineError && airlineAircraft.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.dispatch.aircraftSelector.noFleetMatch}</div> : null}
             {!airlineLoading && !airlineError
               ? airlineAircraft.map((aircraft) => {
                   const sourceKeys = [aircraft.id, aircraft.sourceAircraftId].filter((value): value is string => Boolean(value));
@@ -620,7 +626,7 @@ export function AircraftSelectorOverlay({
                         <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">{aircraft.fleetTypeCode ?? 'TYPE --'} · {aircraft.name}</span>
                       </span>
                       <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">
-                        {alreadyImported ? 'Imported' : importingId === aircraft.id ? 'Importing' : 'Import'}
+                        {alreadyImported ? copy.dispatch.aircraftSelector.imported : importingId === aircraft.id ? copy.dispatch.aircraftSelector.importing : copy.dispatch.aircraftSelector.import}
                       </span>
                     </button>
                   );

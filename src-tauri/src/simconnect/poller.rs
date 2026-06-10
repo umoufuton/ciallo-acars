@@ -1,8 +1,8 @@
 use crate::flight::tracker::FlightTracker;
 use crate::models::aircraft_data::AircraftData;
-use crate::models::flight_event::EventKind;
+use crate::models::flight_event::{EventKind, EventPayload, FlightEvent};
 use crate::models::flight_phase::FlightPhase;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::json;
 use simconnect::{DispatchResult, SimConnector};
@@ -72,9 +72,73 @@ const LANDING_HIGH_FREQUENCY_RA_FT: f64 = 500.0;
 const AIRCRAFT_DATA_STALE_TIMEOUT: Duration = Duration::from_secs(5);
 const AIRCRAFT_DATA_UI_EMIT_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_SIMCONNECT_MESSAGES_PER_TICK: usize = 256;
+const DIVERSION_DESTINATION_RADIUS_NM: f64 = 5.0;
+const DIVERSION_NEAREST_AIRPORT_RADIUS_NM: f64 = 15.0;
 
 fn normalize_simconnect_pitch_degrees(raw_pitch_degrees: f64) -> f64 {
     -raw_pitch_degrees
+}
+
+fn detect_diverted_landing(
+    app_handle: &AppHandle,
+    planned_arrival_icao: &str,
+    landing_lat: f64,
+    landing_lon: f64,
+    landed_at: DateTime<Utc>,
+) -> Result<Option<FlightEvent>, String> {
+    let resolution = crate::navdata::navdata_resolve_landing_airport(
+        app_handle,
+        planned_arrival_icao,
+        landing_lat,
+        landing_lon,
+        DIVERSION_NEAREST_AIRPORT_RADIUS_NM,
+    )?;
+
+    let Some(planned_airport) = resolution.planned_airport else {
+        return Ok(None);
+    };
+
+    if planned_airport.distance_nm <= DIVERSION_DESTINATION_RADIUS_NM {
+        return Ok(None);
+    }
+
+    let actual_airport = resolution.nearest_airport;
+    let (actual_icao, actual_name, actual_distance) = match actual_airport {
+        Some(airport) => (Some(airport.icao), airport.name, Some(airport.distance_nm)),
+        None => (None, None, None),
+    };
+
+    let planned_icao = planned_airport.icao.clone();
+    let description = match (&actual_icao, actual_distance) {
+        (Some(actual_icao), Some(distance)) => format!(
+            "Diverted from {planned_icao} to {actual_icao}: landing position was {:.1} nm from planned destination and {:.1} nm from the detected airport.",
+            planned_airport.distance_nm,
+            distance
+        ),
+        _ => format!(
+            "Diverted from {planned_icao}: landing position was {:.1} nm from planned destination; no airport was detected within {:.0} nm.",
+            planned_airport.distance_nm,
+            DIVERSION_NEAREST_AIRPORT_RADIUS_NM
+        ),
+    };
+
+    Ok(Some(FlightEvent::new(
+        EventKind::Diverted,
+        description,
+        landed_at,
+        EventPayload::Diverted {
+            planned_arrival_icao: planned_icao,
+            actual_arrival_icao: actual_icao,
+            actual_airport_name: actual_name,
+            distance_from_planned_nm: planned_airport.distance_nm,
+            distance_to_actual_nm: actual_distance,
+            landing_latitude: landing_lat,
+            landing_longitude: landing_lon,
+            destination_radius_nm: DIVERSION_DESTINATION_RADIUS_NM,
+            nearest_search_radius_nm: DIVERSION_NEAREST_AIRPORT_RADIUS_NM,
+            detection_source: "local_navdata_airports".to_string(),
+        },
+    )))
 }
 
 pub async fn run_simconnect_loop(
@@ -174,17 +238,25 @@ pub async fn run_simconnect_loop(
                                         timestamp,
                                     };
 
-                                    let (events, desired_high_frequency, tracker_phase, landed_notification) = {
+                                    let (
+                                        mut events,
+                                        desired_high_frequency,
+                                        tracker_phase,
+                                        landed_notification,
+                                        landed_diversion_probe,
+                                    ) = {
                                         let mut tracker = flight_tracker.lock();
                                         if let Some(ref mut t) = *tracker {
                                             let events = t.update(&aircraft_data);
                                             let desired_high_frequency = t.flight.phase == FlightPhase::Approaching
                                                 && aircraft_data.radio_altitude < LANDING_HIGH_FREQUENCY_RA_FT
                                                 && !aircraft_data.on_ground;
-                                            let landed_notification = events
+                                            let landed_event = events
                                                 .iter()
                                                 .find(|event| event.kind == EventKind::Landed)
-                                                .cloned()
+                                                .cloned();
+                                            let landed_notification = landed_event
+                                                .clone()
                                                 .map(|event| {
                                                     (
                                                         t.flight.arrival_icao.clone(),
@@ -192,9 +264,23 @@ pub async fn run_simconnect_loop(
                                                         event,
                                                     )
                                                 });
-                                            (events, desired_high_frequency, Some(t.flight.phase), landed_notification)
+                                            let landed_diversion_probe = landed_event.map(|event| {
+                                                (
+                                                    t.flight.arrival_icao.clone(),
+                                                    aircraft_data.latitude,
+                                                    aircraft_data.longitude,
+                                                    event.timestamp,
+                                                )
+                                            });
+                                            (
+                                                events,
+                                                desired_high_frequency,
+                                                Some(t.flight.phase),
+                                                landed_notification,
+                                                landed_diversion_probe,
+                                            )
                                         } else {
-                                            (vec![], false, None, None)
+                                            (vec![], false, None, None, None)
                                         }
                                     };
 
@@ -219,6 +305,41 @@ pub async fn run_simconnect_loop(
                                                 }),
                                             );
                                             let _ = app_handle.emit("simconnect-sampling-mode", label);
+                                        }
+                                    }
+
+                                    if let Some((planned_arrival_icao, landing_lat, landing_lon, landed_at)) =
+                                        landed_diversion_probe
+                                    {
+                                        match detect_diverted_landing(
+                                            &app_handle,
+                                            &planned_arrival_icao,
+                                            landing_lat,
+                                            landing_lon,
+                                            landed_at,
+                                        ) {
+                                            Ok(Some(diverted_event)) => {
+                                                {
+                                                    let mut tracker = flight_tracker.lock();
+                                                    if let Some(ref mut t) = *tracker {
+                                                        t.record_event(diverted_event.clone());
+                                                    }
+                                                }
+                                                events.push(diverted_event);
+                                            }
+                                            Ok(None) => {}
+                                            Err(err) => {
+                                                write_simconnect_diagnostic(
+                                                    &diagnostic_log_path,
+                                                    "diversion_detection_failed",
+                                                    json!({
+                                                        "message": err,
+                                                        "planned_arrival_icao": planned_arrival_icao,
+                                                        "landing_lat": landing_lat,
+                                                        "landing_lon": landing_lon,
+                                                    }),
+                                                );
+                                            }
                                         }
                                     }
 

@@ -309,8 +309,8 @@ impl PhaseDetector {
         };
 
         let altitude_drop = max_altitude - data.altitude;
-        let close_to_planned_cruise =
-            max_altitude >= self.planned_cruise_altitude - CLIMBING_DESCENT_FALLBACK_PLANNED_MARGIN_FT;
+        let close_to_planned_cruise = max_altitude
+            >= self.planned_cruise_altitude - CLIMBING_DESCENT_FALLBACK_PLANNED_MARGIN_FT;
         let descending = !data.on_ground
             && (max_altitude >= CLIMBING_DESCENT_FALLBACK_MIN_TOP_ALT_FT
                 || close_to_planned_cruise)
@@ -455,8 +455,7 @@ mod tests {
         let mut detector = climbing_detector();
         detector.climbing_max_altitude = Some(12_000.0);
         detector.climbing_descent_candidate_since = Some(
-            Instant::now()
-                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 10),
+            Instant::now() - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 10),
         );
 
         let data = aircraft_data(11_100.0, 11_000.0, -800.0);
@@ -474,8 +473,7 @@ mod tests {
         assert!(detector.climbing_descent_candidate_since.is_some());
 
         detector.climbing_descent_candidate_since = Some(
-            Instant::now()
-                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
+            Instant::now() - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
         );
         assert_eq!(detector.next_phase(&data), FlightPhase::Descending);
     }
@@ -486,8 +484,7 @@ mod tests {
         detector.current_phase = FlightPhase::Climbing;
         detector.climbing_max_altitude = Some(5_500.0);
         detector.climbing_descent_candidate_since = Some(
-            Instant::now()
-                - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
+            Instant::now() - Duration::from_secs(CLIMBING_DESCENT_FALLBACK_CONFIRM_SECONDS + 1),
         );
 
         let data = aircraft_data(3_900.0, 3_800.0, -800.0);

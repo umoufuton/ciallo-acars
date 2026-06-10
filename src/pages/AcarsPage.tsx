@@ -14,15 +14,21 @@ import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/featur
 import type { AirportMapPoint } from '@/features/maps/types';
 import { fetchMetarByIcao } from '@/features/weather/api';
 import { extractWeatherSummary, type MetarHighlight } from '@/features/weather/lib/metarParser';
-import { triggerPirepScoring, uploadPirepWithFallback } from '@/features/pireps/api';
 import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
-import { savePendingPirepUpload, type PendingPirepUploadInput } from '@/features/pireps/pendingUploads';
+import {
+  savePendingPirepUpload,
+  uploadPendingPirepUpload,
+  type PendingPirepUpload,
+  type PendingPirepUploadInput,
+} from '@/features/pireps/pendingUploads';
+import { pilotHubDetailPath, rememberPilotHubFocus } from '@/features/pireps/pilotHubFocus';
 import { apiRequest, ApiError } from '@/lib/api';
 import { useDispatchStore, type DispatchedFlight } from '@/stores/dispatch';
 import { useFlightStore, type FlightEvent, type FlightData, type PositionReport } from '@/stores/flight';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
+import { useI18n } from '@/i18n';
 import { useNavigate } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -30,7 +36,6 @@ import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
 import type { ConnectionStatus } from '@/types/aircraft';
 
-const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
 
 function idempotencyPart(value: string | number | null | undefined) {
@@ -59,13 +64,6 @@ function pendingPirepUploadFromFlight(params: {
       dispatchId: dispatch?.dispatchId ?? null,
     },
   };
-}
-
-function shouldSavePendingPirepUpload(error: unknown) {
-  if (error instanceof ApiError) {
-    return error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500;
-  }
-  return error instanceof Error;
 }
 
 function readAcarsSummaryState(flightId: string | null | undefined) {
@@ -123,20 +121,24 @@ function formatTime(iso: string, useUtc: boolean) {
 }
 
 function EmptyState() {
+  const { copy } = useI18n();
+
   return (
     <div className="flex h-full items-center justify-center rounded-[10px] bg-[#161616] shadow-[0_14px_28px_rgba(0,0,0,0.22),inset_0_0_0_1px_rgba(255,255,255,0.05)]">
       <div className="text-center">
         <pre className="font-mono text-[13px] leading-5 text-[#6e6e6e]">{`  ( -_-)
  /(     )\\
   _| |_`}</pre>
-        <p className="mt-4 text-[13px] text-[#e5e7eb]">还没有进入 ACARS 会话</p>
-        <p className="mt-2 text-[12px] text-[#8b93a1]">先回到主页完成签派，并通过“立即执飞”进入标准 ACARS 工作区。</p>
+        <p className="mt-4 text-[13px] text-[#e5e7eb]">{copy.acars.noSessionTitle}</p>
+        <p className="mt-2 text-[12px] text-[#8b93a1]">{copy.acars.noSessionDescription}</p>
       </div>
     </div>
   );
 }
 
 function WaitingState() {
+  const { copy } = useI18n();
+
   return (
     <div className="codex-pop-in pointer-events-auto flex h-full items-center justify-center">
       <div className="relative w-full overflow-hidden rounded-[12px] border border-white/[0.08] bg-black/45 p-4 shadow-[0_16px_36px_rgba(0,0,0,0.38),inset_0_0_0_1px_rgba(255,255,255,0.06)] backdrop-blur-xl">
@@ -148,14 +150,14 @@ function WaitingState() {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-3">
-              <div className="text-[9px] uppercase tracking-[0.2em] text-[#7d8795]">ACARS DATA LINK</div>
+              <div className="text-[9px] uppercase tracking-[0.2em] text-[#7d8795]">{copy.acars.dataLink}</div>
               <span className="rounded-full border border-amber-200/16 bg-amber-200/8 px-2 py-0.5 font-mono text-[9px] text-amber-100/80">
-                STANDBY
+                {copy.acars.standby}
               </span>
             </div>
-            <div className="mt-2 font-mono text-[12px] text-[#e5e7eb]">等待游戏开始传递飞行数据</div>
+            <div className="mt-2 font-mono text-[12px] text-[#e5e7eb]">{copy.acars.waitingSimData}</div>
             <div className="mt-1 text-[11px] leading-5 text-[#95a0b0]">
-              SimConnect 已进入监听状态，ACARS 正在等待实时飞机状态与飞行事件。
+              {copy.acars.waitingSimDataDescription}
             </div>
             <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.06]">
               <div className="h-full w-1/3 animate-[codex-float-layer-sheen_1.8s_linear_infinite] rounded-full bg-cyan-200/35" />
@@ -231,6 +233,7 @@ function TerminalPanel({
   onToggleUtcTime: () => void;
   className?: string;
 }) {
+  const { copy, format } = useI18n();
   const logRef = useRef<HTMLDivElement | null>(null);
   const [collapsed, setCollapsed] = useState(true);
   const reversedEvents = useMemo(() => [...events].reverse(), [events]);
@@ -261,8 +264,8 @@ function TerminalPanel({
         <div className="flex items-center gap-2">
           <SquareTerminal className="h-3.5 w-3.5 text-[#888888]" />
           <div>
-            <div className="text-[12px] font-medium text-[#e5e7eb]">Flight Event Stream</div>
-            <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Newest first</div>
+            <div className="text-[12px] font-medium text-[#e5e7eb]">{copy.acars.eventStream}</div>
+            <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.acars.newestFirst}</div>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -272,7 +275,7 @@ function TerminalPanel({
           >
             {useUtcTime ? 'UTC' : 'LOCAL'}
           </button>
-          <div className="font-mono text-[11px] text-[#666666]">{events.length} entries</div>
+          <div className="font-mono text-[11px] text-[#666666]">{events.length} {copy.acars.entries}</div>
           <button
             onClick={() => setCollapsed((value) => !value)}
             className="rounded-[7px] border border-white/[0.08] bg-white/[0.02] px-2 py-0.5 text-[10px] text-[#aeb6c2] hover:bg-white/[0.05]"
@@ -280,12 +283,12 @@ function TerminalPanel({
             {collapsed ? (
               <span className="flex items-center gap-1">
                 <ChevronUp className="h-3 w-3" />
-                展开
+                {copy.acars.expand}
               </span>
             ) : (
               <span className="flex items-center gap-1">
                 <ChevronDown className="h-3 w-3" />
-                收起
+                {copy.acars.collapse}
               </span>
             )}
           </button>
@@ -303,19 +306,19 @@ function TerminalPanel({
             )}
           >
             {autoUploadCancelled
-              ? '已取消自动上传，当前报告仅本地保留。'
+              ? copy.acars.overlays.autoUploadHeld
               : uploadingPirep
-                ? '正在自动上传 PIREP...'
+                ? copy.acars.overlays.autoUploading
                 : autoUploadCountdown >= 0
-                  ? `将于 ${autoUploadCountdown}s 后自动上传 PIREP 并跳转到报告页。`
-                  : '自动上传已触发，正在等待结果...'}
+                  ? format(copy.acars.overlays.autoUploadCountdown, { seconds: autoUploadCountdown })
+                  : copy.acars.overlays.autoUploadWaiting}
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button
               onClick={() => {}}
               className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8cfd9] hover:bg-white/[0.06]"
             >
-              暂不上传
+              {copy.acars.deferUpload}
             </button>
           ) : null}
         </div>
@@ -327,7 +330,7 @@ function TerminalPanel({
             <div className="flex items-center gap-2.5 rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-2">
               <div className="flex shrink-0 items-center gap-1.5 rounded-[6px] border border-cyan-300/25 bg-cyan-300/10 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-cyan-100/90">
                 <span className="inline-flex h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" />
-                Live
+                {copy.acars.live}
               </div>
               <span className="shrink-0 font-mono text-[10px] text-[#9aa4b5]">
                 {formatTime(latestEvent.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
@@ -348,13 +351,13 @@ function TerminalPanel({
               >
                 <span className="flex items-center gap-1">
                   <ChevronUp className="h-3 w-3" />
-                  Expand
+                  {copy.acars.expand}
                 </span>
               </button>
             </div>
           ) : (
             <div className="flex h-full items-center justify-center rounded-[8px] border border-white/[0.08] bg-white/[0.03] text-[11px] text-[#8f98a6]">
-              暂无日志
+              {copy.acars.noLogs}
             </div>
           )}
         </div>
@@ -366,8 +369,8 @@ function TerminalPanel({
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.03] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
                 <Radio className="h-4 w-4 text-[#666666]" />
               </div>
-              <p className="mt-3 text-[12px] text-[#b6bdc8]">等待新的飞行事件</p>
-              <p className="mt-1 text-[11px] text-[#6b7280]">游戏一旦开始传递事件，时间轴会从这里逐条写入。</p>
+              <p className="mt-3 text-[12px] text-[#b6bdc8]">{copy.acars.waitingEvents}</p>
+              <p className="mt-1 text-[11px] text-[#6b7280]">{copy.acars.waitingEventsDescription}</p>
             </div>
           </div>
         ) : (
@@ -419,28 +422,29 @@ function WeatherPanel({
   departureRunway?: string;
   arrivalRunway?: string;
 }) {
+  const { copy, locale } = useI18n();
   const departureHighlights = extractWeatherSummary(metar.departure, departureRunway);
   const arrivalHighlights = extractWeatherSummary(metar.arrival, arrivalRunway);
 
   return (
     <DataPanel
-      title="Weather"
+      title={copy.dispatch.weather.title}
       action={
         <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#7f8794]">
           {metar.loading
-            ? 'UPDATING'
+            ? copy.weather.updating
             : metar.updatedAt
-              ? new Date(metar.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+              ? new Date(metar.updatedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
               : '--:--'}
         </span>
       }
       className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
     >
       <div className="space-y-2">
-        <WeatherSummaryBlock label="Departure" icao={departureIcao} items={departureHighlights} />
-        <WeatherSummaryBlock label="Arrival" icao={arrivalIcao} items={arrivalHighlights} />
+        <WeatherSummaryBlock label={copy.common.fields.departure} icao={departureIcao} items={departureHighlights} />
+        <WeatherSummaryBlock label={copy.common.fields.arrival} icao={arrivalIcao} items={arrivalHighlights} />
         {metar.error ? <div className="text-[9px] leading-3 text-rose-200/80">{metar.error}</div> : null}
-        <div className="text-[8px] leading-3 text-[#687284]">METAR 每 5 分钟自动更新一次。</div>
+        <div className="text-[8px] leading-3 text-[#687284]">{copy.acars.weatherAutoUpdate}</div>
       </div>
     </DataPanel>
   );
@@ -539,6 +543,7 @@ function TrackMap({
   onAbortFlight?: () => void;
   onFollowTrackStateChange?: (controller: { focus: () => void; following: boolean }) => void;
 }) {
+  const { copy } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapTilerContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
@@ -1227,7 +1232,7 @@ function TrackMap({
           )}
         >
           <Wind className="h-3 w-3" />
-          {windControlActive ? '高空风 ON' : '高空风 OFF'}
+          {windControlActive ? copy.map.windOn : copy.map.windOff}
         </button>
         {windControlActive ? (
           <>
@@ -1238,7 +1243,7 @@ function TrackMap({
               value={windOpacity}
               onChange={(event) => setWindOpacity(Number(event.target.value))}
               className="h-3 w-18 accent-teal-300"
-              title="高空风图层透明度"
+              title={copy.map.windOpacity}
             />
             <span className="font-mono text-[9px] text-[#9eb3cb]">{Math.round(windOpacity)}%</span>
           </>
@@ -1299,7 +1304,7 @@ function TrackMap({
               ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
               : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
           )}
-          title={followTrack ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
+          title={followTrack ? copy.acars.hud.autoFocusOn : copy.acars.hud.refocusTrack}
         >
           <LocateFixed className="h-3.5 w-3.5" />
         </button>
@@ -1310,7 +1315,7 @@ function TrackMap({
           onClick={onAbortFlight}
           className="absolute right-3 top-14 z-[1200] rounded-[8px] border border-rose-300/25 bg-rose-300/12 px-2 py-1 text-[10px] text-rose-100 backdrop-blur-sm transition-colors hover:bg-rose-300/18"
         >
-          终止本次航班
+          {copy.acars.terminateFlight}
         </button>
       ) : null}
       <div className="pointer-events-none absolute bottom-2 right-2 z-[1200] text-[10px] text-white/50">CARTO</div>
@@ -1556,7 +1561,7 @@ async function loadDebugMockReplay(token: string): Promise<DebugMockReplaySessio
       addon_name: null,
     },
     scheduled_off: summary.off_blocks_time || summary.departure_time || new Date().toISOString(),
-    actual_off: summary.departure_time || summary.off_blocks_time || null,
+    actual_off: summary.off_blocks_time || summary.departure_time || null,
     actual_on: null,
     actual_in: null,
   };
@@ -1590,6 +1595,7 @@ function JourneyProgressPanel({
   };
   className?: string;
 }) {
+  const { copy, locale } = useI18n();
   const safeProgress = progress == null ? 0 : Math.min(1, Math.max(0, progress));
   const progressLabel = progress == null ? '--' : `${Math.round(safeProgress * 100)}%`;
   const visualProgress = 0.03 + safeProgress * 0.94;
@@ -1599,7 +1605,7 @@ function JourneyProgressPanel({
     <section className={cn('pointer-events-auto codex-pop-in w-full px-1.5 py-1', className ?? 'max-w-[920px]')}>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
+          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">{copy.acars.journey.title}</div>
           <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[#e5e7eb] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
             <span>{departureIcao || '----'}</span>
             <span className="text-[#6f7784]">→</span>
@@ -1611,13 +1617,13 @@ function JourneyProgressPanel({
         </div>
         <div className="grid shrink-0 grid-cols-2 gap-2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
           <div>
-            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">Remaining</div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">{copy.acars.journey.remaining}</div>
             <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">
-              {remainingDistanceNm == null ? '--' : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString('zh-CN')} nm
+              {remainingDistanceNm == null ? copy.common.unavailable : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString(locale)} {copy.common.units.nm}
             </div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">ETE</div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">{copy.acars.journey.ete}</div>
             <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{formatDurationHm(remainingSeconds)}</div>
           </div>
         </div>
@@ -1672,6 +1678,7 @@ function FlightSummaryView({
   pilotName: string;
   useUtcTime: boolean;
 }) {
+  const { copy, locale } = useI18n();
   const trackPoints = flightData.position_reports ?? [];
   const airborneSeconds = computeAirborneSeconds(flightData.events ?? []);
   const blockSeconds = computeBlockSeconds(flightData.events ?? []);
@@ -1692,7 +1699,7 @@ function FlightSummaryView({
   const flightDate = new Date(flightData.actual_off ?? flightData.scheduled_off);
   const flightDateText = Number.isNaN(flightDate.getTime())
     ? '--'
-    : flightDate.toLocaleDateString('zh-CN', {
+    : flightDate.toLocaleDateString(locale, {
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -1702,7 +1709,7 @@ function FlightSummaryView({
     () =>
       trackPoints.map((point, index) => ({
         index,
-        time: new Date(point.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+        time: new Date(point.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
         altitude: Math.max(0, Math.round(Number(point.altitude) || 0)),
         groundSpeed: Math.max(0, Math.round(Number(point.ground_speed) || 0)),
       })),
@@ -1741,8 +1748,8 @@ function FlightSummaryView({
         <section className={cn('h-[44%] min-h-[250px]', REPORT_PANEL_CLASS)}>
           <div className="mb-2 flex items-center justify-between">
             <div>
-              <div className={REPORT_SECTION_LABEL_CLASS}>Flight Profile</div>
-              <div className="text-[11px] text-[#888888]">Altitude + Ground Speed</div>
+              <div className={REPORT_SECTION_LABEL_CLASS}>{copy.acars.flightProfile}</div>
+              <div className="text-[11px] text-[#888888]">{copy.acars.altitudeGroundSpeed}</div>
             </div>
           </div>
           <div className="h-[calc(100%-26px)]">
@@ -1771,64 +1778,64 @@ function FlightSummaryView({
 
       <div className="flex min-h-0 flex-col gap-3">
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Information</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.acars.information}</div>
           <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span>Pilot</span>
+              <span>{copy.common.fields.pilot}</span>
               <span className={REPORT_VALUE_CLASS}>{pilotName || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Flight</span>
+              <span>{copy.common.fields.flight}</span>
               <span className={REPORT_VALUE_CLASS}>{flightNumber}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Route</span>
+              <span>{copy.common.fields.route}</span>
               <span className={REPORT_VALUE_CLASS}>{departureIcao} → {arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Date</span>
+              <span>{copy.common.fields.date}</span>
               <span className={REPORT_VALUE_CLASS}>{flightDateText}</span>
             </div>
           </div>
         </section>
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Time</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.common.fields.time}</div>
           <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Airborne</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.acars.airborne}</div>
               <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(airborneSeconds)}</div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Block</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.acars.block}</div>
               <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(blockSeconds)}</div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Scheduled</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.acars.scheduled}</div>
               <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(scheduledSeconds)}</div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Total</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.acars.total}</div>
               <div className={cn('mt-1', REPORT_VALUE_CLASS)}>{formatDuration(totalSeconds)}</div>
             </div>
           </div>
         </section>
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Route</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.common.fields.route}</div>
           <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span>Departure</span>
+              <span>{copy.common.fields.departure}</span>
               <span className="text-right text-[#FEFEFE]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Arrival</span>
+              <span>{copy.common.fields.arrival}</span>
               <span className="text-right text-[#FEFEFE]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Callsign</span>
+              <span>{copy.common.fields.callsign}</span>
               <span className={REPORT_VALUE_CLASS}>{callsign}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Flight Number</span>
+              <span>{copy.common.fields.flightNo}</span>
               <span className={REPORT_VALUE_CLASS}>{flightNumber}</span>
             </div>
           </div>
@@ -1837,7 +1844,7 @@ function FlightSummaryView({
           </div>
         </section>
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Metar</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.acars.metar}</div>
           <div className="mt-2 grid gap-2 text-[10px] leading-4 text-[#c7ceda]">
             <div className={REPORT_CELL_CLASS}>
               <div className={cn('mb-1', REPORT_LABEL_CLASS)}>{departureIcao}</div>
@@ -1852,11 +1859,11 @@ function FlightSummaryView({
 
         <section className={REPORT_PANEL_CLASS}>
           <div className="flex items-center justify-between">
-            <div className={REPORT_SECTION_LABEL_CLASS}>Log</div>
-            <div className="font-mono text-[10px] text-[#888888]">{reportEvents.length} entries</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>{copy.acars.log}</div>
+            <div className="font-mono text-[10px] text-[#888888]">{reportEvents.length} {copy.acars.entries}</div>
           </div>
           {reportEvents.length === 0 ? (
-            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">暂无飞行日志。</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">{copy.acars.noFlightLog}</div>
           ) : (
             <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5">
               {reportEvents.map((event, index) => (
@@ -1881,6 +1888,7 @@ function FlightSummaryView({
 }
 
 export function AcarsPage() {
+  const { copy, format, locale } = useI18n();
   const navigate = useNavigate();
   const { dispatchedFlight, acarsActivated, clearDispatch, setCurrentAirportIcao } = useDispatchStore();
   const { status, aircraftData, error } = useSimConnectStore();
@@ -2188,6 +2196,7 @@ export function AcarsPage() {
     setUploadingPirep(true);
     setUploadMessage('');
     let pendingUpload: PendingPirepUploadInput | null = null;
+    let savedPendingUpload: PendingPirepUpload | null = null;
 
     try {
       const pirepPayload = buildVamsysPirepPayload({
@@ -2201,29 +2210,18 @@ export function AcarsPage() {
         dispatch: dispatchedFlight,
         payload: pirepPayload,
       });
+      savedPendingUpload = await savePendingPirepUpload(pendingUpload);
 
       const uploadToken = ((await useAuthStore.getState().ensureFreshToken()) ?? authToken ?? '').trim();
       if (!uploadToken) {
-        await savePendingPirepUpload(pendingUpload, 'not authenticated');
         setUploadMessage('未登录，飞行日志已保存为待提交；重新登录后会自动补传。');
         return;
       }
 
-      const response = await uploadPirepWithFallback(uploadToken, pirepPayload, {
-        idempotencyKey: pendingUpload.idempotencyKey,
-      });
+      const response = await uploadPendingPirepUpload(uploadToken, savedPendingUpload);
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
-      if (nextId != null) {
-        const scoringToken = useAuthStore.getState().token ?? uploadToken;
-        void triggerPirepScoring(scoringToken, nextId).catch((scoreError) => {
-          console.error('PIREP scoring trigger failed', {
-            pirepId: nextId,
-            error: scoreError,
-          });
-        });
-      }
       clearAcarsSummaryState();
       clearDispatch();
       if (response.current_airport_icao) {
@@ -2259,24 +2257,13 @@ export function AcarsPage() {
         arrival: flightData.arrival_icao ?? dispatchedFlight?.arrivalIcao ?? null,
       });
 
-      let savedPending = false;
-      if (pendingUpload && shouldSavePendingPirepUpload(error)) {
-        try {
-          await savePendingPirepUpload(pendingUpload, unknownDetail);
-          savedPending = true;
-        } catch (storageError) {
-          console.error('Failed to save pending PIREP upload', {
-            error: storageError,
-            idempotencyKey: pendingUpload.idempotencyKey,
-          });
-        }
+      if (!pendingUpload) {
+        setUploadMessage(`PIREP 上传准备失败：${unknownDetail}`);
+      } else if (!savedPendingUpload) {
+        setUploadMessage(`PIREP 本地保存失败，未能进入待提交队列：${unknownDetail}`);
+      } else {
+        setUploadMessage(`PIREP 上传失败，飞行日志已保留在待提交队列；重新登录或网络恢复后会自动补传。${unknownDetail}`);
       }
-
-      setUploadMessage(
-        savedPending
-          ? `PIREP 上传失败，飞行日志已保存为待提交；重新登录或网络恢复后会自动补传。${unknownDetail}`
-          : `PIREP 上传失败：${unknownDetail}`
-      );
     } finally {
       setUploadingPirep(false);
     }
@@ -2286,14 +2273,8 @@ export function AcarsPage() {
     setUploadSuccessModalOpen(false);
     clearAcarsSummaryState();
     clearSession();
-    if (uploadedPirepId) {
-      try {
-        localStorage.setItem(PIREP_FOCUS_STORAGE_KEY, uploadedPirepId);
-      } catch {
-        // ignore storage failures
-      }
-    }
-    navigate('/pireps');
+    rememberPilotHubFocus(uploadedPirepId);
+    navigate(pilotHubDetailPath(uploadedPirepId));
   };
 
   const handleConfirmTerminateFlight = async () => {
@@ -2356,14 +2337,8 @@ export function AcarsPage() {
       setUploadSuccessModalOpen(false);
       clearAcarsSummaryState();
       clearSession();
-      if (uploadedPirepId) {
-        try {
-          localStorage.setItem(PIREP_FOCUS_STORAGE_KEY, uploadedPirepId);
-        } catch {
-          // ignore storage failures
-        }
-      }
-      navigate('/pireps');
+      rememberPilotHubFocus(uploadedPirepId);
+      navigate(pilotHubDetailPath(uploadedPirepId));
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [clearSession, navigate, uploadSuccessModalOpen, uploadedPirepId]);
@@ -2417,8 +2392,8 @@ export function AcarsPage() {
       <div className="hidden mb-2.5 items-start justify-between gap-4">
         <div>
           <p className="text-[10px] uppercase tracking-[0.24em] text-[#666666]">ACARS</p>
-          <h1 className="mt-1.5 text-[18px] font-medium text-white">SimConnect Event Console</h1>
-          <p className="mt-1 text-[12px] text-[#888888]">与模拟飞行实时通信，监听飞行事件并生成按时间轴写入的飞行日志。</p>
+          <h1 className="mt-1.5 text-[18px] font-medium text-white">{copy.acars.consoleTitle}</h1>
+          <p className="mt-1 text-[12px] text-[#888888]">{copy.acars.consoleDescription}</p>
         </div>
 
         {summaryVisible && uploadMessage ? (
@@ -2439,19 +2414,19 @@ export function AcarsPage() {
             )}
           >
             {autoUploadCancelled
-              ? '已取消自动上传，当前报告仅本地保留。'
+              ? copy.acars.overlays.autoUploadHeld
               : uploadingPirep
-                ? '正在自动上传 PIREP...'
+                ? copy.acars.overlays.autoUploading
                 : autoUploadCountdown >= 0
-                  ? `将于 ${autoUploadCountdown}s 后自动上传 PIREP 并跳转到报告页。`
-                  : '自动上传已触发，正在等待结果...'}
+                  ? format(copy.acars.overlays.autoUploadCountdown, { seconds: autoUploadCountdown })
+                  : copy.acars.overlays.autoUploadWaiting}
           </div>
           {!autoUploadCancelled && !uploadingPirep ? (
             <button
               onClick={handleCancelAutoUpload}
               className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8cfd9] hover:bg-white/[0.06]"
             >
-              暂不上传
+              {copy.acars.deferUpload}
             </button>
           ) : null}
         </div>
@@ -2502,14 +2477,14 @@ export function AcarsPage() {
             type="button"
             onClick={() => setLeftHudCollapsed(true)}
             className="pointer-events-auto absolute -right-3 top-1/2 z-[1300] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] opacity-0 shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[opacity,transform,background-color] duration-200 ease-out hover:bg-white/[0.08] group-hover:translate-x-0.5 group-hover:opacity-100 focus-visible:opacity-100"
-            title="收起左侧信息"
+            title={copy.acars.hud.collapseLeft}
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
           <div className="h-full min-h-0 overflow-hidden rounded-[12px]">
             <div className="h-full min-h-0 space-y-2.5 overflow-y-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
           <DataPanel
-            title="Flight"
+            title={copy.common.fields.flight}
             action={
               displayedTracking || Boolean(displayedFlightData) ? (
                 <div className="flex items-center gap-1.5">
@@ -2519,7 +2494,7 @@ export function AcarsPage() {
                       onClick={handleDebugArriving}
                       className="pointer-events-auto rounded-[7px] border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[10px] text-cyan-100 transition-colors hover:bg-cyan-300/16"
                     >
-                      DEBUG ARRIVING
+                      {copy.acars.debugArriving}
                     </button>
                   ) : null}
                   <button
@@ -2527,7 +2502,7 @@ export function AcarsPage() {
                     onClick={() => setTerminateConfirmOpen(true)}
                     className="pointer-events-auto rounded-[7px] border border-rose-300/25 bg-rose-300/12 px-2 py-0.5 text-[10px] text-rose-100 transition-colors hover:bg-rose-300/18"
                   >
-                    终止本次航班
+                    {copy.acars.terminateFlight}
                   </button>
                 </div>
               ) : null
@@ -2547,20 +2522,20 @@ export function AcarsPage() {
                 <span>{displayedFlightData?.arrival_icao ?? dispatchedFlight?.arrivalIcao ?? '----'}</span>
               </div>
               <div className="mt-1 text-[11px] text-[#6f6f6f]">
-                {displayedFlightData?.environment?.aircraft_type || dispatchedFlight?.selectedAircraftType || displayedFlightData?.aircraft_icao || 'Waiting for aircraft'}
+                {displayedFlightData?.environment?.aircraft_type || dispatchedFlight?.selectedAircraftType || displayedFlightData?.aircraft_icao || copy.acars.hud.waitingAircraft}
               </div>
               {dispatchedFlight ? (
                 <div className="mt-2 grid gap-1.5 text-[10px] text-[#777777]">
                   <div className="flex items-center justify-between">
-                    <span>Operator</span>
+                    <span>{copy.common.fields.operator}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.selectedFlight.operator}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span>Registration</span>
+                    <span>{copy.common.fields.registration}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.selectedRegistration}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span>Network</span>
+                    <span>{copy.common.fields.network}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.network}</span>
                   </div>
                 </div>
@@ -2577,32 +2552,32 @@ export function AcarsPage() {
           />
 
           <DataPanel
-            title="Dispatch Info"
+            title={copy.dispatch.dispatchInfo}
             className="pointer-events-auto bg-[rgba(16,16,16,0.56)] shadow-[0_10px_26px_rgba(0,0,0,0.36),inset_0_0_0_1px_rgba(255,255,255,0.12)] backdrop-blur-xl"
           >
             {dispatchedFlight ? (
               <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2">
-                <div className="text-[9px] uppercase tracking-[0.16em] text-[#666666]">Dispatch Info</div>
+                <div className="text-[9px] uppercase tracking-[0.16em] text-[#666666]">{copy.dispatch.dispatchInfo}</div>
                 <div className="mt-1.5 grid gap-1 text-[10px]">
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">成本指数</span>
+                    <span className="text-[#7a7a7a]">{copy.acars.costs.costIndex}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.costIndex}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">飞行高度层</span>
+                    <span className="text-[#7a7a7a]">{copy.acars.costs.flightLevel}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.flightLevel}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">预计时间</span>
+                    <span className="text-[#7a7a7a]">{copy.acars.costs.estimatedTime}</span>
                     <span className="font-mono text-[10px] text-white">{dispatchedFlight.estimatedTime}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">距离</span>
-                    <span className="font-mono text-[10px] text-white">{dispatchedFlight.distanceNm.toLocaleString('zh-CN')} nm</span>
+                    <span className="text-[#7a7a7a]">{copy.acars.costs.distance}</span>
+                    <span className="font-mono text-[10px] text-white">{dispatchedFlight.distanceNm.toLocaleString(locale)} {copy.common.units.nm}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[#7a7a7a]">载荷</span>
-                    <span className="font-mono text-[10px] text-white">{dispatchedFlight.payloadKg.toLocaleString('zh-CN')} kg</span>
+                    <span className="text-[#7a7a7a]">{copy.acars.costs.payload}</span>
+                    <span className="font-mono text-[10px] text-white">{dispatchedFlight.payloadKg.toLocaleString(locale)} {copy.common.units.kg}</span>
                   </div>
                 </div>
                 <div className="mt-2 rounded-[8px] border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[10px] leading-4 text-[#d3dbe8]">
@@ -2611,7 +2586,7 @@ export function AcarsPage() {
               </div>
             ) : (
               <div className="rounded-[9px] border border-white/[0.08] bg-black/20 px-2.5 py-2 text-[10px] leading-4 text-[#7f8896]">
-                Waiting for dispatch context.
+                {copy.dispatch.waitingForDispatch}
               </div>
             )}
           </DataPanel>
@@ -2624,7 +2599,7 @@ export function AcarsPage() {
             type="button"
             onClick={() => setLeftHudCollapsed(false)}
             className="pointer-events-auto absolute left-0 top-1/2 z-[1300] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[transform,background-color,box-shadow] duration-200 ease-out hover:translate-x-0.5 hover:bg-white/[0.08] hover:shadow-[0_12px_28px_rgba(0,0,0,0.42)]"
-            title="展开左侧信息"
+            title={copy.acars.hud.expandLeft}
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -2649,7 +2624,7 @@ export function AcarsPage() {
                       ? 'border-cyan-300/30 bg-cyan-300/12 text-cyan-100'
                       : 'border-white/[0.14] bg-black/45 text-[#c9d0db] hover:bg-black/60'
                   )}
-                  title={trackFollowing ? '自动追焦已开启' : '回到航迹焦点并开启自动追焦'}
+                  title={trackFollowing ? copy.acars.hud.autoFocusOn : copy.acars.hud.refocusTrack}
                 >
                   <LocateFixed className="h-3.5 w-3.5" />
                 </button>
@@ -2687,23 +2662,23 @@ export function AcarsPage() {
       {terminateConfirmOpen ? (
         <div className="codex-fade-in fixed inset-0 z-[1450] flex items-center justify-center bg-black/48 backdrop-blur-[2px]">
           <div className="codex-pop-in w-[min(92vw,460px)] rounded-[12px] border border-white/[0.08] bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
-            <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">Flight Abort</div>
-            <div className="mt-2 text-[14px] text-[#e5e7eb]">确认要终止吗？本次飞行记录将不会保存。</div>
+            <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">{copy.acars.abortDialog.eyebrow}</div>
+            <div className="mt-2 text-[14px] text-[#e5e7eb]">{copy.acars.abortDialog.title}</div>
             <div className="mt-2 text-[11px] leading-5 text-[#97a0af]">
-              航班若正常到达机位并关闭发动机后，会自动结束并上传报告，无需手动终止。
+              {copy.acars.abortDialog.body}
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 onClick={() => setTerminateConfirmOpen(false)}
                 className="rounded-[8px] border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[11px] text-[#d9e0eb] hover:bg-white/[0.08]"
               >
-                取消
+                {copy.common.actions.cancel}
               </button>
               <button
                 onClick={() => void handleConfirmTerminateFlight()}
                 className="rounded-[8px] border border-rose-300/30 bg-rose-300/14 px-3 py-1.5 text-[11px] text-rose-100 hover:bg-rose-300/20"
               >
-                确认终止
+                {copy.acars.abortDialog.confirm}
               </button>
             </div>
           </div>
@@ -2713,12 +2688,12 @@ export function AcarsPage() {
       {uploadSuccessModalOpen ? (
         <div className="codex-fade-in fixed inset-0 z-[1400] flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
           <div className="codex-pop-in w-[min(92vw,360px)] rounded-[12px] border border-white/[0.08] bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
-            <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">PIREP</div>
+            <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">{copy.acars.submitted.eyebrow}</div>
             <div className="mt-2 flex items-center gap-2 text-[14px] text-[#e5e7eb]">
               <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-300" />
-              上传成功
+              {copy.acars.submitted.title}
             </div>
-            <div className="mt-1 text-[11px] text-[#97a0af]">正在跳转到该条飞行报告...</div>
+            <div className="mt-1 text-[11px] text-[#97a0af]">{copy.acars.submitted.body}</div>
             <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
               <div className="h-full w-full animate-pulse bg-emerald-300/60" />
             </div>
@@ -2727,7 +2702,7 @@ export function AcarsPage() {
                 onClick={handleCloseUploadSuccessModal}
                 className="rounded-[8px] border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-[#d9e0eb] hover:bg-white/[0.08]"
               >
-                立即查看
+                {copy.acars.submitted.viewNow}
               </button>
             </div>
           </div>

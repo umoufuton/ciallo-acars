@@ -66,6 +66,30 @@ export type AirlineMembershipContext = {
   airline: AirlineContext | null;
 };
 
+export type AuthProgressionSummary = {
+  prestige?: {
+    tier?: string | null;
+    subtier?: string | null;
+    label?: string | null;
+    xp?: number | string | null;
+    next?: {
+      tier?: string | null;
+      subtier?: string | null;
+      label?: string | null;
+      xp?: number | string | null;
+      remainingXp?: number | string | null;
+      remainingBlockSeconds?: number | string | null;
+    } | null;
+  } | null;
+  professionalReputation?: {
+    rank?: string | null;
+    label?: string | null;
+  } | null;
+  lifetime?: {
+    blockSeconds?: number | string | null;
+  } | null;
+};
+
 export type PrecheckResponse = {
   exists: boolean;
   hasPassword: boolean;
@@ -82,6 +106,7 @@ export type LoginResponse = {
   pilot: PublicPilot;
   account?: AccountContext;
   memberships?: AirlineMembershipContext[];
+  progression?: AuthProgressionSummary | null;
 };
 
 export type RegisterResponse = LoginResponse;
@@ -110,10 +135,49 @@ export type ExternalOauthPollResponse =
   | { status: 'expired'; error?: string }
   | { status: 'verified'; bootstrapToken: string; expiresInSeconds?: number };
 
+export type ExternalAirlineImportStartResponse = ExternalOauthStartResponse & {
+  airlineCode: string;
+};
+
+export type ExternalPirepSyncState = {
+  status: 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
+  initialBackfillDone: boolean;
+  processedCount: number;
+  importedCount: number;
+  updatedCount: number;
+  retryCount: number;
+  queuedAt: string;
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  lastError: string | null;
+};
+
+export type ExternalAirlineImportPollResponse =
+  | { status: 'pending' }
+  | { status: 'failed'; error?: string }
+  | { status: 'expired'; error?: string }
+  | {
+      status: 'imported';
+      airline: {
+        code: string;
+        airlineId: number;
+        label: string;
+      };
+      membership: AirlineMembershipContext;
+      memberships: AirlineMembershipContext[];
+      pirepSync?: ExternalPirepSyncState | null;
+      reports: {
+        imported: number;
+        source?: string;
+        fetched?: number;
+      };
+    };
+
 export type AuthMeResponse = {
   pilot: PublicPilot;
   account?: AccountContext;
   memberships?: AirlineMembershipContext[];
+  progression?: AuthProgressionSummary | null;
 };
 
 export type UpdateAvatarResponse = {

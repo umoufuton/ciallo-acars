@@ -1,5 +1,6 @@
 import type { DispatchProcedureSelection, DispatchedFlight } from '@/stores/dispatch';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 import type { NavdataProcedureSummary, NavdataProcedureVariant, ProcedureCatalogState } from '@/features/navdata/types';
 
 function normalizeRouteTokenForNavdata(token: string) {
@@ -117,6 +118,7 @@ export function ProcedureSelectorOverlay({
   onPatch: (patch: Partial<DispatchedFlight>) => void;
   onClose: () => void;
 }) {
+  const { copy, format } = useI18n();
   const procedures = side === 'departure' ? catalog.sids : catalog.stars;
   const procedureRole = side === 'departure' ? 'sid' : 'star';
   const activeProcedure = procedures.find((item) => item.name === procedure?.name) ?? procedures[0] ?? null;
@@ -183,21 +185,27 @@ export function ProcedureSelectorOverlay({
       <div className="border-b border-white/[0.07] px-3.5 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">{side === 'departure' ? 'Departure Procedure' : 'Arrival Procedure'}</div>
-            <div className="mt-1 text-[13px] font-medium text-white">{side === 'departure' ? '选择离场跑道与 SID' : '选择进场跑道、STAR 与进近'}</div>
+            <div className="font-mono text-[8px] uppercase tracking-[0.2em] text-[#6f7784]">
+              {side === 'departure' ? copy.navdata.procedureSelector.departureTitle : copy.navdata.procedureSelector.arrivalTitle}
+            </div>
+            <div className="mt-1 text-[13px] font-medium text-white">
+              {side === 'departure'
+                ? copy.navdata.procedureSelector.departureDescription
+                : copy.navdata.procedureSelector.arrivalDescription}
+            </div>
           </div>
           <button type="button" onClick={onClose} className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-[#9aa3af] hover:bg-white/[0.05]">
-            Close
+            {copy.common.actions.close}
           </button>
         </div>
       </div>
 
       <div className={cn('grid min-h-[360px]', side === 'departure' ? 'grid-cols-[108px_minmax(0,1fr)_150px]' : 'grid-cols-[96px_minmax(0,1fr)_132px_132px]')}>
         <div className="border-r border-white/[0.07] bg-black/20 p-2">
-          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Runway</div>
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{copy.navdata.procedureSelector.runway}</div>
           <div className="max-h-[314px] space-y-1 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {catalog.loading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">Loading...</div> : null}
-            {!catalog.loading && catalog.runways.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">No runway</div> : null}
+            {catalog.loading ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">{copy.navdata.procedureSelector.loading}</div> : null}
+            {!catalog.loading && catalog.runways.length === 0 ? <div className="px-1 py-8 text-center text-[10px] text-[#7f8794]">{copy.navdata.procedureSelector.noRunway}</div> : null}
             {catalog.runways.map((item) => (
               <button
                 key={item.ident}
@@ -218,8 +226,8 @@ export function ProcedureSelectorOverlay({
         <div className="min-w-0 border-r border-white/[0.07] p-2">
           <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{side === 'departure' ? 'SID' : 'STAR'}</div>
           <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {catalog.loading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Loading procedures...</div> : null}
-            {!catalog.loading && procedures.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No procedure</div> : null}
+            {catalog.loading ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.navdata.procedureSelector.loadingProcedures}</div> : null}
+            {!catalog.loading && procedures.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.navdata.procedureSelector.noProcedure}</div> : null}
             {procedures.map((item) => {
               const recommended = findRecommendedProcedure([item], routeText, procedureRole, departureIcao, arrivalIcao);
               return (
@@ -235,10 +243,14 @@ export function ProcedureSelectorOverlay({
                   <span className="min-w-0">
                     <span className="block truncate font-mono text-[11px] text-white">{item.name}</span>
                     <span className="mt-0.5 block truncate text-[9px] text-[#7f8794]">
-                      {recommended?.variant.transitionName ? `via ${recommended.variant.transitionName}` : `${item.variants.length} variants`}
+                      {recommended?.variant.transitionName
+                        ? format(copy.navdata.procedureSelector.via, { name: recommended.variant.transitionName })
+                        : `${item.variants.length} ${copy.navdata.procedureSelector.variants}`}
                     </span>
                   </span>
-                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">{recommended ? 'Rec' : 'Select'}</span>
+                  <span className="font-mono text-[8px] uppercase tracking-[0.1em] text-[#8b95a4]">
+                    {recommended ? copy.navdata.procedureSelector.recommended : copy.common.actions.select}
+                  </span>
                 </button>
               );
             })}
@@ -246,9 +258,9 @@ export function ProcedureSelectorOverlay({
         </div>
 
         <div className="min-w-0 border-r border-white/[0.07] p-2">
-          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Transition</div>
+          <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{copy.navdata.procedureSelector.transition}</div>
           <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-            {!activeProcedure ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select procedure</div> : null}
+            {!activeProcedure ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.navdata.procedureSelector.selectProcedure}</div> : null}
             {transitionOptions.map((option) => (
               <button
                 key={option.key}
@@ -260,7 +272,9 @@ export function ProcedureSelectorOverlay({
                 )}
               >
                 <span className="truncate font-mono text-[10px] text-white">{option.label}</span>
-                <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">{option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Common'}</span>
+                <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">
+                  {option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : copy.navdata.procedureSelector.common}
+                </span>
               </button>
             ))}
           </div>
@@ -268,10 +282,10 @@ export function ProcedureSelectorOverlay({
 
         {side === 'arrival' ? (
           <div className="min-w-0 p-2">
-            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">Approach</div>
+            <div className="mb-2 px-1 font-mono text-[8px] uppercase tracking-[0.16em] text-[#69707d]">{copy.navdata.procedureSelector.approach}</div>
             <div className="max-h-[314px] space-y-1.5 overflow-auto pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.16)_transparent]">
-              {!runway ? <div className="py-10 text-center text-[11px] text-[#7f8794]">Select runway first</div> : null}
-              {runway && !catalog.loading && approachOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">No approach</div> : null}
+              {!runway ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.navdata.procedureSelector.selectRunwayFirst}</div> : null}
+              {runway && !catalog.loading && approachOptions.length === 0 ? <div className="py-10 text-center text-[11px] text-[#7f8794]">{copy.navdata.procedureSelector.noApproach}</div> : null}
               {runway
                 ? approachOptions.map((option) => (
                     <button
@@ -285,7 +299,7 @@ export function ProcedureSelectorOverlay({
                     >
                       <span className="truncate font-mono text-[10px] text-white">{option.selection.name}</span>
                       <span className="mt-0.5 truncate text-[8px] text-[#7f8794]">
-                        {option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : 'Procedure'} · {option.variants.length || 1} variants
+                        {option.selection.runwayIdent ? `RWY ${option.selection.runwayIdent}` : copy.navdata.procedureSelector.procedure} · {option.variants.length || 1} {copy.navdata.procedureSelector.variants}
                       </span>
                     </button>
                   ))

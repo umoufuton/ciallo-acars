@@ -157,6 +157,45 @@ async function markPendingPirepUploadFailed(upload: PendingPirepUpload, message:
   }
 }
 
+export async function uploadPendingPirepUpload(token: string, upload: PendingPirepUpload) {
+  try {
+    const response = await uploadPirepWithFallback(token, upload.payload, {
+      idempotencyKey: upload.idempotencyKey,
+    });
+
+    try {
+      await removePendingPirepUpload(upload.id);
+    } catch (error) {
+      console.error('[pendingPireps.remove] failed after upload', {
+        id: upload.id,
+        error,
+      });
+    }
+
+    const pirepId = response.pirep?.id;
+    if (pirepId != null) {
+      void triggerPirepScoring(token, pirepId).catch((scoreError) => {
+        console.error('[pendingPireps.score] failed', {
+          pirepId,
+          error: scoreError,
+        });
+      });
+    }
+
+    return response;
+  } catch (error) {
+    try {
+      await markPendingPirepUploadFailed(upload, errorMessage(error));
+    } catch (storageError) {
+      console.error('[pendingPireps.markFailed] failed', {
+        id: upload.id,
+        error: storageError,
+      });
+    }
+    throw error;
+  }
+}
+
 export async function flushPendingPirepUploads(token: string): Promise<PendingPirepFlushResult> {
   const uploads = await listPendingPirepUploads();
   let uploaded = 0;
@@ -165,26 +204,12 @@ export async function flushPendingPirepUploads(token: string): Promise<PendingPi
 
   for (const upload of uploads) {
     try {
-      const response = await uploadPirepWithFallback(token, upload.payload, {
-        idempotencyKey: upload.idempotencyKey,
-      });
-      await removePendingPirepUpload(upload.id);
+      await uploadPendingPirepUpload(token, upload);
       uploaded += 1;
-
-      const pirepId = response.pirep?.id;
-      if (pirepId != null) {
-        void triggerPirepScoring(token, pirepId).catch((scoreError) => {
-          console.error('[pendingPireps.score] failed', {
-            pirepId,
-            error: scoreError,
-          });
-        });
-      }
     } catch (error) {
       const message = errorMessage(error);
       failed += 1;
       errors.push({ id: upload.id, message });
-      await markPendingPirepUploadFailed(upload, message);
 
       if (error instanceof ApiError && error.status === 401) {
         break;

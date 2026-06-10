@@ -1,3 +1,5 @@
+import { useI18n } from '@/i18n';
+
 type NoticeDialogProps = {
   open: boolean;
   eyebrow: string;
@@ -15,6 +17,7 @@ export function NoticeDialog({
   actionLabel = 'Got It',
   onClose,
 }: NoticeDialogProps) {
+  const { copy } = useI18n();
   if (!open) return null;
 
   return (
@@ -31,7 +34,7 @@ export function NoticeDialog({
             onClick={onClose}
             className="rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#d8dee8] hover:bg-white/[0.05]"
           >
-            {actionLabel}
+            {actionLabel === 'Got It' ? copy.common.actions.confirm : actionLabel}
           </button>
         </div>
       </section>

@@ -23,6 +23,7 @@ import type { RouteAvailability, SelectedAirport } from '@/features/dispatch/uiT
 import { ProcedureSelectorOverlay } from '@/features/navdata/components/ProcedureSelectorOverlay';
 import type { ProcedureCatalogState } from '@/features/navdata/types';
 import type { AirportMetarStatus } from '@/features/weather/types';
+import { useI18n } from '@/i18n';
 
 function toNumber(value: unknown, fallback = 0) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
@@ -101,6 +102,7 @@ export function QuickDispatchHud({
   onCollapse: () => void;
   onExpand: () => void;
 }) {
+  const { copy, locale } = useI18n();
   const [aircraftPickerOpen, setAircraftPickerOpen] = useState(false);
   const [flightPickerOpen, setFlightPickerOpen] = useState(false);
   const [departureProcedurePickerOpen, setDepartureProcedurePickerOpen] = useState(false);
@@ -112,10 +114,10 @@ export function QuickDispatchHud({
 
   const dep = departureAirport?.icao ?? '----';
   const arr = arrivalAirport?.icao ?? '----';
-  const distanceLabel = dispatch?.distanceNm ? `${Math.round(dispatch.distanceNm).toLocaleString('zh-CN')} nm` : '-- nm';
+  const distanceLabel = dispatch?.distanceNm ? `${Math.round(dispatch.distanceNm).toLocaleString(locale)} ${copy.common.units.nm}` : `-- ${copy.common.units.nm}`;
   const estimatedTime = dispatch?.estimatedTime || '--:--';
   const selectedFlight = dispatch?.selectedFlight;
-  const flightNumber = selectedFlight?.flightNumber ?? '';
+  const flightNumber = selectedFlight?.callsign || selectedFlight?.flightNumber || '';
   const plannedDeparture = dispatch?.localPlannedDepartureTime ?? '';
   const plannedArrival = dispatch?.localPlannedArrivalTime ?? '';
   const passengerCount = String(dispatch?.passengerCount || '');
@@ -124,7 +126,12 @@ export function QuickDispatchHud({
   const takeoffWeightKg = String(dispatch?.localTakeoffWeightKg || '');
   const aircraftType = dispatch?.selectedAircraftType ?? '';
   const registration = dispatch?.selectedRegistration ?? '';
-  const aircraftSelection = [aircraftType, registration].filter((item) => item && item !== '--').join(' / ');
+  const aircraftSelection = [aircraftType, registration]
+    .filter((item) => {
+      const normalized = item.trim().toUpperCase();
+      return normalized && normalized !== '--' && normalized !== 'TBD' && normalized !== 'UNK';
+    })
+    .join(' / ');
   const routeText = dispatch?.route ?? '';
   const cruiseLevel = dispatch?.flightLevel ?? '';
   const costIndex = String(dispatch?.costIndex ?? '');
@@ -134,6 +141,7 @@ export function QuickDispatchHud({
   const arrivalStar = dispatch?.arrivalStar ?? null;
   const arrivalApproach = dispatch?.arrivalApproach ?? null;
   const isVccaDispatch = dispatch?.localDispatchSource === 'vcca';
+  const identityLocked = locked && isVccaDispatch;
   const hasSelectedFlightNumber = isVccaDispatch
     ? isCompleteVccaFlightSelection(selectedFlight)
     : Boolean((selectedFlight?.callsign || selectedFlight?.flightNumber || '').trim());
@@ -228,7 +236,7 @@ export function QuickDispatchHud({
               type="button"
               onClick={onCollapse}
               className="pointer-events-auto absolute -right-3 top-1/2 z-[1300] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] opacity-0 shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[opacity,transform,background-color] duration-200 ease-out hover:bg-white/[0.08] group-hover:translate-x-0.5 group-hover:opacity-100 focus-visible:opacity-100"
-              title="收起快速签派"
+              title={copy.dispatch.collapseQuickDispatch}
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -248,7 +256,7 @@ export function QuickDispatchHud({
                             : 'text-[#778292] hover:bg-white/[0.045] hover:text-[#dce5f2]'
                         }`}
                       >
-                        {tab === 'dispatch' ? 'Dispatch' : 'OFP'}
+                        {tab === 'dispatch' ? copy.dispatch.dispatchTab : copy.dispatch.ofpTab}
                         {tab === 'ofp' && hasSimbriefOfp ? <span className="h-1.5 w-1.5 rounded-full bg-[#FF9C96] shadow-[0_0_10px_rgba(255,99,99,0.7)]" /> : null}
                       </button>
                     );
@@ -262,7 +270,7 @@ export function QuickDispatchHud({
                       isVccaDispatch={isVccaDispatch}
                       selectedFlight={selectedFlight}
                       hasVccaRouteOptions={routeAvailability.routes.length > 0}
-                      locked={locked}
+                      locked={identityLocked}
                       missingFlightNumber={missingFlightNumber}
                       flightNumber={flightNumber}
                       onFlightNumberChange={(value) => {
@@ -271,12 +279,12 @@ export function QuickDispatchHud({
                           selectedFlight: {
                             ...selectedFlight,
                             flightNumber: value,
-                            callsign: value || selectedFlight.callsign,
+                            callsign: value,
                           },
                         });
                       }}
                       onOpenFlightPicker={() => {
-                        if (locked) return;
+                        if (identityLocked) return;
                         setAircraftPickerOpen(false);
                         setDepartureProcedurePickerOpen(false);
                         setArrivalProcedurePickerOpen(false);
@@ -296,7 +304,7 @@ export function QuickDispatchHud({
                       aircraftSelectionEnabled={aircraftSelectionEnabled}
                       missingAircraft={missingAircraft}
                       onOpenAircraftPicker={() => {
-                        if (locked || !aircraftSelectionEnabled) return;
+                        if (identityLocked || !aircraftSelectionEnabled) return;
                         setFlightPickerOpen(false);
                         setDepartureProcedurePickerOpen(false);
                         setArrivalProcedurePickerOpen(false);
@@ -357,13 +365,13 @@ export function QuickDispatchHud({
             type="button"
             onClick={onExpand}
             className="pointer-events-auto absolute left-0 top-1/2 z-[1300] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/[0.12] bg-black/55 text-[#dce6f3] shadow-[0_10px_24px_rgba(0,0,0,0.36)] backdrop-blur-md transition-[transform,background-color,box-shadow] duration-200 ease-out hover:translate-x-0.5 hover:bg-white/[0.08] hover:shadow-[0_12px_28px_rgba(0,0,0,0.42)]"
-            title="展开快速签派"
+            title={copy.dispatch.expandQuickDispatch}
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
         ) : null}
         <AircraftSelectorOverlay
-          open={aircraftPickerOpen && !collapsed && !locked && aircraftSelectionEnabled}
+          open={aircraftPickerOpen && !collapsed && !identityLocked && aircraftSelectionEnabled}
           mode={isVccaDispatch ? 'vcca' : 'personal'}
           selectedAircraftId={dispatch?.accountAircraftId}
           selectedAircraftType={aircraftType}
@@ -390,7 +398,7 @@ export function QuickDispatchHud({
           onClose={() => setAircraftPickerOpen(false)}
         />
         <VccaFlightSelectorOverlay
-          open={flightPickerOpen && !collapsed && isVccaDispatch && !locked}
+          open={flightPickerOpen && !collapsed && isVccaDispatch && !identityLocked}
           routes={routeAvailability.routes}
           selectedFlight={selectedFlight}
           onSelectRoute={handleSelectVccaRoute}

@@ -12,6 +12,8 @@ export type LiveAcarsFlight = {
   pilot_avatar_url?: string | null;
   pilot_signature?: string | null;
   pilot_rank?: string | null;
+  pilot_career_label?: string | null;
+  pilot_reputation_label?: string | null;
   pilot_total_hours?: number | null;
   pilot_total_flights?: number | null;
   pilot_badges?: string[] | null;

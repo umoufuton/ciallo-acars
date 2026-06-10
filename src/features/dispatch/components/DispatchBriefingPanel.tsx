@@ -13,6 +13,7 @@ import {
 } from '@/features/dispatch/components/QuickDispatchFields';
 import { selectedFlightDisplayValue } from '@/features/dispatch/lib/flightSelection';
 import { cn } from '@/lib/utils';
+import { formatCopy, useI18n } from '@/i18n';
 
 function BriefingSection({
   eyebrow,
@@ -78,16 +79,17 @@ function MetricInput({
 }
 
 function RouteSourcePill({ routeAvailability }: { routeAvailability: RouteAvailability }) {
+  const { copy } = useI18n();
   const routeLabel =
     routeAvailability.status === 'checking'
-      ? 'Checking'
+      ? copy.dispatch.routeSourceChecking
       : routeAvailability.status === 'available'
-        ? `${routeAvailability.routeCount} vCCA`
+        ? formatCopy(copy.dispatch.routeSourceAvailable, { count: routeAvailability.routeCount })
         : routeAvailability.status === 'empty'
-          ? 'No vCCA'
+          ? copy.dispatch.routeSourceEmpty
           : routeAvailability.status === 'error'
-            ? 'Error'
-            : 'Select airports';
+            ? copy.dispatch.routeSourceError
+            : copy.dispatch.routeSourceSelectAirports;
   const routeTone =
     routeAvailability.status === 'available'
       ? 'border-[#FF6363]/30 bg-[#FF6363]/12 text-rose-100'
@@ -136,13 +138,14 @@ function FlightTimeRail({
   onPlannedDepartureChange: (value: string) => void;
   onPlannedArrivalChange: (value: string) => void;
 }) {
+  const { copy } = useI18n();
   return (
     <div className="rounded-[9px] border border-white/[0.07] bg-white/[0.032] px-2.5 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.025)]">
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
         <TimeNode label="STD" value={plannedDeparture} onChange={onPlannedDepartureChange} />
         <div className="flex min-w-[62px] items-center justify-center gap-1.5">
           <span className="h-px w-3 bg-[#FF8A84]/28" />
-          <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#8b95a4]">ETE {estimatedTime || '--:--'}</span>
+          <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#8b95a4]">{copy.common.fields.ete} {estimatedTime || '--:--'}</span>
           <span className="h-px w-3 bg-[#FF8A84]/28" />
         </div>
         <TimeNode label="STA" value={plannedArrival} onChange={onPlannedArrivalChange} />
@@ -279,6 +282,7 @@ export function DispatchBriefingPanel({
   arrivalMetar: AirportMetarStatus;
   routeAvailability: RouteAvailability;
 }) {
+  const { copy } = useI18n();
   const [routeExpanded, setRouteExpanded] = useState(false);
   const [flightNumberEditing, setFlightNumberEditing] = useState(false);
   const useVccaSelector = isVccaDispatch && selectedFlight && hasVccaRouteOptions;
@@ -287,6 +291,8 @@ export function DispatchBriefingPanel({
     : selectedFlight?.callsign || selectedFlight?.flightNumber || flightNumber;
   const hasAirports = dep !== '----' && arr !== '----';
   const hasRoute = routeText.trim().length > 0;
+  const flightNumberReady = isVccaDispatch ? !missingFlightNumber && Boolean(callSignValue.trim()) : !missingFlightNumber;
+  const aircraftReady = isVccaDispatch ? !missingAircraft && Boolean(aircraftSelection) : true;
   const eteMinutes = parseDurationToMinutes(estimatedTime);
 
   const handlePlannedDepartureChange = (value: string) => {
@@ -310,14 +316,14 @@ export function DispatchBriefingPanel({
       <section className="rounded-[12px] border border-[#FF6363]/22 bg-[radial-gradient(circle_at_20%_0%,rgba(255,99,99,0.18),transparent_34%),linear-gradient(135deg,rgba(18,18,18,0.96),rgba(8,8,8,0.92))] p-4 shadow-[0_18px_38px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.055)] backdrop-blur-2xl backdrop-saturate-150">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#8b95a4]">Flight Identity</div>
+            <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#8b95a4]">{copy.dispatch.flightIdentity}</div>
             <div className="group/flight mt-1.5 min-w-0">
               {!useVccaSelector && flightNumberEditing ? (
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[8px] border border-[#FF6363]/28 bg-[#FF6363]/[0.045] py-1 pr-1">
                   <input
                     autoFocus
                     value={flightNumber}
-                    placeholder="Flight #"
+                    placeholder={copy.common.fields.flightNo}
                     disabled={locked}
                     onChange={(event) => onFlightNumberChange(event.target.value.toUpperCase())}
                     onBlur={() => setFlightNumberEditing(false)}
@@ -342,7 +348,7 @@ export function DispatchBriefingPanel({
                   )}
                 >
                   <div className={cn('truncate font-mono text-[24px] leading-none', callSignValue ? 'text-[#FEFEFE]' : 'text-[#776a70]')}>
-                    {callSignValue || 'Flight #'}
+                    {callSignValue || copy.common.fields.flightNo}
                   </div>
                   <button
                     type="button"
@@ -355,7 +361,7 @@ export function DispatchBriefingPanel({
                       setFlightNumberEditing(true);
                     }}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-white/[0.08] bg-black/30 text-[#8b95a4] opacity-0 transition-[opacity,background-color,border-color,color] hover:border-[#FF6363]/28 hover:bg-[#FF6363]/10 hover:text-[#ffd0ca] disabled:cursor-not-allowed group-hover/flight:opacity-100 focus-visible:opacity-100"
-                    title={useVccaSelector ? '选择航班号' : '编辑航班号'}
+                    title={useVccaSelector ? copy.dispatch.selectFlightNumber : copy.dispatch.editFlightNumber}
                   >
                     {useVccaSelector ? <Search className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
                   </button>
@@ -380,7 +386,7 @@ export function DispatchBriefingPanel({
             className="pointer-events-auto inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[#FF6363]/24 bg-[#FF6363]/8 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.1em] text-rose-100 transition-colors hover:bg-[#FF6363]/14 disabled:cursor-wait disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#7f8794]"
           >
             <FileText className="h-3 w-3" />
-            {simbriefImporting ? 'Importing' : 'SimBrief'}
+            {simbriefImporting ? copy.dispatch.importingSimbrief : copy.dispatch.simbrief.title}
           </button>
         </div>
 
@@ -396,25 +402,25 @@ export function DispatchBriefingPanel({
             value={aircraftSelection}
             disabled={locked || !aircraftSelectionEnabled}
             requiredMissing={missingAircraft && aircraftSelectionEnabled}
-            placeholder={aircraftSelectionEnabled ? '选择飞机' : '先选择航班号'}
+            placeholder={aircraftSelectionEnabled ? copy.dispatch.selectAircraft : copy.dispatch.selectFlightFirst}
             variant="identity"
             onClick={onOpenAircraftPicker}
           />
         </div>
       </section>
 
-      <BriefingSection eyebrow="Gate" title="Required Before ACARS">
+      <BriefingSection eyebrow={copy.dispatch.gate} title={copy.dispatch.requiredBeforeAcars}>
         <div className="grid grid-cols-2 gap-1.5">
-          <RequiredItem label="Airports" done={hasAirports} />
-          <RequiredItem label="Flight No" done={!missingFlightNumber && Boolean(callSignValue.trim())} />
-          <RequiredItem label="Aircraft" done={!missingAircraft && Boolean(aircraftSelection)} />
-          <RequiredItem label="Route" done={hasRoute} />
+          <RequiredItem label={copy.dispatch.fields.airports} done={hasAirports} />
+          <RequiredItem label={copy.common.fields.flightNo} done={flightNumberReady} />
+          <RequiredItem label={copy.common.fields.aircraft} done={aircraftReady} />
+          <RequiredItem label={copy.common.fields.route} done={hasRoute} />
         </div>
       </BriefingSection>
 
       <BriefingSection
-        eyebrow="Plan"
-        title="Route & Procedures"
+        eyebrow={copy.dispatch.plan}
+        title={copy.dispatch.routeAndProcedures}
         action={<RouteSourcePill routeAvailability={routeAvailability} />}
       >
         <div className="grid gap-2">
@@ -428,9 +434,9 @@ export function DispatchBriefingPanel({
             >
               <span className="inline-flex min-w-0 items-center gap-2">
                 <Route className="h-3.5 w-3.5 shrink-0 text-[#FF9C96]/75" />
-                <span className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#7f8794]">Enroute</span>
+                <span className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#7f8794]">{copy.dispatch.enroute}</span>
               </span>
-              <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#ffb0aa]">{routeExpanded ? 'Hide' : 'Edit Route'}</span>
+              <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-[#ffb0aa]">{routeExpanded ? copy.dispatch.hideRoute : copy.dispatch.editRoute}</span>
             </button>
             {routeExpanded ? (
               <div className="mt-2">
@@ -451,7 +457,7 @@ export function DispatchBriefingPanel({
         </div>
       </BriefingSection>
 
-      <BriefingSection eyebrow="Aircraft" title="Performance & Payload">
+      <BriefingSection eyebrow={copy.dispatch.aircraft} title={copy.dispatch.performanceAndPayload}>
         <div className="grid grid-cols-2 gap-2">
           <MetricInput label="Cruise">
             <FlightLevelInput value={cruiseLevel} disabled={cruiseLevelLocked} onChange={onCruiseLevelChange} onCommit={onCruiseLevelCommit} />
@@ -474,10 +480,10 @@ export function DispatchBriefingPanel({
         </div>
       </BriefingSection>
 
-      <BriefingSection eyebrow="Weather" title="Departure / Arrival Weather">
+      <BriefingSection eyebrow={copy.dispatch.weatherSection} title={copy.dispatch.departureArrivalWeather}>
         <div className="space-y-2">
-          <WeatherHudBlock label="Departure" icao={dep} metar={departureMetar} />
-          <WeatherHudBlock label="Arrival" icao={arr} metar={arrivalMetar} />
+          <WeatherHudBlock label={copy.common.fields.departure} icao={dep} metar={departureMetar} />
+          <WeatherHudBlock label={copy.common.fields.arrival} icao={arr} metar={arrivalMetar} />
         </div>
       </BriefingSection>
     </div>

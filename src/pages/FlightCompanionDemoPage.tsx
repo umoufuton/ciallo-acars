@@ -1,24 +1,8 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { FlightCompanionAvatar, type CompanionExpression } from '@/components/FlightCompanionAvatar';
+import { useI18n } from '@/i18n';
 import './FlightCompanionDemoPage.css';
-
-const sequenceSteps = [
-  '待机',
-  '困了',
-  '打瞌睡',
-  '睡着',
-  '鼻涕泡破掉',
-  '惊醒',
-  '向左看',
-  '向右看',
-  '向上看',
-  '向下看',
-  '尴尬',
-  '恢复',
-];
-
-const boredSteps = ['待机', '看左边', '看右边', '再确认一下', '开心摇摆循环'];
 
 const BUTTERFLY_DURATION = 9800;
 const COFFEE_DURATION = 9600;
@@ -65,6 +49,9 @@ function getButterflyPoint(progress: number) {
 }
 
 export function FlightCompanionDemoPage() {
+  const { copy } = useI18n();
+  const demoCopy = copy.flightCompanionDemo;
+  const [demo01, demo02, demo03, demo04, demo05, demo06] = demoCopy.demos;
   const [sequenceKey, setSequenceKey] = useState(0);
   const [demo3Mode, setDemo3Mode] = useState<'idle' | 'bored'>('idle');
   const [butterflyProgress, setButterflyProgress] = useState<number | null>(null);
@@ -255,10 +242,10 @@ export function FlightCompanionDemoPage() {
         <header className="flex items-end justify-between gap-4">
           <div>
             <div className="font-mono text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">
-              Flight Companion Motion Study
+              {demoCopy.title}
             </div>
             <h1 className="mt-2 text-[24px] font-semibold tracking-normal text-[#f3f4f6]">
-              飞行小助手表情动画示例
+              {demoCopy.subtitle}
             </h1>
           </div>
           <button
@@ -267,57 +254,56 @@ export function FlightCompanionDemoPage() {
             type="button"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            重播完整动画
+            {demoCopy.replay}
           </button>
         </header>
 
         <div className="grid gap-4 xl:grid-cols-2 2xl:grid-cols-4">
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 01</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">待机眨眼 + 目光跟随</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo01.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo01.title}</h2>
             <p className="mt-2 max-w-[420px] text-[12px] leading-5 text-[#9ca3af]">
-              常驻状态只保留眼睛、呼吸光、随机眨眼和轻微目光跟随。鼠标经过附近时，她会悄悄看向你，但不会打断待机状态。
+              {demo01.description}
             </p>
 
             <div className="mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
-              <FlightCompanionAvatar followPointer idleBlink label="待机眨眼表情" size="lg" />
+              <FlightCompanionAvatar followPointer idleBlink label={demoCopy.avatarLabels.idleBlink} size="lg" />
             </div>
 
             <div className="mt-4 grid grid-cols-3 gap-2 text-[11px]">
               <div className="rounded-[6px] border border-white/[0.06] bg-white/[0.025] px-3 py-2">
-                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">Motion</div>
-                <div className="mt-1 text-[#d1d5db]">Gaze + Blink</div>
+                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{demoCopy.metrics.motion}</div>
+                <div className="mt-1 text-[#d1d5db]">{demoCopy.metrics.gazeBlink}</div>
               </div>
               <div className="rounded-[6px] border border-white/[0.06] bg-white/[0.025] px-3 py-2">
-                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">Interval</div>
-                <div className="mt-1 text-[#d1d5db]">2.2s - 5s</div>
+                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{demoCopy.metrics.interval}</div>
+                <div className="mt-1 text-[#d1d5db]">{demoCopy.metrics.intervalValue}</div>
               </div>
               <div className="rounded-[6px] border border-white/[0.06] bg-white/[0.025] px-3 py-2">
-                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">Role</div>
-                <div className="mt-1 text-[#d1d5db]">交互待机</div>
+                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-[#6b7280]">{demoCopy.metrics.role}</div>
+                <div className="mt-1 text-[#d1d5db]">{demoCopy.metrics.idleInteraction}</div>
               </div>
             </div>
           </section>
 
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 02</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">困了打瞌睡，然后惊醒四下张望</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo02.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo02.title}</h2>
             <p className="mt-2 max-w-[560px] text-[12px] leading-5 text-[#9ca3af]">
-              这是一条完整状态序列：待机、困倦、睡着，鼻涕泡慢慢鼓起来又破掉，然后惊醒四下张望，最后用脸颊光和汗滴收成一点尴尬。
-              适合长巡航中低频出现。
+              {demo02.description}
             </p>
 
             <div className="mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
               <FlightCompanionAvatar
                 key={sequenceKey}
                 demoSequence="nap-lookaround"
-                label="打瞌睡惊醒四下张望表情"
+                label={demoCopy.avatarLabels.napLookaround}
                 size="lg"
               />
             </div>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {sequenceSteps.map((step, index) => (
+              {demoCopy.sequenceSteps.map((step, index) => (
                 <span
                   className="rounded-[999px] border border-white/[0.06] bg-white/[0.025] px-2.5 py-1 font-mono text-[10px] text-[#9ca3af]"
                   key={step}
@@ -329,21 +315,21 @@ export function FlightCompanionDemoPage() {
           </section>
 
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 03</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">无聊张望，然后心情很好地轻轻摇摆</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo03.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo03.title}</h2>
             <p className="mt-2 max-w-[560px] text-[12px] leading-5 text-[#9ca3af]">
-              主待机始终是 Demo 01。这里模拟一次自主触发动画：从主待机进入无聊张望，随后进入笑眼轻摇摆。笑眼阶段点击她，会触发一次惊讶和委屈尴尬，播完回到主待机。
+              {demo03.description}
             </p>
 
             <div className="mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
               {demo3Mode === 'idle' ? (
-                <FlightCompanionAvatar followPointer idleBlink label="主待机表情" size="lg" />
+                <FlightCompanionAvatar followPointer idleBlink label={demoCopy.avatarLabels.mainIdle} size="lg" />
               ) : (
                 <FlightCompanionAvatar
                   clickReaction="shy-startle"
                   demoSequence="bored-cheerful"
                   key={sequenceKey}
-                  label="无聊张望后开心摇摆表情"
+                  label={demoCopy.avatarLabels.boredCheerful}
                   onReactionComplete={() => setDemo3Mode('idle')}
                   onSequenceComplete={() => setDemo3Mode('idle')}
                   size="lg"
@@ -360,11 +346,11 @@ export function FlightCompanionDemoPage() {
               }}
               type="button"
             >
-              模拟自主触发 Demo 03
+              {demo03.action}
             </button>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {boredSteps.map((step, index) => (
+              {demoCopy.boredSteps.map((step, index) => (
                 <span
                   className="rounded-[999px] border border-white/[0.06] bg-white/[0.025] px-2.5 py-1 font-mono text-[10px] text-[#9ca3af]"
                   key={step}
@@ -376,10 +362,10 @@ export function FlightCompanionDemoPage() {
           </section>
 
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 04</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">被小蝴蝶吸引</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo04.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo04.title}</h2>
             <p className="mt-2 max-w-[560px] text-[12px] leading-5 text-[#9ca3af]">
-              自主触发动作：小蝴蝶飞来，她先用睁眼追着看，随后开心成笑眼继续跟着看，飘出一个小音符。蝴蝶飞走后，目光回中，眨眨眼，回到主待机。
+              {demo04.description}
             </p>
 
             <div className="companion-demo-stage mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
@@ -396,12 +382,12 @@ export function FlightCompanionDemoPage() {
                   <FlightCompanionAvatar
                     expression={butterflyState.expression}
                     gazeOverride={butterflyState.gaze}
-                    label="追看蝴蝶的表情"
+                    label={demoCopy.avatarLabels.butterfly}
                     size="lg"
                   />
                 </>
               ) : (
-                <FlightCompanionAvatar followPointer idleBlink label="主待机表情" size="lg" />
+                <FlightCompanionAvatar followPointer idleBlink label={demoCopy.avatarLabels.mainIdle} size="lg" />
               )}
             </div>
 
@@ -411,15 +397,15 @@ export function FlightCompanionDemoPage() {
               onClick={() => setButterflyProgress(0)}
               type="button"
             >
-              模拟小蝴蝶飞来
+              {demo04.action}
             </button>
           </section>
 
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 05</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">悠闲喝一口咖啡</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo05.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo05.title}</h2>
             <p className="mt-2 max-w-[560px] text-[12px] leading-5 text-[#9ca3af]">
-              自主触发动作：她笑着拿来一杯热咖啡，靠近时看向杯子，小口喝一下。只有喝的瞬间出现嘴巴，随后咖啡离开并回到主待机。
+              {demo05.description}
             </p>
 
             <div className="companion-demo-stage mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
@@ -441,13 +427,13 @@ export function FlightCompanionDemoPage() {
                     <FlightCompanionAvatar
                       expression={coffeeState.expression}
                       gazeOverride={coffeeState.gaze}
-                      label="悠闲喝咖啡的表情"
+                      label={demoCopy.avatarLabels.coffee}
                       size="lg"
                     />
                   </span>
                 </>
               ) : (
-                <FlightCompanionAvatar followPointer idleBlink label="主待机表情" size="lg" />
+                <FlightCompanionAvatar followPointer idleBlink label={demoCopy.avatarLabels.mainIdle} size="lg" />
               )}
             </div>
 
@@ -457,15 +443,15 @@ export function FlightCompanionDemoPage() {
               onClick={() => setCoffeeProgress(0)}
               type="button"
             >
-              模拟拿来热咖啡
+              {demo05.action}
             </button>
           </section>
 
           <section className="rounded-[8px] border border-white/[0.06] bg-[#151515] p-5 shadow-[var(--shadow-inner)]">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">Demo 06</div>
-            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">歪头思考，然后灵光一闪</h2>
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#6b7280]">{demo06.index}</div>
+            <h2 className="mt-2 text-[16px] font-medium text-[#e5e7eb]">{demo06.title}</h2>
             <p className="mt-2 max-w-[560px] text-[12px] leading-5 text-[#9ca3af]">
-              自主触发动作：她轻轻歪头，做出一个实心思考手势，想了一会儿后感叹号亮起，像突然想到办法一样开心一下，然后回到主待机。
+              {demo06.description}
             </p>
 
             <div className="companion-demo-stage mt-8 flex h-[220px] items-center justify-center rounded-[8px] border border-white/[0.04] bg-white/[0.015]">
@@ -479,13 +465,13 @@ export function FlightCompanionDemoPage() {
                     <FlightCompanionAvatar
                       expression={ideaState.expression}
                       gazeOverride={ideaState.gaze}
-                      label="歪头思考的表情"
+                      label={demoCopy.avatarLabels.idea}
                       size="lg"
                     />
                   </span>
                 </>
               ) : (
-                <FlightCompanionAvatar followPointer idleBlink label="主待机表情" size="lg" />
+                <FlightCompanionAvatar followPointer idleBlink label={demoCopy.avatarLabels.mainIdle} size="lg" />
               )}
             </div>
 
@@ -495,7 +481,7 @@ export function FlightCompanionDemoPage() {
               onClick={() => setIdeaProgress(0)}
               type="button"
             >
-              模拟想到办法
+              {demo06.action}
             </button>
           </section>
         </div>

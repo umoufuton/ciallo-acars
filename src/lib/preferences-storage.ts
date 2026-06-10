@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type TimeDisplayMode = 'local' | 'utc';
+export type AppLanguage = 'zh-CN' | 'en-US';
 
 export type PersistedPreferences = {
   timeModeByUser?: Record<string, TimeDisplayMode>;
   simbriefUsernameByUser?: Record<string, string>;
+  language?: AppLanguage;
 };
 
 const STORAGE_KEY = 'ciallo_preferences_v1';
@@ -21,6 +23,7 @@ function normalizePersisted(input: unknown): PersistedPreferences {
       candidate.simbriefUsernameByUser && typeof candidate.simbriefUsernameByUser === 'object'
         ? candidate.simbriefUsernameByUser
         : {},
+    language: candidate.language === 'en-US' ? 'en-US' : 'zh-CN',
   };
 }
 

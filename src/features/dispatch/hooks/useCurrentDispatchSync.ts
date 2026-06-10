@@ -84,7 +84,8 @@ export function useCurrentDispatchSync({
     const current = getCurrentDispatch();
     if (!current?.localOnly) return;
     const sessionLocked = isSessionLocked() || current.dispatchStatus === 'IN_PROGRESS';
-    if (sessionLocked && isLockedDispatchIdentityPatch(patch)) return;
+    const identityPatch = isLockedDispatchIdentityPatch(patch);
+    if (sessionLocked && identityPatch && current.localDispatchSource !== 'quick') return;
     const nextDispatch = {
       ...current,
       ...patch,

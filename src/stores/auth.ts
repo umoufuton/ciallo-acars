@@ -1,9 +1,12 @@
 import { create } from 'zustand';
 import { ApiError, apiRequest, setAuthRefreshHandler } from '@/lib/api';
-import { backfillUnscoredPireps } from '@/features/pireps/api';
+import { backfillUnscoredPireps, ensureProgressionBackfill } from '@/features/pireps/api';
 import { flushPendingPirepUploads } from '@/features/pireps/pendingUploads';
 import type {
   AuthMeResponse,
+  AuthProgressionSummary,
+  ExternalAirlineImportPollResponse,
+  ExternalAirlineImportStartResponse,
   ExternalOauthPollResponse,
   ExternalOauthStartResponse,
   AccountContext,
@@ -34,6 +37,7 @@ type AuthStore = {
   pilot: PublicPilot | null;
   account: AccountContext | null;
   memberships: AirlineMembershipContext[];
+  progression: AuthProgressionSummary | null;
   lastAuthDebug: unknown | null;
   hydrateSession: () => Promise<void>;
   refreshSession: () => Promise<string | null>;
@@ -52,6 +56,8 @@ type AuthStore = {
   }) => Promise<void>;
   startExternalOauth: (username: string) => Promise<ExternalOauthStartResponse>;
   pollExternalOauth: (username: string, state: string) => Promise<ExternalOauthPollResponse>;
+  startExternalAirlineImport: (airlineCode: string) => Promise<ExternalAirlineImportStartResponse>;
+  pollExternalAirlineImport: (airlineCode: string, state: string) => Promise<ExternalAirlineImportPollResponse>;
   bootstrapAndSetPassword: (params: {
     username: string;
     bootstrapToken: string;
@@ -87,6 +93,7 @@ function emptyAuthState() {
     pilot: null,
     account: null,
     memberships: [],
+    progression: null,
     lastAuthDebug: null,
   };
 }
@@ -182,6 +189,20 @@ function kickPirepScoreBackfill(token: string) {
   });
 }
 
+function kickProgressionBackfill(token: string) {
+  return ensureProgressionBackfill(token)
+    .then((result) => {
+      if (result.started || result.reason === 'already_running') {
+        console.log('[auth.progressionBackfill] queued', result);
+      }
+      return result;
+    })
+    .catch((error) => {
+      console.error('[auth.progressionBackfill] failed', error);
+      return null;
+    });
+}
+
 function kickPendingPirepFlush(token: string) {
   void flushPendingPirepUploads(token)
     .then((result) => {
@@ -195,7 +216,9 @@ function kickPendingPirepFlush(token: string) {
 }
 
 function kickAuthenticatedBackgroundWork(token: string) {
-  kickPirepScoreBackfill(token);
+  void kickProgressionBackfill(token).finally(() => {
+    kickPirepScoreBackfill(token);
+  });
   kickPendingPirepFlush(token);
 }
 
@@ -211,6 +234,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   pilot: null,
   account: null,
   memberships: [],
+  progression: null,
   lastAuthDebug: null,
 
   hydrateSession: async () => {
@@ -254,6 +278,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         pilot: me.pilot,
         account: me.account ?? null,
         memberships: me.memberships ?? [],
+        progression: me.progression ?? null,
         lastAuthDebug: me,
       });
       kickAuthenticatedBackgroundWork(current.token ?? token);
@@ -341,6 +366,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       pilot: data.pilot,
       account: data.account ?? null,
       memberships: data.memberships ?? [],
+      progression: data.progression ?? null,
       lastAuthDebug: data,
     });
     kickAuthenticatedBackgroundWork(session.token);
@@ -366,6 +392,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       pilot: data.pilot,
       account: data.account ?? null,
       memberships: data.memberships ?? [],
+      progression: data.progression ?? null,
       lastAuthDebug: data,
     });
     kickAuthenticatedBackgroundWork(session.token);
@@ -406,6 +433,47 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     });
   },
 
+  startExternalAirlineImport: async (airlineCode: string) => {
+    const token = await get().ensureFreshToken();
+    if (!token) {
+      throw new Error('not authenticated');
+    }
+
+    return apiRequest<ExternalAirlineImportStartResponse>('/api/me/external-airline-import/start', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: { airlineCode },
+    });
+  },
+
+  pollExternalAirlineImport: async (airlineCode: string, state: string) => {
+    const token = await get().ensureFreshToken();
+    if (!token) {
+      throw new Error('not authenticated');
+    }
+
+    const result = await apiRequest<ExternalAirlineImportPollResponse>('/api/me/external-airline-import/poll', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: { airlineCode, state },
+    });
+
+    if (result.status === 'imported') {
+      set((storeState) => ({
+        memberships: result.memberships,
+        lastAuthDebug: storeState.lastAuthDebug && typeof storeState.lastAuthDebug === 'object'
+          ? { ...storeState.lastAuthDebug, memberships: result.memberships }
+          : storeState.lastAuthDebug,
+      }));
+    }
+
+    return result;
+  },
+
   bootstrapAndSetPassword: async ({ username, bootstrapToken, newPassword }) => {
     const passwordSet = await apiRequest<LoginResponse>('/api/auth/set-password', {
       method: 'POST',
@@ -427,6 +495,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       pilot: passwordSet.pilot,
       account: passwordSet.account ?? null,
       memberships: passwordSet.memberships ?? [],
+      progression: passwordSet.progression ?? null,
       lastAuthDebug: passwordSet,
     });
     kickAuthenticatedBackgroundWork(session.token);

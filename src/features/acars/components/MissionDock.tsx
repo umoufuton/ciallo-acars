@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, Camera, ChevronDown, ChevronUp, Minus, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ArrowRight, Camera, ChevronDown, ChevronUp, CircleHelp, Minus, Plus, Trash2, Upload, X } from 'lucide-react';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightEvent } from '@/stores/flight';
 import { formatDurationCompact } from '@/features/acars/lib/duration';
@@ -9,14 +9,49 @@ import { PHASE_LABELS } from '@/features/acars/lib/phase';
 import type { RouteAvailability, SelectedAirport } from '@/features/dispatch/uiTypes';
 import type { AirportMetarStatus } from '@/features/weather/types';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 type AirportPickerRole = 'departure' | 'arrival';
 type MissionDockMode = 'explore' | 'route-draft' | 'preflight' | 'active-flight';
+
+export type MissionDockProgression = {
+  reputation: {
+    rank: string;
+    label: string;
+    theme: string;
+  };
+  prestige: {
+    currentLabel: string;
+    nextLabel: string;
+    currentScore: string;
+    targetScore: string;
+    progressPercent: number;
+  };
+};
 
 const AVATAR_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
 const AVATAR_VIEW_SIZE = 260;
 const AVATAR_CROP_SIZE = 220;
 const AVATAR_OUTPUT_SIZE = 512;
+
+const PRESTIGE_GUIDE_TIERS = [
+  { name: 'Member', detail: '0 XP', tone: 'from-white/[0.18] to-white/[0.03]' },
+  { name: 'Basalt', detail: '500 - 8,500 XP', tone: 'from-zinc-300/[0.16] to-zinc-700/[0.10]' },
+  { name: 'Granite', detail: '10,000 - 43,000 XP', tone: 'from-sky-300/[0.24] to-slate-700/[0.12]' },
+  { name: 'Marble', detail: '50,000 - 155,000 XP', tone: 'from-amber-100/[0.26] to-slate-100/[0.08]' },
+  { name: 'Onyx', detail: '160,000 - 320,000 XP / 5,000 - 10,000 h', tone: 'from-amber-200/[0.24] to-black/[0.18]' },
+] as const;
+
+const REPUTATION_GUIDE_RANKS = [
+  { rank: 'R0', label: 'Novice', threshold: '起始', tone: 'bg-white/[0.04] text-white/[0.58] border-white/[0.08]' },
+  { rank: 'R1', label: 'Rated', threshold: '70 / 5班或10h', tone: 'bg-blue-300/[0.08] text-blue-100 border-blue-200/[0.18]' },
+  { rank: 'R2', label: 'Stable', threshold: '78 / 10班或25h', tone: 'bg-cyan-300/[0.08] text-cyan-100 border-cyan-200/[0.20]' },
+  { rank: 'R3', label: 'Skilled', threshold: '84 / 20班或40h', tone: 'bg-emerald-300/[0.08] text-emerald-100 border-emerald-200/[0.20]' },
+  { rank: 'R4', label: 'Expert', threshold: '88 / 30班或60h', tone: 'bg-amber-300/[0.08] text-amber-100 border-amber-200/[0.22]' },
+  { rank: 'R5', label: 'Elite', threshold: '92 / 40班或80h', tone: 'bg-orange-300/[0.10] text-orange-100 border-orange-200/[0.28]' },
+  { rank: 'R6', label: 'Mentor', threshold: '95 / 50班或110h', tone: 'bg-violet-300/[0.10] text-violet-100 border-violet-200/[0.30]' },
+  { rank: 'R7', label: 'Master', threshold: '97 / 60班或140h', tone: 'bg-amber-100/[0.11] text-amber-50 border-amber-100/[0.34]' },
+] as const;
 
 export type AvatarImageState = {
   url: string;
@@ -72,6 +107,7 @@ function AcarsDockLog({
   expanded: boolean;
   onToggleExpanded: () => void;
 }) {
+  const { copy } = useI18n();
   const latestEvents = useMemo(() => [...events].slice(-3).reverse(), [events]);
   const displayEvents = useMemo(() => (expanded ? [...events].reverse() : latestEvents), [events, expanded, latestEvents]);
   const phaseLabel = PHASE_LABELS[phase] ?? phase;
@@ -89,16 +125,16 @@ function AcarsDockLog({
           expanded ? 'pointer-events-none -translate-x-2 border-transparent pr-0 opacity-0 blur-[1px]' : 'translate-x-0 opacity-100 blur-0'
         )}
       >
-        <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">ACARS Phase</div>
+        <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">{copy.acars.missionDock.phase}</div>
         <div className="mt-1.5 truncate font-mono text-[18px] leading-none text-[#FEFEFE]">{phaseLabel}</div>
-        <div className="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-[#8A8A8A]">{events.length} log entries</div>
+        <div className="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-[#8A8A8A]">{events.length} {copy.acars.entries}</div>
         <div className="mt-auto grid gap-1.5">
           <button
             type="button"
             onClick={onCancelFlight}
             className="inline-flex h-7 items-center justify-center rounded-[5px] border border-rose-300/24 bg-rose-300/[0.075] font-mono text-[8px] uppercase tracking-[0.12em] text-rose-100/90 transition-colors hover:border-rose-300/40 hover:bg-rose-300/12"
           >
-            Cancel Flight
+            {copy.acars.overlays.cancelFlight}
           </button>
         </div>
       </div>
@@ -112,7 +148,7 @@ function AcarsDockLog({
               expanded ? 'opacity-100' : 'translate-y-1 opacity-0 group-hover/log:translate-y-0 group-hover/log:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100'
             )}
           >
-            Debug Cruise
+            {copy.acars.missionDock.debugCruise}
           </button>
         ) : null}
         <button
@@ -124,11 +160,11 @@ function AcarsDockLog({
           )}
         >
           {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
-          {expanded ? 'Collapse' : 'Expand'}
+          {expanded ? copy.acars.collapse : copy.acars.expand}
         </button>
         {displayEvents.length === 0 ? (
           <div className="flex h-full items-center rounded-[7px] border border-white/[0.06] bg-white/[0.025] px-3 font-mono text-[10px] text-[#858585]">
-            Waiting for ACARS event stream...
+            {copy.acars.missionDock.waitingEvents}
           </div>
         ) : (
           <div
@@ -197,6 +233,7 @@ export function HomeJourneyProgress({
   dockOffsetPx?: number;
   compactLayout?: boolean;
 }) {
+  const { copy, locale } = useI18n();
   const safeProgress = Math.min(1, Math.max(0, progress));
   const markerLeft = `${safeProgress * 100}%`;
   const progressLabel = `${Math.round(safeProgress * 100)}%`;
@@ -213,7 +250,7 @@ export function HomeJourneyProgress({
     >
       <div className={cn('flex items-center justify-between gap-3', compactLayout ? 'flex-wrap gap-y-1' : '')}>
         <div className="min-w-0">
-          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">Journey Progress</div>
+          <div className="text-[9px] uppercase tracking-[0.2em] text-[#8b95a5] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">{copy.acars.journey.title}</div>
           <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[#e5e7eb] [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
             <span>{departureIcao || '----'}</span>
             <span className="text-[#6f7784]">→</span>
@@ -223,11 +260,11 @@ export function HomeJourneyProgress({
         </div>
         <div className={cn('grid shrink-0 grid-cols-2 gap-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]', compactLayout ? 'text-left' : 'text-right')}>
           <div>
-            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">Remaining</div>
-            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{remainingDistanceNm == null ? '--' : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString('zh-CN')} nm</div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">{copy.acars.journey.remaining}</div>
+            <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{remainingDistanceNm == null ? copy.common.unavailable : Math.max(0, Math.round(remainingDistanceNm)).toLocaleString(locale)} {copy.common.units.nm}</div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">ETE</div>
+            <div className="text-[9px] uppercase tracking-[0.16em] text-[#6f7784]">{copy.acars.journey.ete}</div>
             <div className="mt-0.5 font-mono text-[12px] text-[#e5e7eb]">{formatDurationCompact(remainingSeconds)}</div>
           </div>
         </div>
@@ -361,6 +398,7 @@ export function AvatarEditorDialog({
   onPanChange: (pan: { x: number; y: number }) => void;
   onSave: () => void;
 }) {
+  const { copy } = useI18n();
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
 
   if (!open) return null;
@@ -409,15 +447,15 @@ export function AvatarEditorDialog({
       <div className="w-[min(440px,calc(100vw-40px))] rounded-[8px] border border-white/[0.09] bg-[#101010]/96 p-4 shadow-[0_28px_90px_rgba(0,0,0,0.62)]">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="font-mono text-[9px] uppercase tracking-[0.2em] text-[#7f8794]">Pilot Avatar</div>
-            <div className="mt-1 text-[16px] font-semibold text-[#FEFEFE]">上传并裁剪头像</div>
+            <div className="font-mono text-[9px] uppercase tracking-[0.2em] text-[#7f8794]">{copy.acars.missionDock.pilotAvatar}</div>
+            <div className="mt-1 text-[16px] font-semibold text-[#FEFEFE]">{copy.acars.missionDock.uploadAvatar}</div>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={uploading}
             className="flex h-8 w-8 items-center justify-center rounded-[6px] border border-white/[0.08] bg-white/[0.025] text-[#9aa3b2] transition-colors hover:border-white/[0.16] hover:text-white disabled:opacity-50"
-            title="关闭"
+            title={copy.common.actions.close}
           >
             <X className="h-4 w-4" />
           </button>
@@ -425,7 +463,7 @@ export function AvatarEditorDialog({
 
         <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-[6px] border border-dashed border-white/[0.12] bg-white/[0.025] px-3 py-2.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[#cbd5e1] transition-colors hover:border-cyan-200/25 hover:bg-cyan-200/[0.05]">
           <Upload className="h-4 w-4" />
-          选择不大于 5MB 的图片
+          {copy.acars.missionDock.chooseImage}
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"
@@ -456,7 +494,7 @@ export function AvatarEditorDialog({
               />
             ) : (
               <div className="flex h-full items-center justify-center px-8 text-center text-[11px] leading-5 text-[#747d8c]">
-                选择图片后，可拖动头像位置并用滑块缩放。
+                {copy.acars.missionDock.avatarHint}
               </div>
             )}
             <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,transparent_61%,rgba(0,0,0,0.58)_62%)]" />
@@ -466,7 +504,7 @@ export function AvatarEditorDialog({
 
         <div className="mt-4 grid gap-2">
           <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.16em] text-[#7f8794]">
-            <span>Scale</span>
+            <span>{copy.acars.missionDock.scale}</span>
             <span>{Math.round(zoom * 100)}%</span>
           </div>
           <div className="flex items-center gap-3">
@@ -494,7 +532,7 @@ export function AvatarEditorDialog({
             disabled={uploading}
             className="h-9 rounded-[6px] border border-white/[0.08] bg-white/[0.025] px-4 font-mono text-[9px] uppercase tracking-[0.12em] text-[#a7b0bf] transition-colors hover:bg-white/[0.05] disabled:opacity-50"
           >
-            Cancel
+            {copy.common.actions.cancel}
           </button>
           <button
             type="button"
@@ -502,8 +540,206 @@ export function AvatarEditorDialog({
             disabled={!image || uploading}
             className="h-9 rounded-[6px] border border-cyan-200/30 bg-cyan-200/[0.12] px-4 font-mono text-[9px] uppercase tracking-[0.12em] text-cyan-50 transition-colors hover:bg-cyan-200/[0.18] disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {uploading ? 'Saving...' : 'Save Avatar'}
+            {uploading ? copy.acars.missionDock.savingAvatar : copy.acars.missionDock.saveAvatar}
           </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function ProgressionGuideDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { copy } = useI18n();
+  const [mounted, setMounted] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return undefined;
+    }
+
+    if (!mounted) return undefined;
+    const timeout = window.setTimeout(() => setMounted(false), 180);
+    return () => window.clearTimeout(timeout);
+  }, [mounted, open]);
+
+  useEffect(() => {
+    if (!mounted) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mounted, onClose]);
+
+  if (!mounted) return null;
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className={cn(
+        'progression-guide-overlay pointer-events-auto fixed inset-0 z-[1850] flex items-center justify-center bg-black/[0.72] px-5 py-6 backdrop-blur-md',
+        open ? 'progression-guide-overlay--enter' : 'progression-guide-overlay--exit'
+      )}
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="progression-guide-title"
+        className={cn(
+          'progression-guide-panel max-h-[calc(100vh-48px)] w-[min(880px,calc(100vw-40px))] overflow-hidden rounded-[10px] border border-white/[0.1] bg-[radial-gradient(circle_at_16%_0%,rgba(103,232,249,0.12),transparent_28%),radial-gradient(circle_at_90%_8%,rgba(255,154,118,0.12),transparent_30%),linear-gradient(145deg,rgba(18,18,18,0.97),rgba(6,8,10,0.97))] shadow-[0_28px_96px_rgba(0,0,0,0.68)]',
+          open ? 'progression-guide-panel--enter' : 'progression-guide-panel--exit'
+        )}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-5 py-4">
+          <div className="min-w-0">
+            <div className="font-mono text-[9px] uppercase tracking-[0.22em] text-cyan-100/[0.56]">{copy.acars.missionDock.pilotProgression}</div>
+            <h2 id="progression-guide-title" className="mt-1 text-[18px] font-semibold leading-none text-[#FEFEFE]">
+              {copy.acars.missionDock.progressionHelp}
+            </h2>
+            <p className="mt-2 max-w-[640px] text-[12px] leading-5 text-white/[0.58]">
+              {copy.acars.missionDock.progressionDescription}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-white/[0.08] bg-white/[0.025] text-[#9aa3b2] transition-colors hover:border-white/[0.16] hover:text-white"
+            title={copy.common.actions.close}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid max-h-[calc(100vh-150px)] gap-4 overflow-y-auto p-5">
+          <div className="grid gap-3 rounded-[8px] border border-white/[0.08] bg-white/[0.025] p-3 sm:grid-cols-2">
+            <div className="rounded-[7px] border border-cyan-100/[0.12] bg-cyan-100/[0.04] px-3 py-2.5">
+              <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-cyan-100/[0.64]">{copy.acars.missionDock.prestige}</div>
+              <div className="mt-1 text-[12px] leading-5 text-white/[0.74]">
+                {copy.acars.missionDock.prestigeDescription}
+              </div>
+            </div>
+            <div className="rounded-[7px] border border-orange-100/[0.14] bg-orange-100/[0.045] px-3 py-2.5">
+              <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-orange-100/[0.66]">{copy.acars.missionDock.pr}</div>
+              <div className="mt-1 text-[12px] leading-5 text-white/[0.74]">
+                {copy.acars.missionDock.prDescription}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <section className="overflow-hidden rounded-[8px] border border-cyan-100/[0.12] bg-cyan-100/[0.035]">
+              <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
+                <div>
+                  <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-100/[0.60]">{copy.acars.missionDock.prestige}</div>
+                  <div className="mt-1 text-[15px] font-semibold text-white">{copy.acars.missionDock.prestigeSubtitle}</div>
+                </div>
+                <span className="rounded-full border border-cyan-100/[0.18] bg-cyan-100/[0.07] px-2.5 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-cyan-50/[0.86]">
+                  {copy.acars.missionDock.prestigeRule}
+                </span>
+              </div>
+
+              <div className="grid gap-3 p-4">
+                <div className="grid grid-cols-5 gap-1.5">
+                  {PRESTIGE_GUIDE_TIERS.map((tier) => (
+                    <div key={tier.name} className="min-w-0">
+                      <div className={cn('h-10 rounded-[6px] border border-white/[0.1] bg-gradient-to-br shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]', tier.tone)} />
+                      <div className="mt-1 truncate text-center font-mono text-[8px] uppercase tracking-[0.1em] text-white/[0.76]">{tier.name}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-1.5">
+                  {PRESTIGE_GUIDE_TIERS.map((tier) => (
+                    <div key={tier.name} className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2 rounded-[6px] bg-white/[0.035] px-2.5 py-2">
+                      <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-white/[0.78]">{tier.name}</span>
+                      <span className="min-w-0 text-right font-mono text-[9px] leading-4 text-cyan-50/[0.64]">{tier.detail}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="overflow-hidden rounded-[6px] border border-cyan-100/[0.11] bg-black/[0.16]">
+                  <table className="w-full table-fixed border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-cyan-100/[0.10] bg-cyan-100/[0.045] font-mono text-[8px] uppercase tracking-[0.12em] text-cyan-100/[0.58]">
+                        <th className="w-[72px] px-2.5 py-2 font-semibold">{copy.acars.missionDock.rule}</th>
+                        <th className="px-2.5 py-2 font-semibold">{copy.acars.missionDock.settlement}</th>
+                        <th className="w-[34%] px-2.5 py-2 font-semibold">{copy.acars.missionDock.description}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06] text-[10px] leading-4 text-white/[0.72]">
+                      {copy.acars.missionDock.prestigeRules.map(([rule, method, note]) => (
+                        <tr key={rule}>
+                          <td className="px-2.5 py-2 font-mono text-[9px] uppercase tracking-[0.08em] text-cyan-50/[0.82]">{rule}</td>
+                          <td className="px-2.5 py-2">{method}</td>
+                          <td className="px-2.5 py-2 text-white/[0.56]">{note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <section className="overflow-hidden rounded-[8px] border border-orange-100/[0.13] bg-orange-100/[0.035]">
+              <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
+                <div>
+                  <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-orange-100/[0.62]">{copy.acars.missionDock.pr}</div>
+                  <div className="mt-1 text-[15px] font-semibold text-white">{copy.acars.missionDock.prSubtitle}</div>
+                </div>
+                <span className="rounded-full border border-orange-100/[0.20] bg-orange-100/[0.08] px-2.5 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-orange-50/[0.88]">
+                  {copy.acars.missionDock.prRule}
+                </span>
+              </div>
+
+              <div className="grid gap-3 p-4">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {REPUTATION_GUIDE_RANKS.map((rank) => (
+                    <div key={rank.rank} className={cn('min-w-0 rounded-[6px] border px-2 py-1.5 font-mono leading-none', rank.tone)}>
+                      <div className="text-[9px] font-black">{rank.rank}</div>
+                      <div className="mt-1 truncate text-[8px] font-semibold">{rank.label}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-1.5">
+                  {REPUTATION_GUIDE_RANKS.slice(1).map((rank) => (
+                    <div key={rank.rank} className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-2 rounded-[6px] bg-white/[0.035] px-2.5 py-2">
+                      <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-white/[0.80]">
+                        {rank.rank} {rank.label}
+                      </span>
+                      <span className="min-w-0 text-right font-mono text-[9px] leading-4 text-orange-50/[0.66]">{rank.threshold}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="overflow-hidden rounded-[6px] border border-orange-100/[0.12] bg-black/[0.16]">
+                  <table className="w-full table-fixed border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-orange-100/[0.11] bg-orange-100/[0.05] font-mono text-[8px] uppercase tracking-[0.12em] text-orange-100/[0.60]">
+                        <th className="w-[72px] px-2.5 py-2 font-semibold">{copy.acars.missionDock.rule}</th>
+                        <th className="px-2.5 py-2 font-semibold">{copy.acars.missionDock.settlement}</th>
+                        <th className="w-[34%] px-2.5 py-2 font-semibold">{copy.acars.missionDock.description}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06] text-[10px] leading-4 text-white/[0.72]">
+                      {copy.acars.missionDock.reputationRules.map(([rule, method, note]) => (
+                        <tr key={rule}>
+                          <td className="px-2.5 py-2 font-mono text-[9px] uppercase tracking-[0.08em] text-orange-50/[0.84]">{rule}</td>
+                          <td className="px-2.5 py-2">{method}</td>
+                          <td className="px-2.5 py-2 text-white/[0.56]">{note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </div>
+
         </div>
       </div>
     </div>,
@@ -558,9 +794,10 @@ function AirportPickerField({
   onOpen: () => void;
   onClear: () => void;
 }) {
+  const { copy } = useI18n();
   const selected = airport != null;
   const code = airport?.iata ? `${airport.icao} / ${airport.iata}` : airport?.icao;
-  const metarText = metar.loading ? 'METAR loading' : metar.summary ?? metar.error ?? null;
+  const metarText = metar.loading ? copy.weather.metarLoading : metar.summary ?? metar.error ?? null;
 
   return (
     <div
@@ -584,7 +821,7 @@ function AirportPickerField({
       <span className={cn('shrink-0', compact ? 'min-w-[68px]' : 'min-w-[92px]')}>
         <span className="flex items-center gap-1.5">
           <span className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">{label}</span>
-          {airport?.isBase ? <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-1.5 py-0.5 font-mono text-[7px] uppercase tracking-[0.08em] text-amber-100">Base</span> : null}
+          {airport?.isBase ? <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-1.5 py-0.5 font-mono text-[7px] uppercase tracking-[0.08em] text-amber-100">{copy.acars.missionDock.base}</span> : null}
         </span>
         {selected ? (
           <span className={cn('mt-2 block whitespace-nowrap font-mono leading-none text-[#FEFEFE]', compact ? 'text-[13px]' : 'text-[15px]')}>{code}</span>
@@ -630,8 +867,7 @@ export function MissionDock({
   pilotName,
   pilotCode,
   pilotAvatarUrl,
-  currentAirport,
-  lastFlightSince,
+  progression,
   departure,
   arrival,
   departureAirport,
@@ -672,8 +908,7 @@ export function MissionDock({
   pilotName: string;
   pilotCode: string;
   pilotAvatarUrl?: string | null;
-  currentAirport: string;
-  lastFlightSince: string;
+  progression?: MissionDockProgression | null;
   departure: string;
   arrival: string;
   departureAirport: SelectedAirport | null;
@@ -711,25 +946,27 @@ export function MissionDock({
   onCancelDelete: () => void;
   onAvatarChange?: (imageDataUrl: string) => Promise<void>;
 }) {
+  const { copy } = useI18n();
   const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
   const [avatarImage, setAvatarImage] = useState<AvatarImageState | null>(null);
   const [avatarZoom, setAvatarZoom] = useState(1);
   const [avatarPan, setAvatarPan] = useState({ x: 0, y: 0 });
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [avatarSaving, setAvatarSaving] = useState(false);
+  const [progressionGuideOpen, setProgressionGuideOpen] = useState(false);
   const hasRouteDraft = departure.length > 0 || arrival.length > 0;
   const hasPreflight = Boolean(dispatch) || quickDispatchPreflight;
   const mode: MissionDockMode = isTracking ? 'active-flight' : hasPreflight ? 'preflight' : hasRouteDraft ? 'route-draft' : 'explore';
   const modeLabel =
     mode === 'active-flight'
-      ? 'ACARS Recording'
+      ? 'ACARS 记录中'
       : mode === 'preflight'
-        ? 'Dispatch Ready'
+        ? '签派就绪'
         : mode === 'route-draft'
-          ? 'Route Draft'
-          : 'Flight Standby';
-  const primaryLabel = mode === 'preflight' ? 'Review Dispatch' : mode === 'route-draft' ? 'Continue Dispatch' : 'Create Dispatch';
-  const secondaryLabel = mode === 'preflight' ? 'Full Edit' : 'Full Dispatch';
+          ? '航线草稿'
+          : '待命';
+  const primaryLabel = mode === 'preflight' ? '复核签派' : mode === 'route-draft' ? '继续签派' : '创建签派';
+  const secondaryLabel = mode === 'preflight' ? '完整编辑' : '完整签派';
   const isLocalQuickPreflight = quickDispatchPreflight && !isTracking;
   const title =
     mode === 'explore'
@@ -749,6 +986,9 @@ export function MissionDock({
           : 'bg-[#777] text-[#777]';
   const greeting = getPilotGreeting();
   const initials = (pilotCode !== '----' ? pilotCode : pilotName).slice(0, 2).toUpperCase();
+  const reputation = progression?.reputation ?? { rank: 'R0', label: 'Novice', theme: 'r0' };
+  const prestige = progression?.prestige ?? { currentLabel: 'Member', nextLabel: 'Basalt I', currentScore: '0 XP', targetScore: '500 XP', progressPercent: 0 };
+  const prestigeProgressPercent = Math.min(100, Math.max(0, prestige.progressPercent));
   const hasVccaRoute = routeAvailability.status === 'available' && routeAvailability.routeCount > 0;
   const canQuickDispatch = departureAirport != null && arrivalAirport != null;
   const hideLeftSection = compactLeftSection || compactLayout || (mode === 'active-flight' && acarsLogExpanded);
@@ -813,7 +1053,7 @@ export function MissionDock({
     <section
       className={cn(
         'absolute bottom-5 right-5 z-[500] overflow-hidden rounded-[8px] border border-[#2A2B2B]/90 shadow-[0_18px_54px_rgba(0,0,0,0.38)] backdrop-blur-md transition-[left,height,background-color,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
-        denseLayout ? 'px-3 py-3' : 'px-4 py-3.5',
+        denseLayout ? 'px-3 py-3' : 'px-4 py-3',
         quickDispatchHudOpen && !quickDispatchHudCollapsed ? '' : 'left-5',
         mode === 'active-flight' && acarsLogExpanded ? 'h-[min(560px,calc(100vh-128px))]' : 'h-[120px]',
         mode === 'active-flight'
@@ -842,7 +1082,7 @@ export function MissionDock({
       >
         <div
           className={cn(
-            'grid min-w-0 grid-rows-[auto_auto] content-center gap-2.5 overflow-hidden border-r border-white/[0.07] pr-4 transition-[opacity,transform,filter,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            'grid min-w-0 grid-rows-[auto_auto] content-center gap-1.5 overflow-hidden border-r border-white/[0.07] pr-4 transition-[opacity,transform,filter,border-color,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
             hideLeftSection
               ? 'pointer-events-none -translate-x-2 border-transparent pr-0 opacity-0 blur-[1px]'
               : 'translate-x-0 opacity-100 blur-0'
@@ -881,6 +1121,22 @@ export function MissionDock({
                 <div className="truncate text-[13px] font-medium leading-none text-[#FEFEFE]">
                   {greeting}，{pilotName}
                 </div>
+                <span
+                  className={`pilot-hub-rp-tag mission-dock-rp-tag pilot-hub-rp-tag--${reputation.theme}`}
+                  title={`${reputation.rank} ${reputation.label}`}
+                >
+                  <span>{reputation.rank}</span>
+                  <b>{reputation.label}</b>
+                </span>
+                <button
+                  type="button"
+                  className="mission-dock-progression-help"
+                  onClick={() => setProgressionGuideOpen(true)}
+                  aria-label={copy.acars.missionDock.progressionHelp}
+                  title={copy.acars.missionDock.progressionHelp}
+                >
+                  <CircleHelp />
+                </button>
                 <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full shadow-[0_0_12px_currentColor]', statusTone)} />
               </div>
               <div className="mt-1.5 flex min-w-0 items-center gap-2 font-mono text-[9px] uppercase tracking-[0.14em] text-[#858585]">
@@ -891,7 +1147,7 @@ export function MissionDock({
             </div>
           </div>
 
-          <div className="relative h-[32px] min-w-0 overflow-hidden">
+          <div className="relative h-[48px] min-w-0 overflow-hidden">
             <div
               className={cn(
                 'absolute inset-x-0 top-1/2 -translate-y-1/2 transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
@@ -901,26 +1157,31 @@ export function MissionDock({
               )}
             >
               <div className="codex-preflight-wait min-w-0 truncate font-mono text-[11px] tracking-[0.06em]">
-                等待您泊入机位...
+                {copy.acars.missionDock.waitingOnBlocks}
               </div>
             </div>
 
             <div
               className={cn(
-                'absolute inset-0 grid min-w-0 grid-cols-[minmax(0,72px)_minmax(0,1fr)] items-center gap-3 transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                'absolute inset-0 grid min-w-0 content-center gap-1.5 transition-[opacity,transform,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
                 isLocalQuickPreflight
                   ? 'pointer-events-none -translate-y-1.5 opacity-0 blur-[1px]'
                   : 'translate-y-0 opacity-100 blur-0'
               )}
             >
-              <div className="min-w-0">
-                <div className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">Current</div>
-                <div className="mt-0.5 truncate font-mono text-[11px] text-[#FEFEFE]">{currentAirport}</div>
+              <div className="flex min-w-0 items-center justify-between gap-3 font-mono text-[8px] uppercase tracking-[0.12em]">
+                <span className="min-w-0 truncate text-[#FEFEFE]">{prestige.currentLabel}</span>
+                <span className="min-w-0 truncate text-right text-[#9fb0c2]">{prestige.nextLabel}</span>
               </div>
-
-              <div className="min-w-0">
-                <div className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#6f7784]">Last</div>
-                <div className="mt-0.5 truncate text-[11px] text-[#dfe7f2]">{lastFlightSince}</div>
+              <div className="relative h-1.5 min-w-0 overflow-hidden rounded-full bg-white/[0.075]">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-cyan-300/75 via-sky-200/90 to-[#FF6363]/85 shadow-[0_0_14px_rgba(103,232,249,0.24)] transition-[width] duration-500 ease-out"
+                  style={{ width: `${prestigeProgressPercent}%` }}
+                />
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-3 font-mono text-[8px] uppercase tracking-[0.1em]">
+                <span className="min-w-0 truncate text-cyan-100/80">{prestige.currentScore}</span>
+                <span className="min-w-0 truncate text-right text-[#748092]">{prestige.targetScore}</span>
               </div>
             </div>
           </div>
@@ -949,20 +1210,20 @@ export function MissionDock({
                 )}
               >
                 <AirportPickerField
-                  label="Departure"
+                  label={copy.common.fields.departure}
                   airport={departureAirport}
                   metar={departureMetar}
-                  placeholder="搜索机场，或从地图选择"
+                  placeholder={copy.acars.missionDock.searchAirportPlaceholder}
                   compact={fieldCompact}
                   onOpen={() => onOpenAirportSearch('departure')}
                   onClear={() => onClearAirport('departure')}
                 />
                 <ArrowRight className="h-3.5 w-3.5 text-[#FF6363]/90" />
                 <AirportPickerField
-                  label="Arrival"
+                  label={copy.common.fields.arrival}
                   airport={arrivalAirport}
                   metar={arrivalMetar}
-                  placeholder="搜索机场，或从地图选择"
+                  placeholder={copy.acars.missionDock.searchAirportPlaceholder}
                   compact={fieldCompact}
                   onOpen={() => onOpenAirportSearch('arrival')}
                   onClear={() => onClearAirport('arrival')}
@@ -979,14 +1240,14 @@ export function MissionDock({
                 )}
               >
                 <div className="min-w-0">
-                  <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">Preflight Route</div>
+                  <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-[#6f7784]">{copy.dispatch.preflightRoute}</div>
                   <div className={cn('mt-1.5 truncate font-mono leading-none text-[#FEFEFE]', fieldCompact ? 'text-[16px]' : 'text-[18px]')}>{title}</div>
                   <div className={cn('mt-1.5 truncate text-[11px] leading-none', shouldUseWaitingText ? 'codex-waiting-text' : 'text-[#E8E8E8]')}>{statusText}</div>
                 </div>
 
                 <div className="grid min-w-0 grid-cols-2 gap-3 [text-shadow:0_1px_3px_rgba(0,0,0,0.7)]">
-                  <MissionDockMetric label="Distance" value={activeDistance} />
-                  <MissionDockMetric label="ETE" value={dispatch?.estimatedTime || '--:--'} />
+                  <MissionDockMetric label={copy.common.fields.distance} value={activeDistance} />
+                  <MissionDockMetric label={copy.common.fields.ete} value={dispatch?.estimatedTime || '--:--'} />
                 </div>
               </div>
             </>
@@ -1004,11 +1265,11 @@ export function MissionDock({
               <>
                 {hasVccaRoute ? (
                   <MissionDockButton onClick={onVccaDispatch} variant="primary">
-                    Dispatch with vCCA
+                    {copy.dispatch.dispatchWithVcca}
                     <ArrowRight className="h-3 w-3" />
                   </MissionDockButton>
                 ) : null}
-                <MissionDockButton onClick={onSecondaryAction} disabled={!canQuickDispatch}>Quick Dispatch</MissionDockButton>
+                <MissionDockButton onClick={onSecondaryAction} disabled={!canQuickDispatch}>{copy.dispatch.quickDispatch}</MissionDockButton>
               </>
             ) : mode === 'preflight' && !isTracking ? (
               confirmingDelete ? (
@@ -1018,14 +1279,14 @@ export function MissionDock({
                     onClick={onDeleteDispatch}
                     className="rounded-[5px] border border-rose-300/30 bg-rose-300/10 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.08em] text-rose-100 hover:bg-rose-300/18"
                   >
-                    Confirm
+                    {copy.common.actions.confirm}
                   </button>
                   <button
                     type="button"
                     onClick={onCancelDelete}
                     className="rounded-[5px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.08em] text-[#8A8A8A] hover:bg-white/[0.05]"
                   >
-                    Cancel
+                    {copy.common.actions.cancel}
                   </button>
                 </div>
               ) : (
@@ -1033,10 +1294,10 @@ export function MissionDock({
                   type="button"
                   onClick={onStartDelete}
                   className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[5px] border border-white/[0.08] bg-white/[0.025] font-mono text-[8px] uppercase tracking-[0.12em] text-[#8A8A8A] transition-colors hover:border-rose-300/25 hover:bg-rose-300/10 hover:text-rose-100"
-                  title="取消当前签派"
+                  title={copy.dispatch.cancelDispatch}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Cancel
+                  {copy.common.actions.cancel}
                 </button>
               )
             ) : (
@@ -1056,14 +1317,14 @@ export function MissionDock({
                     onClick={onDeleteDispatch}
                     className="rounded-[5px] border border-rose-300/30 bg-rose-300/10 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.08em] text-rose-100 hover:bg-rose-300/18"
                   >
-                    Confirm
+                    {copy.common.actions.confirm}
                   </button>
                   <button
                     type="button"
                     onClick={onCancelDelete}
                     className="rounded-[5px] border border-white/[0.08] bg-white/[0.025] px-2 py-1 font-mono text-[8px] uppercase tracking-[0.08em] text-[#8A8A8A] hover:bg-white/[0.05]"
                   >
-                    Cancel
+                    {copy.common.actions.cancel}
                   </button>
                 </div>
               ) : (
@@ -1071,7 +1332,7 @@ export function MissionDock({
                   type="button"
                   onClick={onStartDelete}
                   className="inline-flex h-7 items-center justify-center rounded-[5px] border border-white/[0.08] bg-white/[0.025] text-[#8A8A8A] transition-colors hover:border-rose-300/25 hover:bg-rose-300/10 hover:text-rose-100"
-                  title="删除当前签派"
+                  title={copy.dispatch.deleteDispatch}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -1097,6 +1358,7 @@ export function MissionDock({
         onPanChange={setAvatarPan}
         onSave={() => void handleAvatarSave()}
       />
+      <ProgressionGuideDialog open={progressionGuideOpen} onClose={() => setProgressionGuideOpen(false)} />
     </section>
   );
 }

@@ -6,6 +6,8 @@ import { ApiError, apiRequest } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
 import type { FlightEvent, PositionReport } from '@/stores/flight';
+import { formatCopy, useI18n } from '@/i18n';
+import type { AppLocaleMessages } from '@/i18n/locales/types';
 
 const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const REPORT_PANEL_CLASS = 'rounded-[6px] border border-[#2A2B2B] bg-[#161616] p-3 shadow-none';
@@ -191,11 +193,11 @@ function toTimestampMs(input: string | null | undefined): number {
   return parsed ? parsed.getTime() : Number.NEGATIVE_INFINITY;
 }
 
-function formatDateTime(input: string | null | undefined, useUtc: boolean): string {
+function formatDateTime(input: string | null | undefined, useUtc: boolean, locale: string): string {
   if (!input) return '--';
   const date = parseTimestamp(input);
   if (!date || Number.isNaN(date.getTime())) return input;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(locale, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -207,11 +209,11 @@ function formatDateTime(input: string | null | undefined, useUtc: boolean): stri
   });
 }
 
-function formatHoverTime(input: string, useUtc: boolean): string {
+function formatHoverTime(input: string, useUtc: boolean, locale: string): string {
   if (!input) return '--';
   const date = parseTimestamp(input);
   if (!date || Number.isNaN(date.getTime())) return input;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(locale, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -419,11 +421,11 @@ function trackDistanceNm(points: TrackPoint[]): number | null {
   return distance > 1 ? distance : null;
 }
 
-function formatStatusLabel(status: string | null | undefined): string {
+function formatStatusLabel(status: string | null | undefined, copy: AppLocaleMessages): string {
   const normalized = (status ?? 'unknown').trim().toUpperCase();
-  if (normalized === 'ACCEPTED') return 'Accept';
-  if (normalized === 'REJECTED') return 'Reject';
-  if (!normalized) return 'Unknown';
+  if (normalized === 'ACCEPTED') return copy.pireps.statusAccepted;
+  if (normalized === 'REJECTED') return copy.pireps.statusRejected;
+  if (!normalized) return copy.common.unknown;
   return normalized.charAt(0) + normalized.slice(1).toLowerCase();
 }
 
@@ -465,7 +467,7 @@ function displayAircraft(row: Pick<PirepListRow, 'aircraft_registration' | 'airc
 }
 
 function displaySubmittedAt(row: Pick<PirepListRow, 'source_created_at' | 'created_at'>): string {
-  return row.created_at || row.source_created_at || '';
+  return row.source_created_at || row.created_at || '';
 }
 
 function sourceLabel(row: Pick<PirepListRow, 'flight_scope' | 'source_system'>): string {
@@ -493,11 +495,11 @@ function listScoreTone(score: FlightScoreView | null): string {
   return 'border-[#2A2B2B] bg-[#0A0A0A] text-[#888888]';
 }
 
-function listScoreLabel(score: FlightScoreView | null): string {
-  if (score?.status === 'complete') return score.score == null ? '已评分' : `${Math.round(score.score)}`;
-  if (score?.status === 'pending') return '评分中';
-  if (score?.status === 'error') return '失败';
-  return '待评';
+function listScoreLabel(score: FlightScoreView | null, copy: AppLocaleMessages): string {
+  if (score?.status === 'complete') return score.score == null ? copy.pireps.scoreAlreadyDone : `${Math.round(score.score)}`;
+  if (score?.status === 'pending') return copy.pireps.scorePending;
+  if (score?.status === 'error') return copy.pireps.scoreErrorShort;
+  return copy.pireps.scoreWaiting;
 }
 
 function parseLocalDateTimeInputToMs(input: string): number | null {
@@ -593,6 +595,7 @@ async function fetchAirportNameByIcao(icao: string): Promise<string | null> {
 }
 
 function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime: boolean }) {
+  const { copy, locale } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
   const mapRef = useRef<import('leaflet').Map | null>(null);
@@ -682,11 +685,11 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
 
       marker.bindTooltip(
         `<div style="display:grid;gap:3px;min-width:190px">
-          <div><span style="opacity:.72">Lat/Lon</span> <b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
-          <div><span style="opacity:.72">Time</span> <b>${formatHoverTime(point.timestamp, useUtcTime)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
-          <div><span style="opacity:.72">Altitude</span> <b>${Math.round(point.altitude)} ft</b></div>
-          <div><span style="opacity:.72">Ground Speed</span> <b>${Math.round(point.groundSpeed)} kt</b></div>
-          <div><span style="opacity:.72">Heading</span> <b>${Math.round(point.heading)} deg</b></div>
+          <div><span style="opacity:.72">${copy.aircraftData.latitude}/${copy.aircraftData.longitude}</span> <b>${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}</b></div>
+          <div><span style="opacity:.72">${copy.common.fields.time}</span> <b>${formatHoverTime(point.timestamp, useUtcTime, locale)} ${useUtcTime ? 'UTC' : 'LT'}</b></div>
+          <div><span style="opacity:.72">${copy.common.fields.altitude}</span> <b>${Math.round(point.altitude)} ft</b></div>
+          <div><span style="opacity:.72">${copy.aircraftData.groundSpeed}</span> <b>${Math.round(point.groundSpeed)} kt</b></div>
+          <div><span style="opacity:.72">${copy.aircraftData.heading}</span> <b>${Math.round(point.heading)} deg</b></div>
         </div>`,
         {
           direction: 'top',
@@ -715,13 +718,24 @@ function TrackMap({ points, useUtcTime }: { points: PositionReport[]; useUtcTime
     }).addTo(layers);
 
     map.fitBounds(L.latLngBounds(latLngs), { padding: [24, 24], maxZoom: 9 });
-  }, [mapReadyTick, trackPoints, useUtcTime]);
+  }, [
+    copy.aircraftData.groundSpeed,
+    copy.aircraftData.heading,
+    copy.aircraftData.latitude,
+    copy.aircraftData.longitude,
+    copy.common.fields.altitude,
+    copy.common.fields.time,
+    locale,
+    mapReadyTick,
+    trackPoints,
+    useUtcTime,
+  ]);
 
   return (
     <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
       <div ref={containerRef} className="h-full w-full" />
       <div className="pointer-events-none absolute left-3 top-3 z-[1200] rounded-[8px] bg-black/45 px-2 py-1 font-mono text-[10px] text-[#c9d0db] backdrop-blur-sm">
-        TRACK {trackPoints.length} PTS
+        {copy.pireps.track} {trackPoints.length} {copy.pireps.pointsAbbr}
       </div>
     </section>
   );
@@ -739,36 +753,36 @@ function deriveFlightScore(source: PirepScoreFields | null | undefined): FlightS
   };
 }
 
-function formatScoreGrade(score: FlightScoreView | null) {
+function formatScoreGrade(score: FlightScoreView | null, copy: AppLocaleMessages) {
   const raw = score?.grade?.trim();
   if (raw) {
     const normalized = raw.toLowerCase();
-    if (normalized === 'excellent') return '优秀';
-    if (normalized === 'good') return '良好';
-    if (normalized === 'fair') return '合格';
-    if (normalized === 'poor') return '需改进';
+    if (normalized === 'excellent') return copy.pireps.scoreGradeExcellent;
+    if (normalized === 'good') return copy.pireps.scoreGradeGood;
+    if (normalized === 'fair') return copy.pireps.scoreGradeFair;
+    if (normalized === 'poor') return copy.pireps.scoreGradePoor;
     return raw;
   }
 
   const value = score?.score;
   if (value == null) return null;
-  if (value >= 95) return '优秀';
-  if (value >= 85) return '良好';
-  if (value >= 70) return '合格';
-  return '需改进';
+  if (value >= 95) return copy.pireps.scoreGradeExcellent;
+  if (value >= 85) return copy.pireps.scoreGradeGood;
+  if (value >= 70) return copy.pireps.scoreGradeFair;
+  return copy.pireps.scoreGradePoor;
 }
 
-function formatScoreSummary(score: FlightScoreView | null) {
+function formatScoreSummary(score: FlightScoreView | null, copy: AppLocaleMessages) {
   if (score?.status === 'complete') {
-    return score.summary || '评分已完成，但 Agent 未返回摘要。';
+    return score.summary || copy.pireps.scoreSummaryCompleteFallback;
   }
   if (score?.status === 'error') {
-    return score.error || '评分失败，请稍后重试。';
+    return score.error || copy.pireps.scoreSummaryErrorFallback;
   }
   if (score?.status === 'pending') {
-    return '评分 Agent 正在处理这份报告，完成后会自动显示分数和摘要。';
+    return copy.pireps.scoreSummaryPending;
   }
-  return '这份报告暂时还没有评分结果。';
+  return copy.pireps.scoreSummaryMissing;
 }
 
 function scoreAccent(score: FlightScoreView | null) {
@@ -815,16 +829,23 @@ function scoreAccent(score: FlightScoreView | null) {
 }
 
 function FlightScoreCard({ score }: { score: FlightScoreView | null }) {
+  const { copy } = useI18n();
   const displayScore = score?.score == null ? '--' : String(score.score);
   const isComplete = score?.status === 'complete';
   const isError = score?.status === 'error';
   const isPending = score?.status === 'pending';
-  const summary = formatScoreSummary(score);
+  const summary = formatScoreSummary(score, copy);
   const accent = scoreAccent(score);
   const StatusIcon = accent.icon;
   const meterWidth = score?.score == null ? 0 : Math.max(20, Math.min(100, score.score));
-  const grade = formatScoreGrade(score) ?? '待评';
-  const statusText = isComplete ? '评分完成' : isError ? '评分失败' : isPending ? '评分中' : '未评分';
+  const grade = formatScoreGrade(score, copy) ?? copy.pireps.scoreWaiting;
+  const statusText = isComplete
+    ? copy.pireps.scoreComplete
+    : isError
+      ? copy.pireps.scoreFailed
+      : isPending
+        ? copy.pireps.scorePending
+        : copy.pireps.scoreNotAvailable;
 
   return (
     <section className={`${REPORT_PANEL_CLASS} min-h-[166px] overflow-hidden pb-4`}>
@@ -832,9 +853,9 @@ function FlightScoreCard({ score }: { score: FlightScoreView | null }) {
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <StatusIcon className={`h-4 w-4 shrink-0 ${accent.iconClass}`} />
-            <div className="truncate text-[13px] font-medium text-[#FEFEFE]">航班质量评分</div>
+            <div className="truncate text-[13px] font-medium text-[#FEFEFE]">{copy.pireps.qualityScore}</div>
           </div>
-          <div className="mt-1 text-[10px] text-[#888888]">基于 ACARS 事件日志自动评估</div>
+          <div className="mt-1 text-[10px] text-[#888888]">{copy.pireps.scoreDescription}</div>
         </div>
         <div className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[10px] ${accent.badgeClass}`}>
           {isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : null}
@@ -846,8 +867,8 @@ function FlightScoreCard({ score }: { score: FlightScoreView | null }) {
         <div className="font-mono text-[36px] font-semibold leading-none text-[#FEFEFE]">{displayScore}</div>
         <div className="min-w-0 pb-1">
           <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[#888888]">
-            <span>总分</span>
-            <span className="font-mono">100</span>
+            <span>{copy.pireps.totalScore}</span>
+            <span className="font-mono">{copy.pireps.fullScore}</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0A0A0A]">
             <div className={`h-full rounded-full ${accent.meterClass}`} style={{ width: `${meterWidth}%` }} />
@@ -889,12 +910,13 @@ function ReadonlyFlightReport(props: {
   useUtcTime: boolean;
 }) {
   const { summary, listRow, pilotName, trackPoints, events, infoState, trackState, logState, useUtcTime } = props;
+  const { copy, locale } = useI18n();
   const normalizedTrack = useMemo(() => normalizeTrackPoints(trackPoints ?? []), [trackPoints]);
   const chartData = useMemo(
     () =>
       normalizedTrack.map((point, index) => ({
         index,
-        time: (parseTimestamp(point.timestamp) ?? new Date(point.timestamp)).toLocaleTimeString('zh-CN', {
+        time: (parseTimestamp(point.timestamp) ?? new Date(point.timestamp)).toLocaleTimeString(locale, {
           hour: '2-digit',
           minute: '2-digit',
           timeZone: useUtcTime ? 'UTC' : undefined,
@@ -902,7 +924,7 @@ function ReadonlyFlightReport(props: {
         altitude: Math.max(0, Math.round(point.altitude)),
         groundSpeed: Math.max(0, Math.round(point.groundSpeed)),
       })),
-    [normalizedTrack, useUtcTime],
+    [locale, normalizedTrack, useUtcTime],
   );
   const sortedEvents = useMemo(
     () =>
@@ -981,7 +1003,7 @@ function ReadonlyFlightReport(props: {
       <div className="flex min-h-0 flex-col gap-3">
         {trackState.loading ? (
           <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
-            <div className="flex h-full items-center justify-center text-[12px] text-[#888888]">Loading track...</div>
+            <div className="flex h-full items-center justify-center text-[12px] text-[#888888]">{copy.pireps.loadingTrack}</div>
           </section>
         ) : trackState.error ? (
           <section className="relative h-[56%] min-h-[320px] overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#161616] shadow-none">
@@ -995,13 +1017,13 @@ function ReadonlyFlightReport(props: {
 
         <section className={`h-[44%] min-h-[250px] ${REPORT_PANEL_CLASS}`}>
           <div className="mb-2">
-            <div className={REPORT_SECTION_LABEL_CLASS}>Flight Profile</div>
-            <div className="text-[11px] text-[#888888]">Altitude and ground speed</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.flightProfile}</div>
+            <div className="text-[11px] text-[#888888]">{copy.pireps.altitudeAndSpeed}</div>
           </div>
           <div className="h-[calc(100%-26px)]">
             {trackState.loading ? (
               <div className="flex h-full items-center justify-center text-[12px] text-[#888888]">
-                Loading profile...
+                {copy.pireps.loadingProfile}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -1066,18 +1088,18 @@ function ReadonlyFlightReport(props: {
           <section className={`min-h-[280px] ${REPORT_PANEL_CLASS}`}>
             <div className="mb-2 flex items-start justify-between gap-3">
               <div>
-                <div className={REPORT_SECTION_LABEL_CLASS}>Landing Analysis</div>
-                <div className="text-[11px] text-[#888888]">RA &lt; 500 ft telemetry around touchdown</div>
+                <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.landingAnalysis}</div>
+                <div className="text-[11px] text-[#888888]">{copy.pireps.landingAnalysisDescription}</div>
               </div>
               <div className="grid grid-cols-4 gap-1 text-right text-[10px]">
                 <div className={REPORT_CELL_CLASS}>
-                  <div className={REPORT_LABEL_CLASS}>Rate</div>
+                  <div className={REPORT_LABEL_CLASS}>{copy.pireps.rate}</div>
                   <div className={REPORT_VALUE_CLASS}>
                     {landingAnalysis.landingRate == null ? '--' : `${Math.round(landingAnalysis.landingRate)} fpm`}
                   </div>
                 </div>
                 <div className={REPORT_CELL_CLASS}>
-                  <div className={REPORT_LABEL_CLASS}>Raw VS</div>
+                  <div className={REPORT_LABEL_CLASS}>{copy.pireps.rawVerticalSpeed}</div>
                   <div className={REPORT_VALUE_CLASS}>
                     {landingAnalysis.observedLandingRate == null ? '--' : `${Math.round(landingAnalysis.observedLandingRate)} fpm`}
                   </div>
@@ -1087,7 +1109,7 @@ function ReadonlyFlightReport(props: {
                   <div className={REPORT_VALUE_CLASS}>{landingAnalysis.gForce == null ? '--' : landingAnalysis.gForce.toFixed(2)}</div>
                 </div>
                 <div className={REPORT_CELL_CLASS}>
-                  <div className={REPORT_LABEL_CLASS}>Samples</div>
+                  <div className={REPORT_LABEL_CLASS}>{copy.pireps.samples}</div>
                   <div className={REPORT_VALUE_CLASS}>{landingAnalysis.sampleCount}</div>
                 </div>
               </div>
@@ -1228,17 +1250,17 @@ function ReadonlyFlightReport(props: {
             </div>
 
             <div className="mt-2 grid grid-cols-4 gap-2 text-[10px] text-[#888888]">
-              <div>Source: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.estimateSource ?? '--'}</span></div>
-              <div>Pitch: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.pitch == null ? '--' : `${landingAnalysis.pitch.toFixed(1)}°`}</span></div>
+              <div>{copy.pireps.source}<span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.estimateSource ?? '--'}</span></div>
+              <div>{copy.pireps.pitch}<span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.pitch == null ? '--' : `${landingAnalysis.pitch.toFixed(1)}°`}</span></div>
               <div>
-                Events:{' '}
+                {copy.pireps.events}{' '}
                 <span className="font-mono text-[#FEFEFE]/80">
                   {landingAnalysis.landingEvents.filter((event) => event.kind === 'BOUNCE').length > 0
                     ? `TD + ${landingAnalysis.landingEvents.filter((event) => event.kind === 'BOUNCE').length} bounce`
                     : 'TD'}
                 </span>
               </div>
-              <div>Window: <span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.points[0]?.time ?? '--'} to {landingAnalysis.points[landingAnalysis.points.length - 1]?.time ?? '--'}</span></div>
+              <div>{copy.pireps.window}<span className="font-mono text-[#FEFEFE]/80">{landingAnalysis.points[0]?.time ?? '--'} {copy.pireps.to} {landingAnalysis.points[landingAnalysis.points.length - 1]?.time ?? '--'}</span></div>
             </div>
           </section>
         ) : null}
@@ -1248,7 +1270,7 @@ function ReadonlyFlightReport(props: {
         <FlightScoreCard score={flightScore} />
 
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Information</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.information}</div>
           {infoState.error ? (
             <div className="mt-2 rounded-[6px] border border-[#FF6363]/20 bg-[#FF6363]/8 px-2 py-2 text-[10px] text-rose-200/85">
               {infoState.error}
@@ -1256,57 +1278,57 @@ function ReadonlyFlightReport(props: {
           ) : null}
           <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span>Pilot</span>
+              <span>{copy.common.fields.pilot}</span>
               <span className={REPORT_VALUE_CLASS}>{pilotName || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Callsign</span>
+              <span>{copy.common.fields.callsign}</span>
               <span className={REPORT_VALUE_CLASS}>{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Flight</span>
+              <span>{copy.common.fields.flight}</span>
               <span className={REPORT_VALUE_CLASS}>{effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Route</span>
+              <span>{copy.common.fields.route}</span>
               <span className={REPORT_VALUE_CLASS}>{summarizeRoute(effectiveSummary)}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Aircraft</span>
+              <span>{copy.common.fields.aircraft}</span>
               <span className={REPORT_VALUE_CLASS}>{aircraftDisplay}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Network</span>
+              <span>{copy.common.fields.network}</span>
               <span className={REPORT_VALUE_CLASS}>{effectiveSummary.network || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Submitted</span>
+              <span>{copy.common.fields.submitted}</span>
               <span className={REPORT_VALUE_CLASS}>
-                {formatDateTime(effectiveSummary.created_at || effectiveSummary.source_created_at, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}
+                {formatDateTime(effectiveSummary.source_created_at || effectiveSummary.created_at, useUtcTime, locale)} {useUtcTime ? 'UTC' : 'LT'}
               </span>
             </div>
           </div>
         </section>
 
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Metrics</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.metrics}</div>
           <div className="mt-2 grid gap-2 text-[11px] text-[#888888]">
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Flight Time</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.common.fields.flightTime}</div>
               <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>{formatDuration(totalSeconds ?? effectiveSummary.flight_length)}</div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Block Time</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.common.fields.blockTime}</div>
               <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>{formatDuration(blockSeconds ?? effectiveSummary.block_length)}</div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Distance</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.common.fields.distance}</div>
               <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>
                 {displayDistanceNm == null ? '--' : `${Math.round(displayDistanceNm)} nm`}
               </div>
             </div>
             <div className={REPORT_CELL_CLASS}>
-              <div className={REPORT_LABEL_CLASS}>Landing</div>
+              <div className={REPORT_LABEL_CLASS}>{copy.common.fields.landing}</div>
               <div className={`mt-1 ${REPORT_VALUE_CLASS}`}>
                 {effectiveSummary.landing_rate == null ? '--' : `${Math.round(effectiveSummary.landing_rate)} fpm`}
               </div>
@@ -1315,22 +1337,22 @@ function ReadonlyFlightReport(props: {
         </section>
 
         <section className={REPORT_PANEL_CLASS}>
-          <div className={REPORT_SECTION_LABEL_CLASS}>Route</div>
+          <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.route}</div>
           <div className="mt-2 grid gap-1 text-[11px] text-[#888888]">
             <div className="flex items-center justify-between">
-              <span>Departure</span>
+              <span>{copy.common.fields.departure}</span>
               <span className="text-right text-[#FEFEFE]">{departureAirportName ? `${departureAirportName} (${departureIcao})` : departureIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Arrival</span>
+              <span>{copy.common.fields.arrival}</span>
               <span className="text-right text-[#FEFEFE]">{arrivalAirportName ? `${arrivalAirportName} (${arrivalIcao})` : arrivalIcao}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Callsign</span>
+              <span>{copy.common.fields.callsign}</span>
               <span className={REPORT_VALUE_CLASS}>{effectiveSummary.callsign || effectiveSummary.flight_number || '--'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Flight Number</span>
+              <span>{copy.common.fields.flightNo}</span>
               <span className={REPORT_VALUE_CLASS}>{effectiveSummary.flight_number || '--'}</span>
             </div>
           </div>
@@ -1341,15 +1363,15 @@ function ReadonlyFlightReport(props: {
 
         <section className={REPORT_PANEL_CLASS}>
           <div className="flex items-center justify-between">
-            <div className={REPORT_SECTION_LABEL_CLASS}>Log</div>
-            <div className="font-mono text-[10px] text-[#888888]">{sortedEvents.length} entries</div>
+            <div className={REPORT_SECTION_LABEL_CLASS}>{copy.pireps.log}</div>
+            <div className="font-mono text-[10px] text-[#888888]">{sortedEvents.length} {copy.acars.entries}</div>
           </div>
           {logState.loading ? (
-            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">Loading log...</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">{copy.pireps.loadingLog}</div>
           ) : logState.error ? (
             <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-rose-200/85">{logState.error}</div>
           ) : sortedEvents.length === 0 ? (
-            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">No log entries</div>
+            <div className="mt-2 rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-2 text-[10px] text-[#888888]">{copy.pireps.noLogEntries}</div>
           ) : (
             <div className="mt-2 max-h-[220px] overflow-y-auto rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2 py-1.5">
               {sortedEvents.map((event, index) => (
@@ -1359,7 +1381,7 @@ function ReadonlyFlightReport(props: {
                   <div className={`pb-2 ${index < sortedEvents.length - 1 ? 'mb-1' : ''}`}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[10px] text-[#FEFEFE]/80">{event.kind}</span>
-                      <span className="font-mono text-[10px] text-[#888888]">{formatDateTime(event.timestamp, useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</span>
+                      <span className="font-mono text-[10px] text-[#888888]">{formatDateTime(event.timestamp, useUtcTime, locale)} {useUtcTime ? 'UTC' : 'LT'}</span>
                     </div>
                     <div className="mt-0.5 text-[10px] leading-4 text-[#FEFEFE]/75">{event.description}</div>
                   </div>
@@ -1412,6 +1434,7 @@ function PirepListSkeleton() {
 }
 
 export function PirepsPage() {
+  const { copy, locale } = useI18n();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
   const timeDisplayMode = usePreferencesStore((state) => state.timeDisplayMode);
@@ -1550,7 +1573,7 @@ export function PirepsPage() {
           if (requestError instanceof Error && requestError.name === 'AbortError') return;
           setInfoState({
             loading: false,
-            error: requestError instanceof Error ? requestError.message : 'Failed to load summary',
+            error: requestError instanceof Error ? requestError.message : copy.pireps.failedToLoadSummary,
           });
         }
       })();
@@ -1571,7 +1594,7 @@ export function PirepsPage() {
           if (requestError instanceof Error && requestError.name === 'AbortError') return;
           setTrackState({
             loading: false,
-            error: requestError instanceof Error ? requestError.message : 'Failed to load track',
+            error: requestError instanceof Error ? requestError.message : copy.pireps.failedToLoadTrack,
           });
         }
       })();
@@ -1592,12 +1615,18 @@ export function PirepsPage() {
           if (requestError instanceof Error && requestError.name === 'AbortError') return;
           setLogState({
             loading: false,
-            error: requestError instanceof Error ? requestError.message : 'Failed to load log',
+            error: requestError instanceof Error ? requestError.message : copy.pireps.failedToLoadLog,
           });
         }
       })();
     },
-    [cancelInFlightDetailRequests, token],
+    [
+      cancelInFlightDetailRequests,
+      copy.pireps.failedToLoadLog,
+      copy.pireps.failedToLoadSummary,
+      copy.pireps.failedToLoadTrack,
+      token,
+    ],
   );
 
   useEffect(() => {
@@ -1626,7 +1655,7 @@ export function PirepsPage() {
         setRows([]);
         setTotalRows(0);
         setSelectedRow(null);
-        setError('Not logged in');
+        setError(copy.pireps.notLoggedIn);
         return;
       }
 
@@ -1683,13 +1712,13 @@ export function PirepsPage() {
       } catch (requestError) {
         if (requestError instanceof ApiError) setError(requestError.message);
         else if (requestError instanceof Error) setError(requestError.message);
-        else setError('Failed to load PIREP list');
+        else setError(copy.pireps.failedToLoadList);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [loadDetail, token],
+    [copy.pireps.failedToLoadList, copy.pireps.notLoggedIn, loadDetail, token],
   );
 
   useEffect(() => {
@@ -1730,10 +1759,10 @@ export function PirepsPage() {
               className={LIST_BUTTON_CLASS}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Back
+                {copy.common.actions.back}
               </button>
               <div>
-                <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">PIREP DETAIL</p>
+                <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">{copy.pireps.detailEyebrow}</p>
                 <p className="mt-1 font-mono text-[13px] text-[#FEFEFE]">{selectedRow.callsign || selectedRow.flight_number || '--'}</p>
               </div>
             </div>
@@ -1742,7 +1771,7 @@ export function PirepsPage() {
                 summary?.status ?? selectedRow.status,
               )}`}
             >
-              {formatStatusLabel(summary?.status ?? selectedRow.status)}
+              {formatStatusLabel(summary?.status ?? selectedRow.status, copy)}
             </span>
           </div>
 
@@ -1762,9 +1791,9 @@ export function PirepsPage() {
         <>
           <div className="mb-2.5 flex items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">PIREPS</p>
-              <h1 className="mt-1 text-[18px] font-medium text-[#FEFEFE]">Flight Reports</h1>
-              <p className="mt-1 text-[11px] text-[#888888]">View historical flights</p>
+              <p className="text-[10px] uppercase tracking-[0.22em] text-[#888888]">{copy.pireps.title}</p>
+              <h1 className="mt-1 text-[18px] font-medium text-[#FEFEFE]">{copy.pireps.subtitle}</h1>
+              <p className="mt-1 text-[11px] text-[#888888]">{copy.pireps.description}</p>
             </div>
 
             <button
@@ -1773,7 +1802,7 @@ export function PirepsPage() {
               className={LIST_BUTTON_CLASS}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              Refresh
+              {copy.pireps.refresh}
             </button>
           </div>
 
@@ -1781,63 +1810,63 @@ export function PirepsPage() {
             <div className="border-b border-[#2A2B2B] bg-[#161616] px-4 py-4">
               <div className="grid gap-2.5 md:grid-cols-12">
                 <label className="flex flex-col gap-1 md:col-span-3">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Departure</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">{copy.common.fields.departure}</span>
                   <input
                     value={filterDeparture}
                     onChange={(event) => setFilterDeparture(event.target.value.toUpperCase())}
-                    placeholder="ICAO"
+                    placeholder={copy.common.fields.airportCode}
                     className={`${LIST_INPUT_CLASS} font-mono`}
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-3">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Arrival</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">{copy.common.fields.arrival}</span>
                   <input
                     value={filterArrival}
                     onChange={(event) => setFilterArrival(event.target.value.toUpperCase())}
-                    placeholder="ICAO"
+                    placeholder={copy.common.fields.airportCode}
                     className={`${LIST_INPUT_CLASS} font-mono`}
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-2">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Status</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">{copy.pireps.status}</span>
                   <select
                     value={filterStatus}
                     onChange={(event) => setFilterStatus(event.target.value)}
                     className={LIST_INPUT_CLASS}
                   >
-                    <option value="ALL">All</option>
+                    <option value="ALL">{copy.pireps.all}</option>
                     {statusOptions.map((status) => (
                       <option key={status} value={status}>
-                        {formatStatusLabel(status)}
+                        {formatStatusLabel(status, copy)}
                       </option>
                     ))}
                   </select>
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-4">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Landing Rate (fpm)</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">{copy.pireps.landingRateFpm}</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
                       value={filterLandingMin}
                       onChange={(event) => setFilterLandingMin(event.target.value)}
-                      placeholder="min"
+                      placeholder={copy.common.minimum}
                       className={`${LIST_INPUT_CLASS} min-w-0 flex-1 font-mono`}
                     />
                     <input
                       type="number"
                       value={filterLandingMax}
                       onChange={(event) => setFilterLandingMax(event.target.value)}
-                      placeholder="max"
+                      placeholder={copy.common.maximum}
                       className={`${LIST_INPUT_CLASS} min-w-0 flex-1 font-mono`}
                     />
                   </div>
                 </label>
 
                 <label className="flex flex-col gap-1 md:col-span-9">
-                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">Time Range</span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-[#888888]">{copy.pireps.timeRange}</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="datetime-local"
@@ -1846,7 +1875,7 @@ export function PirepsPage() {
                       onChange={(event) => setFilterTimeFrom(event.target.value)}
                       className={`${LIST_INPUT_CLASS} min-w-0 flex-1`}
                     />
-                    <span className="font-mono text-[11px] text-[#888888]">to</span>
+                    <span className="font-mono text-[11px] text-[#888888]">{copy.pireps.to}</span>
                     <input
                       type="datetime-local"
                       value={filterTimeTo}
@@ -1870,7 +1899,7 @@ export function PirepsPage() {
                     }}
                     className={`${LIST_BUTTON_CLASS} h-9 px-3`}
                   >
-                    Reset
+                    {copy.common.actions.reset}
                   </button>
                   <div className="rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A] px-2.5 py-2 font-mono text-[10px] text-[#888888]">
                     {filteredRows.length} / {rows.length}
@@ -1884,22 +1913,22 @@ export function PirepsPage() {
             ) : error ? (
               <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-rose-200/85">{error}</div>
             ) : rows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">No PIREPs</div>
+              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">{copy.pireps.noPireps}</div>
             ) : filteredRows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">No matching results</div>
+              <div className="flex h-full items-center justify-center px-4 py-10 text-[12px] text-[#888888]">{copy.pireps.noMatchingResults}</div>
             ) : (
               <div>
                 <table className="w-full border-collapse text-left">
                   <thead className="border-b border-[#2A2B2B] bg-[#0A0A0A] text-[10px] uppercase tracking-[0.12em] text-[#888888]">
                     <tr>
-                      <th className="px-4 py-2 font-medium">Callsign</th>
-                      <th className="px-4 py-2 font-medium">Source</th>
-                      <th className="px-4 py-2 font-medium">Departure</th>
-                      <th className="px-4 py-2 font-medium">Arrival</th>
-                      <th className="px-4 py-2 font-medium">Aircraft</th>
-                      <th className="px-4 py-2 font-medium">Time</th>
-                      <th className="px-4 py-2 font-medium">Landing</th>
-                      <th className="px-4 py-2 font-medium">Score</th>
+                      <th className="px-4 py-2 font-medium">{copy.pireps.callsign}</th>
+                      <th className="px-4 py-2 font-medium">{copy.pireps.sourceColumn}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.departure}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.arrival}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.aircraft}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.time}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.landing}</th>
+                      <th className="px-4 py-2 font-medium">{copy.common.fields.score}</th>
                     </tr>
                   </thead>
                   <tbody className="text-[12px] text-[#FEFEFE]/85">
@@ -1920,13 +1949,13 @@ export function PirepsPage() {
                           <td className="px-4 py-2 font-mono">{row.departure_airport_code || '--'}</td>
                           <td className="px-4 py-2 font-mono">{row.arrival_airport_code || '--'}</td>
                           <td className="px-4 py-2 font-mono text-[#FEFEFE]/75">{displayAircraft(row)}</td>
-                          <td className="px-4 py-2 font-mono text-[#888888]">{formatDateTime(displaySubmittedAt(row), useUtcTime)} {useUtcTime ? 'UTC' : 'LT'}</td>
+                          <td className="px-4 py-2 font-mono text-[#888888]">{formatDateTime(displaySubmittedAt(row), useUtcTime, locale)} {useUtcTime ? 'UTC' : 'LT'}</td>
                           <td className="px-4 py-2 font-mono text-[#888888]">
                             {row.landing_rate == null ? '--' : `${Math.round(row.landing_rate)} fpm`}
                           </td>
                           <td className="px-4 py-2">
                             <span className={`inline-flex min-w-[54px] items-center justify-center rounded-[6px] border px-2 py-0.5 text-[10px] font-mono tracking-[0.08em] ${listScoreTone(rowScore)}`}>
-                              {listScoreLabel(rowScore)}
+                              {listScoreLabel(rowScore, copy)}
                             </span>
                           </td>
                         </tr>
@@ -1940,7 +1969,7 @@ export function PirepsPage() {
 
           <div className="mt-2 flex items-center justify-between rounded-[6px] border border-[#2A2B2B] bg-[#161616] px-3 py-2 text-[11px] text-[#888888]">
             <span className="font-mono">
-              Page {currentPage} / {totalPages} | {totalRows} total | {filteredRows.length} shown | {pageSize}/page
+              {formatCopy(copy.pireps.pageSummary, { page: `${currentPage} / ${totalPages}`, total: totalRows, shown: filteredRows.length, pageSize })}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -1948,14 +1977,14 @@ export function PirepsPage() {
                 disabled={loading || refreshing || currentPage <= 1}
                 className={LIST_BUTTON_CLASS}
               >
-                Prev
+                {copy.pireps.previousPage}
               </button>
               <button
                 onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
                 disabled={loading || refreshing || currentPage >= totalPages}
                 className={LIST_BUTTON_CLASS}
               >
-                Next
+                {copy.pireps.nextPage}
               </button>
             </div>
           </div>

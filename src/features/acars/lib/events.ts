@@ -7,6 +7,7 @@ export function eventTone(kind: string) {
   if (kind === 'BOUNCE') return { dot: 'bg-amber-300', label: '弹跳' };
   if (kind === 'TOUCHDOWN') return { dot: 'bg-emerald-400', label: '接地' };
   if (kind === 'LANDED') return { dot: 'bg-emerald-500', label: '落地' };
+  if (kind === 'DIVERTED') return { dot: 'bg-orange-400', label: '备降' };
   if (kind === 'FINAL_APPROACH') return { dot: 'bg-amber-300', label: '进近' };
   if (kind === 'ENGINE_START') return { dot: 'bg-lime-400', label: '引擎启动' };
   if (kind === 'ENGINE_SHUTDOWN') return { dot: 'bg-neutral-400', label: '引擎关闭' };

@@ -8,6 +8,7 @@ import {
   ProcedureSelectButton,
   SelectableFieldLabel,
 } from '@/features/dispatch/components/QuickDispatchFields';
+import { useI18n } from '@/i18n';
 
 export function DispatchInfoCard({
   aircraftSelection,
@@ -66,22 +67,24 @@ export function DispatchInfoCard({
   takeoffWeightKg: string;
   onTakeoffWeightKgChange: (value: string) => void;
 }) {
+  const { copy } = useI18n();
+
   return (
-    <HomeMapDataPanel title="Dispatch Info">
+    <HomeMapDataPanel title={copy.dispatch.dispatchInfo}>
       <div className="rounded-[9px] border border-white/[0.09] bg-black/35 px-2.5 py-2.5">
         <div className="grid gap-2">
           <label className="grid gap-1">
-            <SelectableFieldLabel>Aircraft</SelectableFieldLabel>
+            <SelectableFieldLabel>{copy.common.fields.aircraft}</SelectableFieldLabel>
             <AircraftSelectButton
               value={aircraftSelection}
               disabled={locked || !aircraftSelectionEnabled}
               requiredMissing={missingAircraft && aircraftSelectionEnabled}
-              placeholder={aircraftSelectionEnabled ? '选择飞机' : '先选择航班号'}
+              placeholder={aircraftSelectionEnabled ? copy.dispatch.selectAircraft : copy.dispatch.selectFlightFirst}
               onClick={onOpenAircraftPicker}
             />
           </label>
           <label className="grid gap-1">
-            <EditableFieldLabel>Route</EditableFieldLabel>
+            <EditableFieldLabel>{copy.common.fields.route}</EditableFieldLabel>
             <HudTextarea
               value={routeText}
               disabled={false}
@@ -92,18 +95,18 @@ export function DispatchInfoCard({
           </label>
           <div className="grid gap-2">
             <label className="grid gap-1">
-              <SelectableFieldLabel>Departure Procedure</SelectableFieldLabel>
+              <SelectableFieldLabel>{copy.dispatch.departureProcedure}</SelectableFieldLabel>
               <ProcedureSelectButton
-                label="DEP RWY / SID / TRANS"
+                label={copy.dispatch.fields.depProcedure}
                 value={departureProcedureLabel}
                 disabled={false}
                 onClick={onOpenDepartureProcedurePicker}
               />
             </label>
             <label className="grid gap-1">
-              <SelectableFieldLabel>Arrival Procedure</SelectableFieldLabel>
+              <SelectableFieldLabel>{copy.dispatch.arrivalProcedure}</SelectableFieldLabel>
               <ProcedureSelectButton
-                label="ARR RWY / STAR / APP"
+                label={copy.dispatch.fields.arrProcedure}
                 value={arrivalProcedureLabel}
                 disabled={false}
                 onClick={onOpenArrivalProcedurePicker}
@@ -113,7 +116,7 @@ export function DispatchInfoCard({
         </div>
         <div className="mt-2 grid grid-cols-2 gap-2">
           <label className="grid gap-1">
-            <EditableFieldLabel>Cruise</EditableFieldLabel>
+            <EditableFieldLabel>{copy.common.fields.cruise}</EditableFieldLabel>
             <FlightLevelInput
               value={cruiseLevel}
               disabled={cruiseLevelLocked}
@@ -122,25 +125,25 @@ export function DispatchInfoCard({
             />
           </label>
           <label className="grid gap-1">
-            <EditableFieldLabel>Cost Index</EditableFieldLabel>
+            <EditableFieldLabel>{copy.common.fields.costIndex}</EditableFieldLabel>
             <HudInput value={costIndex} disabled={false} onChange={onCostIndexChange} />
           </label>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <label className="grid gap-1">
-            <EditableFieldLabel>PAX</EditableFieldLabel>
+            <EditableFieldLabel>{copy.dispatch.fields.pax}</EditableFieldLabel>
             <HudInput value={passengerCount} icon="pax" disabled={false} onChange={onPassengerCountChange} />
           </label>
           <label className="grid gap-1">
-            <EditableFieldLabel>ZFW KG</EditableFieldLabel>
+            <EditableFieldLabel>{copy.dispatch.fields.zfwKg}</EditableFieldLabel>
             <HudInput value={zfwKg} disabled={false} onChange={onZfwKgChange} />
           </label>
           <label className="grid gap-1">
-            <EditableFieldLabel>FUEL KG</EditableFieldLabel>
+            <EditableFieldLabel>{copy.dispatch.fields.fuelKg}</EditableFieldLabel>
             <HudInput value={fuelKg} disabled={false} onChange={onFuelKgChange} />
           </label>
           <label className="grid gap-1">
-            <EditableFieldLabel>TOW KG</EditableFieldLabel>
+            <EditableFieldLabel>{copy.dispatch.fields.towKg}</EditableFieldLabel>
             <HudInput value={takeoffWeightKg} disabled={false} onChange={onTakeoffWeightKgChange} />
           </label>
         </div>

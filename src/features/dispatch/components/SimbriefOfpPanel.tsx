@@ -1,9 +1,10 @@
 import { FileText, RefreshCw } from 'lucide-react';
 import type { SimbriefOfpDocument } from '@/stores/dispatch';
+import { useI18n } from '@/i18n';
 
-function formatGeneratedAt(value: number | null | undefined) {
+function formatGeneratedAt(value: number | null | undefined, locale: string) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '--';
-  return new Date(value).toLocaleString('zh-CN', {
+  return new Date(value).toLocaleString(locale, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -176,15 +177,18 @@ export function SimbriefOfpPanel({
   importing: boolean;
   onImportSimbrief: () => void;
 }) {
+  const { copy, format, locale } = useI18n();
   const hasOfp = Boolean(ofp?.html.trim() || ofp?.text.trim());
 
   return (
     <section className="pointer-events-auto flex h-full min-h-0 flex-col overflow-hidden rounded-[10px] bg-[rgba(16,16,16,0.82)] p-3 shadow-[0_14px_34px_rgba(0,0,0,0.46),inset_0_0_0_1px_rgba(255,255,255,0.13)] backdrop-blur-xl">
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-mono text-[9px] uppercase tracking-[0.24em] text-[#6b7280]">SimBrief OFP</div>
+          <div className="font-mono text-[9px] uppercase tracking-[0.24em] text-[#6b7280]">{copy.dispatch.simbrief.title}</div>
           <div className="mt-1 truncate font-mono text-[10px] text-[#dce5f2]">
-            {hasOfp ? `Generated ${formatGeneratedAt(ofp?.generatedAtMs)}` : 'No OFP loaded'}
+            {hasOfp
+              ? format(copy.dispatch.simbrief.generated, { time: formatGeneratedAt(ofp?.generatedAtMs, locale) })
+              : copy.dispatch.simbrief.noOfpLoaded}
           </div>
         </div>
         <button
@@ -194,14 +198,14 @@ export function SimbriefOfpPanel({
           className="pointer-events-auto inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[#FF6363]/24 bg-[#FF6363]/8 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.1em] text-rose-100 transition-colors hover:bg-[#FF6363]/14 disabled:cursor-wait disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#7f8794]"
         >
           <RefreshCw className={`h-3 w-3 ${importing ? 'animate-spin' : ''}`} />
-          {importing ? 'Importing' : hasOfp ? 'Refresh' : 'Import'}
+          {importing ? copy.dispatch.simbrief.importing : hasOfp ? copy.dispatch.simbrief.refresh : copy.dispatch.simbrief.import}
         </button>
       </div>
 
       {hasOfp && ofp ? (
         <div className="mt-3 min-h-0 flex-1 overflow-hidden rounded-[8px] border border-[#FF6363]/14 bg-[linear-gradient(135deg,rgba(255,99,99,0.055),rgba(0,0,0,0.34))] shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]">
           <iframe
-            title="SimBrief OFP"
+            title={copy.dispatch.simbrief.title}
             sandbox=""
             srcDoc={buildOfpSrcDoc(ofp)}
             className="h-full w-full border-0 bg-[#0a0a0a]"
@@ -210,9 +214,9 @@ export function SimbriefOfpPanel({
       ) : (
         <div className="mt-3 flex min-h-0 flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-white/[0.12] bg-black/30 px-4 text-center">
           <FileText className="h-7 w-7 text-[#FF9C96]/70" />
-          <div className="mt-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[#dce5f2]">OFP Not Imported</div>
+          <div className="mt-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[#dce5f2]">{copy.dispatch.simbrief.notImported}</div>
           <p className="mt-2 text-[11px] leading-5 text-[#8b95a4]">
-            从 SimBrief 导入后，这里会展示完整 OFP，航前准备时可随时切回来参考。
+            {copy.dispatch.simbrief.notImportedDescription}
           </p>
         </div>
       )}

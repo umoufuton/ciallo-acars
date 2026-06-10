@@ -2224,7 +2224,11 @@ mod tests {
             EventKind::TaxiOverspeed
         ));
         assert!(!has_event(
-            &monitor_events(&mut tracker, &takeoff_roll, TAXI_OVERSPEED_DURATION_SECS + 5),
+            &monitor_events(
+                &mut tracker,
+                &takeoff_roll,
+                TAXI_OVERSPEED_DURATION_SECS + 5
+            ),
             EventKind::TaxiOverspeed
         ));
 

@@ -14,17 +14,21 @@ export function buildVamsysPirepPayload(params: {
 }) {
   const { flightData, events, pilot, dispatch } = params;
   const sourceEvents = flightData.events ?? events ?? [];
+  const positionReports = flightData.position_reports ?? [];
   const uploadEvents = buildUploadEvents(sourceEvents);
   const callsign = dispatch?.selectedFlight.callsign || flightData.flight_number || null;
   const flightNumber = flightData.flight_number || dispatch?.selectedFlight.flightNumber || null;
   const departureIcao = (flightData.departure_icao || dispatch?.departureIcao || '').toUpperCase() || null;
-  const arrivalIcao = (flightData.arrival_icao || dispatch?.arrivalIcao || '').toUpperCase() || null;
+  const plannedArrivalIcao = (flightData.arrival_icao || dispatch?.arrivalIcao || '').toUpperCase() || null;
+  const diversion = findDiversionInfo(sourceEvents);
+  const arrivalIcao = diversion?.actualArrivalIcao || plannedArrivalIcao;
   const selectedRegistration = dispatch?.selectedRegistration || null;
   const aircraftType = dispatch?.selectedAircraftType || flightData.environment.aircraft_type || flightData.aircraft_icao || null;
   const plannedRoute = dispatch?.route?.trim() || null;
-  const airborneSeconds = computeAirborneSeconds(events);
-  const blockSeconds = computeBlockSeconds(events);
-  const primaryLandingRate = pickPrimaryLandingRate(events, flightData.landing_vs);
+  const airborneSeconds = computeAirborneSeconds(sourceEvents);
+  const blockSeconds = computeBlockSeconds(sourceEvents);
+  const primaryLandingRate = pickPrimaryLandingRate(sourceEvents, flightData.landing_vs);
+  const takeoffTimestamp = firstEventTimestamp(sourceEvents, 'LIFTOFF') ?? flightData.actual_off;
   const nowIso = new Date().toISOString();
   const flightScope = dispatch ? dispatchScopeFor(dispatch) : 'OFFLINE';
   const flightDistance = resolvePirepFlightDistance(flightData, dispatch);
@@ -70,6 +74,11 @@ export function buildVamsysPirepPayload(params: {
     acars_version: 'CialloACARS',
     departure_icao: departureIcao,
     arrival_icao: arrivalIcao,
+    planned_arrival_icao: diversion ? plannedArrivalIcao : null,
+    actual_arrival_icao: diversion?.actualArrivalIcao ?? null,
+    diverted: Boolean(diversion),
+    diversion_distance_from_planned_nm: diversion?.distanceFromPlannedNm ?? null,
+    diversion_distance_to_actual_nm: diversion?.distanceToActualNm ?? null,
     departure_airport: departureIcao ? { icao: departureIcao } : null,
     arrival_airport: arrivalIcao ? { icao: arrivalIcao } : null,
     aircraft_type: aircraftType,
@@ -80,12 +89,16 @@ export function buildVamsysPirepPayload(params: {
       name: flightData.environment.aircraft_title || null,
     },
     off_blocks_time: formatVamsysTimestamp(flightData.actual_off),
-    departure_time: formatVamsysTimestamp(flightData.actual_off),
+    departure_time: formatVamsysTimestamp(takeoffTimestamp),
     landing_time: formatVamsysTimestamp(flightData.actual_on),
     on_blocks_time: formatVamsysTimestamp(flightData.actual_in),
     created_at: formatVamsysTimestamp(flightData.actual_in || flightData.actual_on || nowIso),
     updated_at: formatVamsysTimestamp(nowIso),
-    position_reports: flightData.position_reports ?? [],
+    track_source: 'live_acars',
+    track_ref: flightData.id,
+    position_report_count: positionReports.length,
+    track_first_report_at: positionReports[0]?.timestamp ?? null,
+    track_last_report_at: positionReports[positionReports.length - 1]?.timestamp ?? null,
     events: uploadEvents,
     log: uploadEvents.map((event) => ({
       kind: event.kind,
@@ -93,9 +106,51 @@ export function buildVamsysPirepPayload(params: {
       timestamp: event.timestamp,
       payload: event.payload,
     })),
-    pirep_data: buildVamsysPirepDataFromEvents(flightData, events, selectedRegistration),
+    pirep_data: buildVamsysPirepDataFromEvents(flightData, sourceEvents, selectedRegistration),
     dispatch_id: dispatch?.dispatchId ?? null,
   };
+}
+
+type DiversionInfo = {
+  actualArrivalIcao: string | null;
+  distanceFromPlannedNm: number | null;
+  distanceToActualNm: number | null;
+};
+
+function findDiversionInfo(events: FlightEvent[]): DiversionInfo | null {
+  const diverted = [...events].reverse().find((event) => String(event.kind ?? '').toUpperCase() === 'DIVERTED');
+  if (!diverted) return null;
+
+  const payload = diverted.payload ?? {};
+  return {
+    actualArrivalIcao: normalizeIcaoPayload(payload.actual_arrival_icao),
+    distanceFromPlannedNm: finitePayloadNumber(payload.distance_from_planned_nm),
+    distanceToActualNm: finitePayloadNumber(payload.distance_to_actual_nm),
+  };
+}
+
+function normalizeIcaoPayload(value: unknown) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toUpperCase();
+  return /^[A-Z0-9]{4}$/.test(normalized) ? normalized : null;
+}
+
+function finitePayloadNumber(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function firstEventTimestamp(events: FlightEvent[], kind: string) {
+  const normalizedKind = kind.toUpperCase();
+  let selected: { timestamp: string; ms: number } | null = null;
+
+  for (const event of events) {
+    if (String(event.kind ?? '').toUpperCase() !== normalizedKind) continue;
+    const ms = eventTime(event.timestamp);
+    if (ms == null) continue;
+    if (!selected || ms < selected.ms) selected = { timestamp: event.timestamp, ms };
+  }
+
+  return selected?.timestamp ?? null;
 }
 
 function buildUploadEvents(events: FlightEvent[]) {

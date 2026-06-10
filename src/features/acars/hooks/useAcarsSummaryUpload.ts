@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/lib/api';
 import { isArrivingPhase } from '@/features/acars/lib/phase';
-import { triggerPirepScoring, uploadPirepWithFallback } from '@/features/pireps/api';
 import { buildVamsysPirepPayload } from '@/features/pireps/lib/vamsysPayload';
-import { savePendingPirepUpload, type PendingPirepUploadInput } from '@/features/pireps/pendingUploads';
+import {
+  savePendingPirepUpload,
+  uploadPendingPirepUpload,
+  type PendingPirepUpload,
+  type PendingPirepUploadInput,
+} from '@/features/pireps/pendingUploads';
+import { rememberPilotHubFocus } from '@/features/pireps/pilotHubFocus';
 import { useAuthStore } from '@/stores/auth';
 import type { DispatchedFlight } from '@/stores/dispatch';
 import type { FlightData, FlightEvent } from '@/stores/flight';
 import type { PublicPilot } from '@/types/auth';
 
-const PIREP_FOCUS_STORAGE_KEY = 'ciallo_pirep_focus_id';
 const ACARS_SUMMARY_STATE_KEY = 'ciallo_acars_summary_state';
 
 function idempotencyPart(value: string | number | null | undefined) {
@@ -38,13 +42,6 @@ function pendingPirepUploadFromFlight(params: {
       dispatchId: dispatch?.dispatchId ?? null,
     },
   };
-}
-
-function shouldSavePendingPirepUpload(error: unknown) {
-  if (error instanceof ApiError) {
-    return error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500;
-  }
-  return error instanceof Error;
 }
 
 function readAcarsSummaryState(flightId: string | null | undefined) {
@@ -101,7 +98,7 @@ type UseAcarsSummaryUploadParams = {
   resetAcars: () => void;
   resetRouteOverlay: () => void;
   setCurrentAirportIcao: (icao: string) => void;
-  navigateToPireps: () => void;
+  navigateToPilotHubDetail: (pirepId: string | null) => void;
   onResetDispatchUi: () => void;
 };
 
@@ -119,7 +116,7 @@ export function useAcarsSummaryUpload({
   resetAcars,
   resetRouteOverlay,
   setCurrentAirportIcao,
-  navigateToPireps,
+  navigateToPilotHubDetail,
   onResetDispatchUi,
 }: UseAcarsSummaryUploadParams) {
   const initialSummaryState = readAcarsSummaryState(flightData?.id);
@@ -153,6 +150,7 @@ export function useAcarsSummaryUpload({
     setUploadingPirep(true);
     setUploadMessage('');
     let pendingUpload: PendingPirepUploadInput | null = null;
+    let savedPendingUpload: PendingPirepUpload | null = null;
 
     try {
       const pirepPayload = buildVamsysPirepPayload({
@@ -166,29 +164,18 @@ export function useAcarsSummaryUpload({
         dispatch,
         payload: pirepPayload,
       });
+      savedPendingUpload = await savePendingPirepUpload(pendingUpload);
 
       const uploadToken = ((await useAuthStore.getState().ensureFreshToken()) ?? token ?? '').trim();
       if (!uploadToken) {
-        await savePendingPirepUpload(pendingUpload, 'not authenticated');
         setUploadMessage('未登录，飞行日志已保存为待提交；重新登录后会自动补传。');
         return;
       }
 
-      const response = await uploadPirepWithFallback(uploadToken, pirepPayload, {
-        idempotencyKey: pendingUpload.idempotencyKey,
-      });
+      const response = await uploadPendingPirepUpload(uploadToken, savedPendingUpload);
 
       const nextId = response?.pirep?.id;
       setUploadedPirepId(nextId == null ? null : String(nextId));
-      if (nextId != null) {
-        const scoringToken = useAuthStore.getState().token ?? uploadToken;
-        void triggerPirepScoring(scoringToken, nextId).catch((scoreError) => {
-          console.error('PIREP scoring trigger failed', {
-            pirepId: nextId,
-            error: scoreError,
-          });
-        });
-      }
       clearAcarsSummaryState();
       clearDispatch();
       resetAcars();
@@ -226,24 +213,13 @@ export function useAcarsSummaryUpload({
         arrival: flightData.arrival_icao ?? dispatch?.arrivalIcao ?? null,
       });
 
-      let savedPending = false;
-      if (pendingUpload && shouldSavePendingPirepUpload(error)) {
-        try {
-          await savePendingPirepUpload(pendingUpload, detail);
-          savedPending = true;
-        } catch (storageError) {
-          console.error('Failed to save pending PIREP upload', {
-            error: storageError,
-            idempotencyKey: pendingUpload.idempotencyKey,
-          });
-        }
+      if (!pendingUpload) {
+        setUploadMessage(`PIREP 上传准备失败：${detail}`);
+      } else if (!savedPendingUpload) {
+        setUploadMessage(`PIREP 本地保存失败，未能进入待提交队列：${detail}`);
+      } else {
+        setUploadMessage(`PIREP 上传失败，飞行日志已保留在待提交队列；重新登录或网络恢复后会自动补传。${detail}`);
       }
-
-      setUploadMessage(
-        savedPending
-          ? `PIREP 上传失败，飞行日志已保存为待提交；重新登录或网络恢复后会自动补传。${detail}`
-          : `PIREP 上传失败：${detail}`
-      );
     } finally {
       setUploadingPirep(false);
     }
@@ -269,15 +245,9 @@ export function useAcarsSummaryUpload({
     setUploadSuccessModalOpen(false);
     clearAcarsSummaryState();
     clearSession();
-    if (uploadedPirepId) {
-      try {
-        localStorage.setItem(PIREP_FOCUS_STORAGE_KEY, uploadedPirepId);
-      } catch {
-        // ignore storage failures
-      }
-    }
-    navigateToPireps();
-  }, [clearSession, navigateToPireps, uploadedPirepId]);
+    rememberPilotHubFocus(uploadedPirepId);
+    navigateToPilotHubDetail(uploadedPirepId);
+  }, [clearSession, navigateToPilotHubDetail, uploadedPirepId]);
 
   const summaryVisible = !!flightData && !isTracking && showAcarsSummary;
 

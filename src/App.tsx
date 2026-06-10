@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
 import { TitleBar, WindowResizeFrame } from '@/components/TitleBar';
 import { HomeV2Page } from '@/pages/HomeV2Page';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { PirepsPage } from '@/pages/PirepsPage';
+import { PilotHubPage } from '@/pages/PilotHubPage';
 import { ProfilePage } from '@/pages/ProfilePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { FlightCompanionDemoPage } from '@/pages/FlightCompanionDemoPage';
 import { useSimConnectStore } from '@/stores/simconnect';
 import { useFlightStore } from '@/stores/flight';
+import { useDispatchStore } from '@/stores/dispatch';
 import { useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useWindowStatePersistence } from '@/hooks/useWindowStatePersistence';
+import { useI18n } from '@/i18n';
 import {
   checkClientUpdate,
   startClientUpdateDownload,
@@ -79,17 +83,21 @@ function pickAutoNavdataPackage(scan: NavdataScanResult) {
 }
 
 function App() {
-  useWindowStatePersistence();
+  const { copy, format, locale } = useI18n();
   const initSimListeners = useSimConnectStore((state) => state.initListeners);
   const initFlightListeners = useFlightStore((state) => state.initListeners);
+  const isTracking = useFlightStore((state) => state.isTracking);
+  const acarsActivated = useDispatchStore((state) => state.acarsActivated);
   const authStatus = useAuthStore((state) => state.status);
   const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
   const hydrateSession = useAuthStore((state) => state.hydrateSession);
   const hydratePreferences = usePreferencesStore((state) => state.hydrate);
   const setCurrentUser = usePreferencesStore((state) => state.setCurrentUser);
   const isAuthenticated = authStatus === 'authenticated';
+  useWindowStatePersistence(isAuthenticated);
   const canViewProfilePage = pilotUsername?.trim().toUpperCase() === 'CCA0002';
   const navdataAutoCheckStartedRef = useRef(false);
+  const allowWindowCloseRef = useRef(false);
   const [updateDialog, setUpdateDialog] = useState<UpdateDialogState>({
     visible: false,
     checking: true,
@@ -98,6 +106,17 @@ function App() {
     error: null,
     payload: null,
   });
+  const [closeConfirmVisible, setCloseConfirmVisible] = useState(false);
+  const closeGuardActive = isTracking || acarsActivated;
+
+  useEffect(() => {
+    const preventContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+    };
+
+    window.addEventListener('contextmenu', preventContextMenu, { capture: true });
+    return () => window.removeEventListener('contextmenu', preventContextMenu, { capture: true });
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -129,6 +148,14 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (authStatus === 'hydrating') return;
+
+    void invoke('set_window_auth_mode', { authenticated: isAuthenticated }).catch(() => {
+      // Browser preview does not expose Tauri's window API.
+    });
+  }, [authStatus, isAuthenticated]);
+
+  useEffect(() => {
     void hydrateSession();
   }, [hydrateSession]);
 
@@ -141,6 +168,13 @@ function App() {
     initSimListeners();
     initFlightListeners();
   }, [initSimListeners, initFlightListeners, isAuthenticated]);
+
+  useEffect(() => {
+    if (!closeGuardActive) {
+      setCloseConfirmVisible(false);
+      allowWindowCloseRef.current = false;
+    }
+  }, [closeGuardActive]);
 
   useEffect(() => {
     setCurrentUser(pilotUsername);
@@ -258,7 +292,7 @@ function App() {
         setUpdateDialog((prev) => ({
           ...prev,
           checking: false,
-          error: error instanceof Error ? error.message : 'Update check failed',
+          error: error instanceof Error ? error.message : copy.app.update.checkFailed,
         }));
       }
     };
@@ -271,9 +305,9 @@ function App() {
 
   const updateNotes = useMemo(() => {
     const notes = updateDialog.payload?.release.notes ?? '';
-    if (!notes) return 'No release notes.';
+    if (!notes) return copy.app.update.noReleaseNotes;
     return notes;
-  }, [updateDialog.payload?.release.notes]);
+  }, [copy.app.update.noReleaseNotes, updateDialog.payload?.release.notes]);
 
   const closeUpdateDialog = () => {
     if (!updateDialog.payload) return;
@@ -296,19 +330,34 @@ function App() {
       setUpdateDialog((prev) => ({
         ...prev,
         installing: false,
-        error: error instanceof Error ? error.message : 'Failed to install update',
+        error: error instanceof Error ? error.message : copy.app.update.installFailed,
       }));
     }
+  };
+
+  const handleConfirmClose = async () => {
+    allowWindowCloseRef.current = true;
+    setCloseConfirmVisible(false);
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      window.close();
+    }
+  };
+
+  const handleWindowCloseRequest = () => {
+    if (allowWindowCloseRef.current || !closeGuardActive) return true;
+    setCloseConfirmVisible(true);
+    return false;
   };
 
   if (authStatus === 'hydrating') {
     return (
       <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
-        <WindowResizeFrame />
         <TitleBar />
         <div className="flex flex-1 items-center justify-center">
           <div className="rounded-[10px] border border-white/[0.06] bg-[#151515] px-4 py-3 text-[12px] text-[#9ca3af]">
-            正在验证会话...
+            {copy.app.hydratingSession}
           </div>
         </div>
       </div>
@@ -318,23 +367,26 @@ function App() {
   return (
     <BrowserRouter>
       <div className="flex h-screen flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
-        <WindowResizeFrame />
-        <TitleBar />
+        {isAuthenticated ? <WindowResizeFrame /> : null}
         {isAuthenticated ? (
-          <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--app-bg)]">
-            <Sidebar />
-            <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[var(--app-bg)]">
-              <Routes>
-                <Route path="/" element={<HomeV2Page />} />
-                <Route path="/home-v2" element={<Navigate to="/" replace />} />
-                <Route path="/acars" element={<Navigate to="/" replace />} />
-                <Route path="/companion-demo" element={<FlightCompanionDemoPage />} />
-                <Route path="/profile" element={canViewProfilePage ? <ProfilePage /> : <Navigate to="/" replace />} />
-                <Route path="/pireps" element={<PirepsPage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-              </Routes>
-            </main>
-          </div>
+          <>
+            <TitleBar onCloseRequest={handleWindowCloseRequest} />
+            <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--app-bg)]">
+              <Sidebar />
+              <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[var(--app-bg)]">
+                <Routes>
+                  <Route path="/" element={<HomeV2Page />} />
+                  <Route path="/home-v2" element={<Navigate to="/" replace />} />
+                  <Route path="/acars" element={<Navigate to="/" replace />} />
+                  <Route path="/companion-demo" element={<FlightCompanionDemoPage />} />
+                  <Route path="/profile" element={canViewProfilePage ? <ProfilePage /> : <Navigate to="/" replace />} />
+                  <Route path="/pilot-hub" element={<PilotHubPage />} />
+                  <Route path="/pireps" element={<PirepsPage />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                </Routes>
+              </main>
+            </div>
+          </>
         ) : (
           <LoginPage />
         )}
@@ -342,19 +394,25 @@ function App() {
         {updateDialog.visible && updateDialog.payload ? (
           <div className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/55 backdrop-blur-[2px]">
             <div className="w-[min(92vw,620px)] rounded-[12px] border border-white/[0.08] bg-[#151515] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
-              <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">Client Update</div>
+              <div className="text-[11px] uppercase tracking-[0.18em] text-[#6b7280]">{copy.app.update.eyebrow}</div>
               <div className="mt-2 text-[16px] font-medium text-[#e5e7eb]">
-                New version {updateDialog.payload.release.version} is available
+                {format(copy.app.update.title, { version: updateDialog.payload.release.version })}
               </div>
               <div className="mt-1 text-[12px] text-[#9ca3af]">
-                Current: {updateDialog.payload.currentVersion}
-                {' | '}Published:{' '}
-                {updateDialog.payload.release.pubDate ? new Date(updateDialog.payload.release.pubDate).toLocaleString('zh-CN') : '--'}
-                {' | '}Source: {updateDialog.payload.source === 'tauri' ? 'In-app' : 'External'}
+                {format(copy.app.update.meta, {
+                  currentVersion: updateDialog.payload.currentVersion,
+                  publishedAt: updateDialog.payload.release.pubDate
+                    ? new Date(updateDialog.payload.release.pubDate).toLocaleString(locale)
+                    : copy.common.unavailable,
+                  source:
+                    updateDialog.payload.source === 'tauri'
+                      ? copy.app.update.sourceInApp
+                      : copy.app.update.sourceExternal,
+                })}
               </div>
 
               <div className="mt-3 rounded-[10px] border border-white/[0.08] bg-[#101114] p-3">
-                <div className="text-[10px] uppercase tracking-[0.18em] text-[#7a818e]">Release Notes</div>
+                <div className="text-[10px] uppercase tracking-[0.18em] text-[#7a818e]">{copy.app.update.releaseNotes}</div>
                 <pre className="mt-2 max-h-[240px] overflow-auto whitespace-pre-wrap text-[12px] leading-5 text-[#d4dae5]">
                   {updateNotes}
                 </pre>
@@ -368,15 +426,15 @@ function App() {
 
               {updateDialog.payload.debug ? (
                 <div className="mt-3 rounded-[8px] border border-amber-300/20 bg-amber-300/10 px-3 py-2 text-[12px] text-amber-100">
-                  Debug: {updateDialog.payload.debug}
+                  {format(copy.app.update.debug, { message: updateDialog.payload.debug })}
                 </div>
               ) : null}
 
               {updateDialog.installing ? (
                 <div className="mt-3 rounded-[8px] border border-sky-300/20 bg-sky-300/10 px-3 py-2 text-[12px] text-sky-100">
                   {typeof updateDialog.installProgress === 'number'
-                    ? `Downloading update... ${updateDialog.installProgress}%`
-                    : 'Downloading update...'}
+                    ? format(copy.app.update.downloadingProgress, { progress: updateDialog.installProgress })
+                    : copy.app.update.downloading}
                 </div>
               ) : null}
 
@@ -386,7 +444,7 @@ function App() {
                     onClick={closeUpdateDialog}
                     className="rounded-[8px] border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-[12px] text-[#cbd5e1] hover:bg-white/[0.06]"
                   >
-                    Later
+                    {copy.app.update.later}
                   </button>
                 ) : null}
                 <button
@@ -394,7 +452,37 @@ function App() {
                   disabled={updateDialog.installing}
                   className="rounded-[8px] border border-sky-300/20 bg-sky-300/10 px-3 py-1.5 text-[12px] text-sky-100 hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {updateDialog.installing ? 'Updating...' : 'Update now'}
+                  {updateDialog.installing ? copy.app.update.updating : copy.app.update.updateNow}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {closeConfirmVisible ? (
+          <div className="fixed inset-0 z-[1600] flex items-center justify-center bg-black/60 px-6 backdrop-blur-[2px]">
+            <div className="w-[min(92vw,420px)] rounded-[12px] border border-rose-200/14 bg-[#151515] p-4 shadow-[0_22px_60px_rgba(0,0,0,0.5)]">
+              <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-rose-100/70">
+                {copy.app.closeConfirm.eyebrow}
+              </div>
+              <div className="mt-2 text-[16px] font-medium text-[#f4f7fb]">{copy.app.closeConfirm.title}</div>
+              <p className="mt-2 text-[12px] leading-5 text-[#9ca3af]">
+                {copy.app.closeConfirm.body}
+              </p>
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCloseConfirmVisible(false)}
+                  className="rounded-[8px] border border-white/[0.08] bg-white/[0.025] px-3 py-1.5 text-[12px] text-[#cbd5e1] transition-colors hover:bg-white/[0.06]"
+                >
+                  {copy.app.closeConfirm.keepFlying}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmClose()}
+                  className="rounded-[8px] border border-rose-300/28 bg-rose-300/10 px-3 py-1.5 text-[12px] text-rose-100 transition-colors hover:bg-rose-300/18"
+                >
+                  {copy.app.closeConfirm.closeClient}
                 </button>
               </div>
             </div>

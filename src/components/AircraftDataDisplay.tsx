@@ -1,29 +1,31 @@
 import { useSimConnectStore } from '@/stores/simconnect';
+import { useI18n } from '@/i18n';
 
 export function AircraftDataDisplay() {
+  const { copy } = useI18n();
   const { aircraftData, status } = useSimConnectStore();
 
   if (status !== 'connected' || !aircraftData) {
     return (
       <div className="text-slate-400 text-center py-8">
-        {status === 'connected' ? 'Waiting for data...' : 'Not connected to MSFS'}
+        {status === 'connected' ? copy.simconnect.waitingForData : copy.simconnect.notConnected}
       </div>
     );
   }
 
   return (
     <div className="grid grid-cols-2 gap-4">
-      <DataItem label="Latitude" value={aircraftData.latitude.toFixed(6)} unit="°" />
-      <DataItem label="Longitude" value={aircraftData.longitude.toFixed(6)} unit="°" />
-      <DataItem label="Altitude" value={aircraftData.altitude.toFixed(0)} unit="ft" />
-      <DataItem label="IAS" value={aircraftData.indicated_airspeed.toFixed(0)} unit="kts" />
-      <DataItem label="Ground Speed" value={aircraftData.ground_speed.toFixed(0)} unit="kts" />
-      <DataItem label="Heading" value={aircraftData.heading.toFixed(0)} unit="°" />
-      <DataItem label="Vertical Speed" value={aircraftData.vertical_speed.toFixed(0)} unit="fpm" />
-      <DataItem label="Bank Angle" value={aircraftData.bank_angle.toFixed(1)} unit="°" />
-      <DataItem label="Pitch Angle" value={aircraftData.pitch_angle.toFixed(1)} unit="°" />
-      <DataItem label="Fuel" value={aircraftData.fuel_on_board.toFixed(0)} unit="lbs" />
-      <DataItem label="On Ground" value={aircraftData.on_ground ? 'Yes' : 'No'} unit="" />
+      <DataItem label={copy.aircraftData.latitude} value={aircraftData.latitude.toFixed(6)} unit="°" />
+      <DataItem label={copy.aircraftData.longitude} value={aircraftData.longitude.toFixed(6)} unit="°" />
+      <DataItem label={copy.aircraftData.altitude} value={aircraftData.altitude.toFixed(0)} unit="ft" />
+      <DataItem label={copy.aircraftData.ias} value={aircraftData.indicated_airspeed.toFixed(0)} unit="kts" />
+      <DataItem label={copy.aircraftData.groundSpeed} value={aircraftData.ground_speed.toFixed(0)} unit="kts" />
+      <DataItem label={copy.aircraftData.heading} value={aircraftData.heading.toFixed(0)} unit="°" />
+      <DataItem label={copy.aircraftData.verticalSpeed} value={aircraftData.vertical_speed.toFixed(0)} unit="fpm" />
+      <DataItem label={copy.aircraftData.bankAngle} value={aircraftData.bank_angle.toFixed(1)} unit="°" />
+      <DataItem label={copy.aircraftData.pitchAngle} value={aircraftData.pitch_angle.toFixed(1)} unit="°" />
+      <DataItem label={copy.aircraftData.fuel} value={aircraftData.fuel_on_board.toFixed(0)} unit="lbs" />
+      <DataItem label={copy.aircraftData.onGround} value={aircraftData.on_ground ? copy.aircraftData.yes : copy.aircraftData.no} unit="" />
     </div>
   );
 }

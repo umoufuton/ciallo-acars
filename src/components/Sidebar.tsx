@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Home, Settings, ScrollText, UserRound } from 'lucide-react';
+import { Home, MapPinned, Settings, UserRound } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 
 export function Sidebar() {
+  const { copy } = useI18n();
   const [appVersion, setAppVersion] = useState('0.0.0');
   const pilotUsername = useAuthStore((state) => state.pilot?.username ?? null);
   const canViewProfilePage = pilotUsername?.trim().toUpperCase() === 'CCA0002';
@@ -33,17 +35,17 @@ export function Sidebar() {
   }, []);
 
   const navItems = [
-    { to: '/', icon: Home, label: '主页' },
-    ...(canViewProfilePage ? [{ to: '/profile', icon: UserRound, label: '个人信息' }] : []),
-    { to: '/pireps', icon: ScrollText, label: 'PIREPs' },
-    { to: '/settings', icon: Settings, label: '设置' },
+    { to: '/', icon: Home, label: copy.sidebar.home },
+    ...(canViewProfilePage ? [{ to: '/profile', icon: UserRound, label: copy.sidebar.profile }] : []),
+    { to: '/pilot-hub', icon: MapPinned, label: copy.sidebar.pilotHub },
+    { to: '/settings', icon: Settings, label: copy.sidebar.settings },
   ];
 
   return (
     <aside className="flex w-[72px] shrink-0 flex-col bg-[#101010] shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)]">
       <div className="flex h-16 items-center justify-center">
         <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-[#191919] shadow-[0_10px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.03)]">
-          <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-[#e5e7eb]">CA</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-[#e5e7eb]">{copy.common.appShortName}</span>
         </div>
       </div>
 

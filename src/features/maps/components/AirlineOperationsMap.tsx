@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PositionReport } from '@/stores/flight';
 import { cn } from '@/lib/utils';
 import { useHomeV2UiStore } from '@/stores/homeV2Ui';
@@ -6,6 +6,7 @@ import { HomeMapControls } from '@/features/maps/components/HomeMapControls';
 import type { DepartureRouteNetwork, SelectedAirport } from '@/features/dispatch/uiTypes';
 import { routeCallsign } from '@/features/dispatch/lib/routeRecords';
 import { fetchAirportMapIndex } from '@/features/maps/api';
+import { fetchVatsimSnapshot } from '@/features/vatsim/api';
 import { pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
 import { createAirportChartIcon, createLiveAircraftIcon, createRemoteAircraftIcon } from '@/features/maps/lib/leafletIcons';
 import { resolvedRouteHasDrawablePath, navdataPointsToCoordinates } from '@/features/maps/lib/routeOverlay';
@@ -22,7 +23,8 @@ import {
 import type { AirportMapPoint } from '@/features/maps/types';
 import type { LiveAcarsFlight, LiveAcarsTrackPoint } from '@/features/acars/types/live';
 import type { NavdataResolvedRoute, NavdataRoutePoint, NavdataRouteSegment } from '@/features/navdata/types';
-import { formatFlightLevel, formatHeading } from '@/features/acars/lib/duration';
+import type { VatsimActiveSector, VatsimSnapshot, VatsimStation } from '@/features/vatsim/types';
+import { formatHeading } from '@/features/acars/lib/duration';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
 
@@ -35,6 +37,8 @@ type LocalPilotCardInfo = {
   pilot_avatar_url?: string | null;
   pilot_signature?: string | null;
   pilot_rank?: string | null;
+  pilot_career_label?: string | null;
+  pilot_reputation_label?: string | null;
   pilot_total_hours?: number | null;
   pilot_total_flights?: number | null;
   pilot_badges?: string[] | null;
@@ -51,14 +55,40 @@ const WEATHER_MAX_SUPPORTED_ZOOM = 6;
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
 const HOME_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
 const HOME_MAP_MIN_ZOOM = 3;
+const AIRPORT_GROUND_MIN_LEAFLET_ZOOM = 12;
+const LEAFLET_ZOOM_ANIMATION_MS = 250;
+const AIRPORT_GROUND_SOURCE_ID = 'home-maptiler-planet';
+const AIRPORT_GROUND_SOURCE_LAYER = 'aeroway';
+const VATSIM_REFRESH_INTERVAL_MS = 60_000;
+const AIRPORT_GROUND_LAYER_IDS = [
+  'home-airport-ground-apron',
+  'home-airport-ground-runway',
+  'home-airport-ground-taxiway',
+  'home-airport-ground-gate',
+  'home-airport-ground-runway-outline',
+  'home-airport-ground-taxiway-outline',
+  'home-airport-ground-labels',
+];
 const HOME_MAP_MAX_BOUNDS: [[number, number], [number, number]] = [
   [-85.05112878, -540],
   [85.05112878, 540],
 ];
 const EMPTY_MAPTILER_STYLE = {
   version: 8 as const,
+  ...(HOME_MAPTILER_KEY ? { glyphs: `https://api.maptiler.com/fonts/{fontstack}/{range}.pbf?key=${encodeURIComponent(HOME_MAPTILER_KEY)}` } : {}),
   sources: {},
   layers: [],
+};
+
+type HomeMapTilerOverlay = {
+  map: any;
+  windLayer: any | null;
+  groundLayersReady: boolean;
+};
+
+type MapTilerSyncView = {
+  center?: { lat: number; lng: number };
+  zoom?: number;
 };
 
 function escapeHtml(value: string) {
@@ -79,9 +109,319 @@ function toNumber(value: unknown, fallback = 0) {
   return fallback;
 }
 
-function formatSpeed(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value)) return 'GS ---';
-  return `GS ${Math.round(value)}kt`;
+function isFiniteCoordinate(latitude: unknown, longitude: unknown) {
+  return typeof latitude === 'number'
+    && Number.isFinite(latitude)
+    && latitude >= -90
+    && latitude <= 90
+    && typeof longitude === 'number'
+    && Number.isFinite(longitude)
+    && longitude >= -540
+    && longitude <= 540;
+}
+
+function vatsimFacilityColor(facility: string) {
+  switch (facility) {
+    case 'CTR':
+    case 'FSS':
+      return { stroke: '#63f0d4', fill: '#0f766e' };
+    case 'APP':
+    case 'DEP':
+      return { stroke: '#8bd6ff', fill: '#0369a1' };
+    case 'TWR':
+      return { stroke: '#f8e27b', fill: '#a16207' };
+    case 'GND':
+      return { stroke: '#f6a6ff', fill: '#86198f' };
+    case 'DEL':
+      return { stroke: '#c4b5fd', fill: '#5b21b6' };
+    default:
+      return { stroke: '#d1d5db', fill: '#475569' };
+  }
+}
+
+function formatVatsimRange(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)} nm` : '--';
+}
+
+function vatsimControllerLine(name: string | null | undefined) {
+  return name?.trim() ? escapeHtml(name.trim()) : 'VATSIM';
+}
+
+function vatsimSectorLabelSize(callsign: string): [number, number] {
+  return [Math.max(58, Math.min(126, callsign.length * 7 + 14)), 18];
+}
+
+function vatsimSectorTooltip(sector: VatsimActiveSector) {
+  const title = sector.name?.trim() ? sector.name.trim() : sector.id;
+  return `
+    <div class="vatsim-tooltip">
+      <div class="vatsim-tooltip__head">
+        <b>${escapeHtml(sector.callsign)}</b>
+        <span>${escapeHtml(sector.facility)}</span>
+      </div>
+      <div class="vatsim-tooltip__title">${escapeHtml(title)}</div>
+      <div class="vatsim-tooltip__row"><span>频率</span><b>${escapeHtml(sector.frequency ?? '--')}</b></div>
+      <div class="vatsim-tooltip__row"><span>范围</span><b>${escapeHtml(formatVatsimRange(sector.visualRangeNm))}</b></div>
+      <div class="vatsim-tooltip__row"><span>管制员</span><b>${vatsimControllerLine(sector.controllerName)}</b></div>
+    </div>
+  `;
+}
+
+function vatsimStationTooltip(station: VatsimStation) {
+  const airport = station.airportIcao
+    ? `${station.airportIcao}${station.airportName ? ` · ${station.airportName}` : ''}`
+    : station.airportName ?? 'Airport';
+  const atis = station.textAtis?.slice(0, 2).join(' / ') ?? '';
+  return `
+    <div class="vatsim-tooltip">
+      <div class="vatsim-tooltip__head">
+        <b>${escapeHtml(station.callsign)}</b>
+        <span>${escapeHtml(station.facility)}</span>
+      </div>
+      <div class="vatsim-tooltip__title">${escapeHtml(airport)}</div>
+      <div class="vatsim-tooltip__row"><span>频率</span><b>${escapeHtml(station.frequency ?? '--')}</b></div>
+      <div class="vatsim-tooltip__row"><span>范围</span><b>${escapeHtml(formatVatsimRange(station.visualRangeNm ?? station.radiusNm))}</b></div>
+      <div class="vatsim-tooltip__row"><span>管制员</span><b>${vatsimControllerLine(station.controllerName)}</b></div>
+      ${atis ? `<div class="vatsim-tooltip__atis">${escapeHtml(atis)}</div>` : ''}
+    </div>
+  `;
+}
+
+function airportGroundMinMapTilerZoom(leafletZoom = AIRPORT_GROUND_MIN_LEAFLET_ZOOM) {
+  return leafletZoomToMapTilerZoom(leafletZoom);
+}
+
+function resetMapTilerContainerTransform(container: HTMLElement | null) {
+  if (!container) return;
+  container.style.transform = '';
+  container.style.transformOrigin = '';
+  container.style.transition = '';
+  container.style.willChange = '';
+}
+
+function getMapTilerCanvas(mapTiler: HomeMapTilerOverlay | null) {
+  return (mapTiler?.map?.getCanvas?.() as HTMLCanvasElement | undefined) ?? null;
+}
+
+function resetMapTilerCanvasTransform(mapTiler: HomeMapTilerOverlay | null) {
+  const canvas = getMapTilerCanvas(mapTiler);
+  if (!canvas) return;
+  canvas.style.transform = '';
+  canvas.style.transformOrigin = '';
+  canvas.style.transition = '';
+  canvas.style.willChange = '';
+}
+
+function applyMapTilerCanvasZoomTransform(map: import('leaflet').Map, mapTiler: HomeMapTilerOverlay, event: import('leaflet').ZoomAnimEvent) {
+  const canvas = getMapTilerCanvas(mapTiler);
+  if (!canvas) return;
+  const scale = map.getZoomScale(event.zoom);
+  const nextPixelOrigin = (map as any)._getNewPixelOrigin(event.center, event.zoom) as import('leaflet').Point;
+  const mapPanePos = ((map as any)._getMapPanePos?.() ?? { x: 0, y: 0 }) as import('leaflet').Point;
+  const currentViewportOrigin = map.getPixelOrigin().subtract(mapPanePos);
+  const nextViewportOrigin = nextPixelOrigin.subtract(mapPanePos);
+  const offset = currentViewportOrigin.multiplyBy(scale).subtract(nextViewportOrigin).round();
+
+  canvas.style.transformOrigin = '0 0';
+  canvas.style.willChange = 'transform';
+  canvas.style.transition = `transform ${LEAFLET_ZOOM_ANIMATION_MS}ms cubic-bezier(0,0,0.25,1)`;
+  canvas.style.transform = `translate3d(${offset.x}px, ${offset.y}px, 0px) scale(${scale})`;
+}
+
+function setAirportGroundLayerVisibility(mapTiler: HomeMapTilerOverlay | null, visible: boolean) {
+  const map = mapTiler?.map;
+  if (!map) return;
+  const visibility = visible ? 'visible' : 'none';
+  for (const layerId of AIRPORT_GROUND_LAYER_IDS) {
+    try {
+      if (map.getLayer?.(layerId)) {
+        map.setLayoutProperty(layerId, 'visibility', visibility);
+      }
+    } catch (error) {
+      console.warn('[home-v2] airport ground layer visibility failed', error);
+    }
+  }
+}
+
+function addAirportGroundLayers(mapTiler: HomeMapTilerOverlay) {
+  const map = mapTiler.map;
+  if (mapTiler.groundLayersReady) return;
+
+  if (!map.getSource?.(AIRPORT_GROUND_SOURCE_ID)) {
+    map.addSource(AIRPORT_GROUND_SOURCE_ID, {
+      type: 'vector',
+      url: `https://api.maptiler.com/tiles/v3/tiles.json?key=${encodeURIComponent(HOME_MAPTILER_KEY)}`,
+    });
+  }
+
+  const minZoom = airportGroundMinMapTilerZoom();
+  const layers = [
+    {
+      id: 'home-airport-ground-apron',
+      type: 'fill',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom,
+      filter: ['==', ['get', 'class'], 'apron'],
+      paint: {
+        'fill-color': '#252b2c',
+        'fill-opacity': ['interpolate', ['linear'], ['zoom'], minZoom, 0.28, minZoom + 3, 0.52],
+        'fill-outline-color': 'rgba(255,255,255,0.08)',
+      },
+    },
+    {
+      id: 'home-airport-ground-runway',
+      type: 'fill',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom,
+      filter: ['==', ['get', 'class'], 'runway'],
+      paint: {
+        'fill-color': '#5b6265',
+        'fill-opacity': ['interpolate', ['linear'], ['zoom'], minZoom, 0.54, minZoom + 3, 0.82],
+        'fill-outline-color': 'rgba(255,255,255,0.22)',
+      },
+    },
+    {
+      id: 'home-airport-ground-taxiway',
+      type: 'fill',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom + 0.5,
+      filter: ['==', ['get', 'class'], 'taxiway'],
+      paint: {
+        'fill-color': '#303638',
+        'fill-opacity': ['interpolate', ['linear'], ['zoom'], minZoom + 0.5, 0.45, minZoom + 3, 0.7],
+        'fill-outline-color': 'rgba(245,197,24,0.55)',
+      },
+    },
+    {
+      id: 'home-airport-ground-gate',
+      type: 'fill',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom + 2,
+      filter: ['==', ['get', 'class'], 'gate'],
+      paint: {
+        'fill-color': '#f5c518',
+        'fill-opacity': 0.42,
+        'fill-outline-color': 'rgba(245,197,24,0.82)',
+      },
+    },
+    {
+      id: 'home-airport-ground-runway-outline',
+      type: 'line',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom,
+      filter: ['==', ['get', 'class'], 'runway'],
+      layout: {
+        'line-cap': 'round',
+        'line-join': 'round',
+      },
+      paint: {
+        'line-color': '#8a9296',
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], minZoom, 0.45, minZoom + 3, 0.9],
+        'line-width': ['interpolate', ['linear'], ['zoom'], minZoom, 2, minZoom + 4, 18],
+      },
+    },
+    {
+      id: 'home-airport-ground-taxiway-outline',
+      type: 'line',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom + 0.5,
+      filter: ['==', ['get', 'class'], 'taxiway'],
+      layout: {
+        'line-cap': 'round',
+        'line-join': 'round',
+      },
+      paint: {
+        'line-color': '#f5c518',
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], minZoom + 0.5, 0.48, minZoom + 3, 0.88],
+        'line-width': ['interpolate', ['linear'], ['zoom'], minZoom + 0.5, 0.8, minZoom + 4, 3.8],
+      },
+    },
+    {
+      id: 'home-airport-ground-labels',
+      type: 'symbol',
+      source: AIRPORT_GROUND_SOURCE_ID,
+      'source-layer': AIRPORT_GROUND_SOURCE_LAYER,
+      minzoom: minZoom + 2.2,
+      filter: ['match', ['get', 'class'], ['runway', 'taxiway', 'gate'], true, false],
+      layout: {
+        'text-field': ['coalesce', ['get', 'ref'], ''],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], minZoom + 2.2, 10, minZoom + 5, 14],
+        'text-allow-overlap': false,
+        'text-ignore-placement': false,
+        'symbol-placement': 'point',
+      },
+      paint: {
+        'text-color': '#f8fafc',
+        'text-halo-color': '#050505',
+        'text-halo-width': 1.8,
+        'text-opacity': ['interpolate', ['linear'], ['zoom'], minZoom + 2.2, 0.72, minZoom + 4, 0.96],
+      },
+    },
+  ];
+
+  for (const layer of layers) {
+    if (!map.getLayer?.(layer.id)) {
+      map.addLayer(layer);
+    }
+  }
+
+  mapTiler.groundLayersReady = true;
+}
+
+type LivePilotMetric = {
+  value: string;
+  unit: string;
+  label: string;
+  tone?: 'positive' | 'negative';
+};
+
+function formatSpeedMetric(value: number | null | undefined): LivePilotMetric {
+  if (value == null || !Number.isFinite(value)) return { value: '---', unit: 'kt', label: '地速 (GS)' };
+  return { value: String(Math.round(value)), unit: 'kt', label: '地速 (GS)' };
+}
+
+function formatAltitudeMetric(value: number | null | undefined): LivePilotMetric {
+  if (value == null || !Number.isFinite(value)) return { value: '---', unit: 'ft', label: '高度 (ALT)' };
+  return {
+    value: Math.max(0, Math.round(value)).toLocaleString('en-US'),
+    unit: 'ft',
+    label: '高度 (ALT)',
+  };
+}
+
+function formatHeadingMetric(value: number | null | undefined): LivePilotMetric {
+  return { value: formatHeading(value ?? undefined), unit: '', label: '航向 (HDG)' };
+}
+
+function formatVerticalSpeedMetric(value: number | null | undefined): LivePilotMetric {
+  if (value == null || !Number.isFinite(value)) return { value: '---', unit: 'fpm', label: '爬升率 (VS)' };
+  const rounded = Math.round(value);
+  return {
+    value: `${rounded > 0 ? '+' : ''}${rounded.toLocaleString('en-US')}`,
+    unit: 'fpm',
+    label: '爬升率 (VS)',
+    tone: rounded > 0 ? 'positive' : rounded < 0 ? 'negative' : undefined,
+  };
+}
+
+function renderMetric(metric: LivePilotMetric) {
+  const toneClass = metric.tone ? ` live-pilot-card__metric-value--${metric.tone}` : '';
+  const unit = metric.unit ? `<small>${escapeHtml(metric.unit)}</small>` : '';
+  return `
+    <div class="live-pilot-card__metric">
+      <b class="live-pilot-card__metric-value${toneClass}">
+        <strong>${escapeHtml(metric.value)}</strong>${unit}
+      </b>
+      <span>${escapeHtml(metric.label)}</span>
+    </div>
+  `;
 }
 
 function initialsFromText(value: string) {
@@ -90,95 +430,115 @@ function initialsFromText(value: string) {
   return compact.slice(0, 2);
 }
 
-function formatPilotHours(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value)) return '--h';
-  return `${Math.max(0, Math.round(value))}h`;
+function levelToneFromText(value: string, fallback: string) {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return fallback;
+  if (normalized.includes('basalt')) return 'basalt';
+  if (normalized.includes('granite')) return 'granite';
+  if (normalized.includes('marble')) return 'marble';
+  if (normalized.includes('onyx')) return 'onyx';
+  if (normalized.includes('rated')) return 'rated';
+  if (normalized.includes('stable')) return 'stable';
+  if (normalized.includes('skilled')) return 'skilled';
+  if (normalized.includes('expert')) return 'expert';
+  if (normalized.includes('elite')) return 'elite';
+  if (normalized.includes('mentor')) return 'mentor';
+  if (normalized.includes('master')) return 'master';
+  if (normalized.includes('novice')) return 'novice';
+  return fallback;
 }
 
-function formatPilotFlights(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value)) return '--';
-  return String(Math.max(0, Math.round(value)));
-}
+type LivePilotCardAirports = {
+  departureName?: string | null;
+  arrivalName?: string | null;
+};
 
-function livePilotBadges(flight: LiveAcarsFlight) {
-  const provided = Array.isArray(flight.pilot_badges) ? flight.pilot_badges.filter((badge) => badge && badge.trim()).slice(0, 3) : [];
-  if (provided.length > 0) return provided;
-  return [flight.aircraft_type, flight.phase, 'Live'].filter((badge): badge is string => Boolean(badge && badge.trim())).slice(0, 3);
-}
-
-function buildLivePilotCardTooltip(flight: LiveAcarsFlight) {
-  const heading = toNumber(flight.heading_deg, 0);
+function buildLivePilotCardTooltip(flight: LiveAcarsFlight, airports: LivePilotCardAirports = {}) {
+  const heading = ((toNumber(flight.heading_deg, 0) % 360) + 360) % 360;
+  const verticalSpeed = toNumber(flight.vertical_speed_fpm, Number.NaN);
   const callsign = escapeHtml(flight.callsign || flight.flight_number || 'ACARS');
-  const routeText = `${escapeHtml(flight.departure_icao || '----')} <span>→</span> ${escapeHtml(flight.arrival_icao || '----')}`;
-  const aircraft = [flight.aircraft_type, flight.aircraft_registration].filter(Boolean).join(' / ') || 'Aircraft';
+  const flightNumber = flight.flight_number && flight.flight_number !== flight.callsign ? ` / ${flight.flight_number}` : '';
+  const departure = escapeHtml(flight.departure_icao || '----');
+  const arrival = escapeHtml(flight.arrival_icao || '----');
+  const departureName = airports.departureName?.trim() ? escapeHtml(airports.departureName.trim()) : '';
+  const arrivalName = airports.arrivalName?.trim() ? escapeHtml(airports.arrivalName.trim()) : '';
+  const aircraftMeta = [flight.aircraft_type, flight.aircraft_registration]
+    .filter((item): item is string => Boolean(item && item.trim()))
+    .join(' • ') || 'Aircraft';
+  const phaseLabel = flight.on_ground === true ? 'ON GROUND' : flight.phase?.trim();
   const pilotName = flight.pilot_display_name || flight.pilot_username || flight.callsign || flight.flight_number || 'Live Pilot';
-  const pilotHandle = flight.pilot_username ? `@${flight.pilot_username}` : (flight.callsign || flight.flight_number || 'Online now');
   const pilotSignature = flight.pilot_signature || 'Clear skies, steady hands.';
-  const pilotRank = flight.pilot_rank || 'Live Pilot';
+  const careerLabel = flight.pilot_career_label?.trim() || 'Member';
+  const reputationLabel = flight.pilot_reputation_label?.trim() || 'Novice';
   const pilotInitials = initialsFromText(pilotName);
+  const speedMetric = formatSpeedMetric(flight.ground_speed_kts);
+  const altitudeMetric = formatAltitudeMetric(flight.altitude_ft);
+  const headingMetric = formatHeadingMetric(heading);
+  const verticalSpeedMetric = formatVerticalSpeedMetric(Number.isFinite(verticalSpeed) ? verticalSpeed : undefined);
   const avatar = flight.pilot_avatar_url
     ? `<img src="${escapeHtml(flight.pilot_avatar_url)}" alt="" />`
     : `<span>${escapeHtml(pilotInitials)}</span>`;
-  const badges = livePilotBadges(flight)
-    .map((badge) => `<span class="live-pilot-card__badge">${escapeHtml(badge)}</span>`)
+  const badges = [careerLabel, reputationLabel]
+    .slice(0, 2)
+    .map((badge, index) => {
+      const kind = index === 0 ? 'career' : 'reputation';
+      const tone = levelToneFromText(badge, index === 0 ? 'member' : 'novice');
+      return `<span class="live-pilot-card__badge live-pilot-card__badge--${kind} live-pilot-card__badge--${tone}">${escapeHtml(badge)}</span>`;
+    })
     .join('');
+  const badgeRail = `<span class="live-pilot-card__badge-rail">${badges}</span>`;
 
   return `
-    <div class="live-pilot-card">
-      <div class="live-pilot-card__identity">
-        <div class="live-pilot-card__avatar">${avatar}</div>
-        <div class="live-pilot-card__profile">
-          <div class="live-pilot-card__topline">
-            <b>${escapeHtml(pilotName)}</b>
-            <span>Live</span>
+    <div class="live-pilot-card" style="--live-card-heading:${heading}deg">
+      <div class="live-pilot-card__header">
+        <div class="live-pilot-card__flight-panel">
+          <div class="live-pilot-card__status">
+            <span></span>
+            <b>Live ACARS</b>
           </div>
-          <div class="live-pilot-card__meta">
-            <span>${escapeHtml(pilotHandle)}</span>
-            <i>${escapeHtml(pilotRank)}</i>
+          <div class="live-pilot-card__flight-title">
+            <b>${callsign}</b>
+            <span>${escapeHtml(flightNumber)}</span>
           </div>
-          <p>${escapeHtml(pilotSignature)}</p>
+          <div class="live-pilot-card__hero-meta">
+            <span>${escapeHtml(aircraftMeta)}</span>
+            ${phaseLabel ? `<em class="live-pilot-card__phase-tag">${escapeHtml(phaseLabel)}</em>` : ''}
+          </div>
+        </div>
+
+        <div class="live-pilot-card__crew">
+          <div class="live-pilot-card__avatar">${avatar}</div>
+          <div class="live-pilot-card__crew-copy">
+            <div class="live-pilot-card__crew-name">
+              <b>${escapeHtml(pilotName)}</b>
+              ${badgeRail}
+            </div>
+            <p>${escapeHtml(pilotSignature)}</p>
+          </div>
         </div>
       </div>
 
-      <div class="live-pilot-card__flight">
-        <div class="live-pilot-card__flight-main">
-          <span>Flight</span>
-          <b>${callsign}</b>
+      <div class="live-pilot-card__route-flow">
+        <div class="live-pilot-card__airport live-pilot-card__airport--departure">
+          <b>${departure}</b>
+          ${departureName ? `<small>${departureName}</small>` : ''}
         </div>
-        <div class="live-pilot-card__route-main">
-          <span>Route</span>
-          <b>${routeText}</b>
+        <div class="live-pilot-card__route-line" aria-hidden="true">
+          <span></span>
+          <i>✈</i>
+          <span></span>
         </div>
-        <div class="live-pilot-card__aircraft-main">
-          <span>Aircraft</span>
-          <b>${escapeHtml(aircraft)}</b>
+        <div class="live-pilot-card__airport live-pilot-card__airport--arrival">
+          <b>${arrival}</b>
+          ${arrivalName ? `<small>${arrivalName}</small>` : ''}
         </div>
       </div>
 
       <div class="live-pilot-card__telemetry">
-        <div>
-          <span>${escapeHtml(formatFlightLevel(flight.altitude_ft ?? undefined))}</span>
-          <b>${escapeHtml(formatSpeed(flight.ground_speed_kts))}</b>
-        </div>
-        <div>
-          <span>${escapeHtml(formatHeading(heading))}</span>
-          <b>${escapeHtml(flight.phase || 'LIVE')}</b>
-        </div>
-      </div>
-
-      <div class="live-pilot-card__social">
-        <div>
-          <b>${escapeHtml(formatPilotHours(flight.pilot_total_hours))}</b>
-          <span>Hours</span>
-        </div>
-        <div>
-          <b>${escapeHtml(formatPilotFlights(flight.pilot_total_flights))}</b>
-          <span>Flights</span>
-        </div>
-      </div>
-
-      <div class="live-pilot-card__badges">
-        ${badges}
+        ${renderMetric(speedMetric)}
+        ${renderMetric(altitudeMetric)}
+        ${renderMetric(headingMetric)}
+        ${renderMetric(verticalSpeedMetric)}
       </div>
     </div>
   `;
@@ -228,9 +588,10 @@ export function AirlineOperationsMap({
   const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const airportLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const routeLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const vatsimLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const liveTrafficLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const selectedLiveTrackLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
-  const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
+  const mapTilerRef = useRef<HomeMapTilerOverlay | null>(null);
   const airportIndexLoadedRef = useRef(false);
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const mapView = useHomeV2UiStore((state) => state.mapView);
@@ -251,25 +612,58 @@ export function AirlineOperationsMap({
   const setLabelsEnabled = useHomeV2UiStore((state) => state.setLabelsEnabled);
   const airportLayerEnabled = useHomeV2UiStore((state) => state.airportLayerEnabled);
   const setAirportLayerEnabled = useHomeV2UiStore((state) => state.setAirportLayerEnabled);
+  const airportGroundLayerEnabled = useHomeV2UiStore((state) => state.airportGroundLayerEnabled);
+  const setAirportGroundLayerEnabled = useHomeV2UiStore((state) => state.setAirportGroundLayerEnabled);
+  const vatsimLayerEnabled = useHomeV2UiStore((state) => state.vatsimLayerEnabled);
+  const setVatsimLayerEnabled = useHomeV2UiStore((state) => state.setVatsimLayerEnabled);
   const routePointInfoEnabled = useHomeV2UiStore((state) => state.routePointInfoEnabled);
   const setRoutePointInfoEnabled = useHomeV2UiStore((state) => state.setRoutePointInfoEnabled);
+  const [airportGroundLayerReady, setAirportGroundLayerReady] = useState(false);
+  const [vatsimSnapshot, setVatsimSnapshot] = useState<VatsimSnapshot | null>(null);
   const [airportPoints, setAirportPoints] = useState<AirportMapPoint[]>([]);
   const [airportViewportTick, setAirportViewportTick] = useState(0);
   const mapZoom = mapView.zoom;
+  const airportGroundInZoomRange = mapZoom >= AIRPORT_GROUND_MIN_LEAFLET_ZOOM;
+  const mapTilerOverlayVisible = windLayerVisible || (airportGroundLayerEnabled && airportGroundInZoomRange && Boolean(HOME_MAPTILER_KEY));
+  const airportNameByIcao = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const airport of airportPoints) {
+      if (airport.name?.trim()) names.set(airport.icao.trim().toUpperCase(), airport.name.trim());
+    }
+    if (departureAirport?.name?.trim()) names.set(departureAirport.icao.trim().toUpperCase(), departureAirport.name.trim());
+    if (arrivalAirport?.name?.trim()) names.set(arrivalAirport.icao.trim().toUpperCase(), arrivalAirport.name.trim());
+    return names;
+  }, [airportPoints, arrivalAirport, departureAirport]);
 
-  const syncMapTilerToLeaflet = useCallback((mapTiler = mapTilerRef.current) => {
+  const airportNameFor = useCallback((icao: string | null | undefined) => {
+    const key = icao?.trim().toUpperCase();
+    return key ? airportNameByIcao.get(key) ?? null : null;
+  }, [airportNameByIcao]);
+
+  const syncMapTilerToLeaflet = useCallback((mapTiler = mapTilerRef.current, view?: MapTilerSyncView | null) => {
     const map = mapRef.current;
     if (!map || !mapTiler) return;
     try {
-      const center = map.getCenter();
+      const center = view?.center ?? map.getCenter();
+      const zoom = typeof view?.zoom === 'number' ? view.zoom : map.getZoom();
+      const container = mapTilerContainerRef.current;
+      if (container) {
+        resetMapTilerContainerTransform(container);
+        const size = map.getSize();
+        container.style.width = `${size.x}px`;
+        container.style.height = `${size.y}px`;
+      }
+      resetMapTilerCanvasTransform(mapTiler);
       mapTiler.map.resize?.();
-      mapTiler.map.jumpTo({
+      const target = {
         center: [center.lng, center.lat],
-        zoom: leafletZoomToMapTilerZoom(map.getZoom()),
-      });
+        zoom: leafletZoomToMapTilerZoom(zoom),
+      };
+      mapTiler.map.stop?.();
+      mapTiler.map.jumpTo(target);
       mapTiler.map.triggerRepaint?.();
     } catch (error) {
-      console.warn('[home-v2] wind layer sync failed', error);
+      console.warn('[home-v2] MapTiler overlay sync failed', error);
     }
   }, []);
 
@@ -277,11 +671,51 @@ export function AirlineOperationsMap({
     setWindRequested(!windRequested);
   }, [setWindRequested, windRequested]);
 
-  const disposeWindLayer = useCallback(() => {
+  const ensureMapTilerMap = useCallback((maptilersdk: any) => {
+    const map = mapRef.current;
+    const container = mapTilerContainerRef.current;
+    if (!map || !container || !HOME_MAPTILER_KEY) return null;
+    maptilersdk.config.apiKey = HOME_MAPTILER_KEY;
+    if (!mapTilerRef.current) {
+      const center = map.getCenter();
+      const mtMap = new maptilersdk.Map({
+        container,
+        style: EMPTY_MAPTILER_STYLE,
+        center: [center.lng, center.lat],
+        zoom: leafletZoomToMapTilerZoom(map.getZoom()),
+        projection: 'mercator',
+        pitch: 0,
+        bearing: 0,
+        interactive: false,
+        fadeDuration: 0,
+      });
+      mapTilerRef.current = { map: mtMap, windLayer: null, groundLayersReady: false };
+    }
+    syncMapTilerToLeaflet(mapTilerRef.current);
+    return mapTilerRef.current;
+  }, [syncMapTilerToLeaflet]);
+
+  const stopWindLayer = useCallback(() => {
+    const mapTiler = mapTilerRef.current;
+    if (!mapTiler) {
+      setWindLayerVisible(false);
+      return;
+    }
+    try {
+      mapTiler.windLayer?.animate?.(0);
+      mapTiler.windLayer?.setOpacity?.(0);
+    } catch (error) {
+      console.warn('[home-v2] wind layer stop failed', error);
+    }
+    setWindLayerVisible(false);
+  }, []);
+
+  const disposeMapTilerOverlay = useCallback(() => {
     const mapTiler = mapTilerRef.current;
     mapTilerRef.current = null;
     if (!mapTiler) {
       setWindLayerVisible(false);
+      setAirportGroundLayerReady(false);
       return;
     }
     try {
@@ -293,9 +727,10 @@ export function AirlineOperationsMap({
     try {
       mapTiler.map?.remove?.();
     } catch (error) {
-      console.warn('[home-v2] wind map dispose failed', error);
+      console.warn('[home-v2] MapTiler overlay dispose failed', error);
     }
     setWindLayerVisible(false);
+    setAirportGroundLayerReady(false);
   }, []);
 
   useEffect(() => {
@@ -330,10 +765,19 @@ export function AirlineOperationsMap({
       const liveTrackPane = map.createPane('home-live-track-overlay');
       liveTrackPane.style.zIndex = '535';
       liveTrackPane.style.pointerEvents = 'none';
+      const vatsimSectorPane = map.createPane('home-vatsim-sector-overlay');
+      vatsimSectorPane.style.zIndex = '540';
+      vatsimSectorPane.style.pointerEvents = 'auto';
       const routePointPane = map.createPane('home-route-point-overlay');
       routePointPane.style.zIndex = '545';
+      const vatsimStationPane = map.createPane('home-vatsim-station-overlay');
+      vatsimStationPane.style.zIndex = '555';
+      vatsimStationPane.style.pointerEvents = 'auto';
       const airportPane = map.createPane('home-airport-overlay');
       airportPane.style.zIndex = '560';
+      const vatsimLabelPane = map.createPane('home-vatsim-label-overlay');
+      vatsimLabelPane.style.zIndex = '565';
+      vatsimLabelPane.style.pointerEvents = 'auto';
       const routeDestinationPane = map.createPane('home-route-destination-overlay');
       routeDestinationPane.style.zIndex = '575';
       const ownshipPane = map.createPane('home-ownship-overlay');
@@ -379,11 +823,12 @@ export function AirlineOperationsMap({
       labelsLayerRef.current = null;
       airportLayerRef.current = null;
       routeLayerRef.current = null;
+      vatsimLayerRef.current = null;
       liveTrafficLayerRef.current = null;
       selectedLiveTrackLayerRef.current = null;
-      disposeWindLayer();
+      disposeMapTilerOverlay();
     };
-  }, [disposeWindLayer, setMapView]);
+  }, [disposeMapTilerOverlay, setMapView]);
 
   useEffect(() => {
     if (!weatherEnabled) return;
@@ -455,7 +900,104 @@ export function AirlineOperationsMap({
   }, [labelsEnabled, mapReadyTick]);
 
   useEffect(() => {
-    const needsAirportIndex = airportLayerEnabled || (departureRouteNetwork?.routes.length ?? 0) > 0;
+    const hideGroundLayer = () => {
+      setAirportGroundLayerVisibility(mapTilerRef.current, false);
+      setAirportGroundLayerReady(false);
+    };
+
+    if (!airportGroundLayerEnabled) {
+      hideGroundLayer();
+      if (!windRequested) disposeMapTilerOverlay();
+      return;
+    }
+    if (!mapReadyTick) return;
+    if (!airportGroundInZoomRange) {
+      hideGroundLayer();
+      if (!windRequested) disposeMapTilerOverlay();
+      return;
+    }
+    if (!HOME_MAPTILER_KEY) {
+      console.warn('[home-v2] airport ground layer skipped: missing VITE_MAPTILER_KEY');
+      hideGroundLayer();
+      return;
+    }
+
+    let cancelled = false;
+    let loadHandler: (() => void) | null = null;
+    let attachFallbackTimer: number | null = null;
+    const initAirportGroundLayer = async () => {
+      try {
+        const maptilersdk = await import('@maptiler/sdk');
+        if (cancelled) return;
+        const mapTiler = ensureMapTilerMap(maptilersdk);
+        if (!mapTiler) return;
+        const attachLayers = () => {
+          try {
+            if (cancelled) return;
+            addAirportGroundLayers(mapTiler);
+            setAirportGroundLayerVisibility(mapTiler, true);
+            syncMapTilerToLeaflet(mapTiler);
+            setAirportGroundLayerReady(true);
+          } catch (error) {
+            console.warn('[home-v2] airport ground layer failed', error);
+            hideGroundLayer();
+          }
+        };
+        if (!mapTiler.map.loaded()) {
+          loadHandler = attachLayers;
+          mapTiler.map.once('load', loadHandler);
+          attachFallbackTimer = window.setTimeout(attachLayers, 300);
+          return;
+        }
+        attachLayers();
+      } catch (error) {
+        console.warn('[home-v2] airport ground layer init failed', error);
+        hideGroundLayer();
+      }
+    };
+    void initAirportGroundLayer();
+    return () => {
+      cancelled = true;
+      if (attachFallbackTimer != null) {
+        window.clearTimeout(attachFallbackTimer);
+      }
+      if (loadHandler && mapTilerRef.current?.map?.off) {
+        try {
+          mapTilerRef.current.map.off('load', loadHandler);
+        } catch {
+          // MapTiler may already be disposed.
+        }
+      }
+    };
+  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, syncMapTilerToLeaflet, windRequested]);
+
+  useEffect(() => {
+    if (!vatsimLayerEnabled || !mapReadyTick) {
+      setVatsimSnapshot(null);
+      return;
+    }
+
+    let cancelled = false;
+    const loadSnapshot = async () => {
+      try {
+        const snapshot = await fetchVatsimSnapshot();
+        if (!cancelled) setVatsimSnapshot(snapshot);
+      } catch (error) {
+        console.warn('[home-v2] VATSIM snapshot failed', error);
+        if (!cancelled) setVatsimSnapshot(null);
+      }
+    };
+
+    void loadSnapshot();
+    const timer = window.setInterval(loadSnapshot, VATSIM_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [mapReadyTick, vatsimLayerEnabled]);
+
+  useEffect(() => {
+    const needsAirportIndex = airportLayerEnabled || liveTraffic.length > 0 || (departureRouteNetwork?.routes.length ?? 0) > 0;
     if (!needsAirportIndex || !mapReadyTick || airportIndexLoadedRef.current) return;
     let cancelled = false;
     const loadAirportIndex = async () => {
@@ -472,7 +1014,132 @@ export function AirlineOperationsMap({
     return () => {
       cancelled = true;
     };
-  }, [airportLayerEnabled, departureRouteNetwork?.routes.length, mapReadyTick]);
+  }, [airportLayerEnabled, departureRouteNetwork?.routes.length, liveTraffic.length, mapReadyTick]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+    vatsimLayerRef.current?.remove();
+    vatsimLayerRef.current = null;
+    if (!vatsimLayerEnabled || !vatsimSnapshot) return;
+
+    const group = L.layerGroup();
+    const sectorRenderer = L.canvas({
+      pane: 'home-vatsim-sector-overlay',
+      padding: 0.35,
+      tolerance: 5,
+    });
+
+    for (const sector of vatsimSnapshot.sectors) {
+      if (!sector.geometry?.type) continue;
+      const colors = vatsimFacilityColor(sector.facility);
+      const feature = {
+        type: 'Feature',
+        properties: {
+          id: sector.id,
+          callsign: sector.callsign,
+        },
+        geometry: sector.geometry,
+      };
+      const layer = (L.geoJSON as any)(feature, {
+        pane: 'home-vatsim-sector-overlay',
+        renderer: sectorRenderer,
+        interactive: true,
+        style: {
+          color: colors.stroke,
+          weight: sector.oceanic ? 1 : 1.4,
+          opacity: sector.oceanic ? 0.36 : 0.56,
+          fillColor: colors.fill,
+          fillOpacity: sector.oceanic ? 0.045 : 0.075,
+          lineCap: 'round',
+          lineJoin: 'round',
+        },
+      });
+      layer.bindTooltip(vatsimSectorTooltip(sector), {
+        className: 'vatsim-sector-tooltip',
+        sticky: true,
+        direction: 'top',
+        opacity: 1,
+      });
+      layer.addTo(group);
+
+      if (isFiniteCoordinate(sector.labelLatitude, sector.labelLongitude)) {
+        const labelSize = vatsimSectorLabelSize(sector.callsign);
+        const label = L.marker([sector.labelLatitude as number, sector.labelLongitude as number], {
+          pane: 'home-vatsim-label-overlay',
+          interactive: true,
+          keyboard: false,
+          icon: L.divIcon({
+            className: 'vatsim-sector-label',
+            html: `<span>${escapeHtml(sector.callsign)}</span>`,
+            iconSize: labelSize,
+            iconAnchor: [labelSize[0] / 2, labelSize[1] / 2],
+          }),
+        });
+        const tooltip = vatsimSectorTooltip(sector);
+        label.bindTooltip(tooltip, {
+          className: 'vatsim-sector-tooltip',
+          sticky: true,
+          direction: 'top',
+          opacity: 1,
+        });
+        label.on('mouseover', () => label.openTooltip());
+        label.on('mouseout', () => label.closeTooltip());
+        label.on('click', () => label.openTooltip());
+        label.on('add', () => {
+          const element = label.getElement();
+          if (!element) return;
+          element.addEventListener('mouseenter', () => label.openTooltip());
+          element.addEventListener('mouseleave', () => label.closeTooltip());
+          element.addEventListener('click', () => label.openTooltip());
+        });
+        label.addTo(group);
+      }
+    }
+
+    for (const station of vatsimSnapshot.stations) {
+      if (!isFiniteCoordinate(station.latitude, station.longitude)) continue;
+      const colors = vatsimFacilityColor(station.facility);
+      const radiusMeters = Math.max(2, station.radiusNm) * 1852;
+      L.circle([station.latitude, station.longitude], {
+        pane: 'home-vatsim-sector-overlay',
+        radius: radiusMeters,
+        color: colors.stroke,
+        weight: 1,
+        opacity: 0.32,
+        fillColor: colors.fill,
+        fillOpacity: station.facility === 'APP' || station.facility === 'DEP' ? 0.055 : 0.04,
+        interactive: false,
+      }).addTo(group);
+
+      const marker = L.circleMarker([station.latitude, station.longitude], {
+        pane: 'home-vatsim-station-overlay',
+        radius: station.facility === 'APP' || station.facility === 'DEP' ? 4.5 : 3.8,
+        color: '#08111f',
+        weight: 1.5,
+        fillColor: colors.stroke,
+        fillOpacity: 0.94,
+        opacity: 1,
+        interactive: true,
+      });
+      marker.bindTooltip(vatsimStationTooltip(station), {
+        className: 'vatsim-sector-tooltip',
+        sticky: true,
+        direction: 'top',
+        offset: [0, -6],
+        opacity: 1,
+      });
+      marker.addTo(group);
+    }
+
+    group.addTo(map);
+    vatsimLayerRef.current = group;
+    return () => {
+      group.remove();
+      if (vatsimLayerRef.current === group) vatsimLayerRef.current = null;
+    };
+  }, [mapReadyTick, vatsimLayerEnabled, vatsimSnapshot]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -840,18 +1507,22 @@ export function AirlineOperationsMap({
   useEffect(() => {
     if (!windRequested) {
       windInitRetryCountRef.current = 0;
-      disposeWindLayer();
+      stopWindLayer();
+      if (!airportGroundLayerEnabled || !airportGroundInZoomRange) {
+        disposeMapTilerOverlay();
+      }
       return;
     }
-    const map = mapRef.current;
-    const container = mapTilerContainerRef.current;
-    if (!map || !container) return;
+    if (!mapReadyTick) return;
     let cancelled = false;
     let loadHandler: (() => void) | null = null;
     const failWindLayer = (error: unknown) => {
       if (cancelled) return;
       console.warn('[home-v2] wind layer failed', error);
-      disposeWindLayer();
+      stopWindLayer();
+      if (!airportGroundLayerEnabled || !airportGroundInZoomRange) {
+        disposeMapTilerOverlay();
+      }
       if (windInitRetryCountRef.current < 2) {
         windInitRetryCountRef.current += 1;
         window.setTimeout(() => {
@@ -872,22 +1543,8 @@ export function AirlineOperationsMap({
       try {
         const [maptilersdk, maptilerweather] = await Promise.all([import('@maptiler/sdk'), import('@maptiler/weather')]);
         if (cancelled) return;
-        maptilersdk.config.apiKey = HOME_MAPTILER_KEY;
-        if (!mapTilerRef.current) {
-          const center = map.getCenter();
-          const mtMap = new maptilersdk.Map({
-            container,
-            style: EMPTY_MAPTILER_STYLE,
-            center: [center.lng, center.lat],
-            zoom: leafletZoomToMapTilerZoom(map.getZoom()),
-            projection: 'mercator',
-            pitch: 0,
-            bearing: 0,
-            interactive: false,
-            fadeDuration: 0,
-          });
-          mapTilerRef.current = { map: mtMap, windLayer: null };
-        }
+        const mapTiler = ensureMapTilerMap(maptilersdk);
+        if (!mapTiler) return;
         const finalizeWindLayer = () => {
           try {
             if (cancelled || !mapTilerRef.current?.windLayer) return;
@@ -927,7 +1584,7 @@ export function AirlineOperationsMap({
         };
         const attachWindLayer = () => {
           try {
-            if (cancelled || !mapTilerRef.current || mapTilerRef.current.windLayer) return;
+            if (cancelled || mapTiler.windLayer) return;
             const windLayer = new maptilerweather.WindLayer({
               opacity: windOpacity / 100,
               color: [201, 230, 255, 204],
@@ -937,17 +1594,17 @@ export function AirlineOperationsMap({
               speed: 0.0012,
               fadeFactor: 0.08,
             });
-            mapTilerRef.current.map.addLayer(windLayer);
-            mapTilerRef.current.windLayer = windLayer;
+            mapTiler.map.addLayer(windLayer);
+            mapTiler.windLayer = windLayer;
             finalizeWindLayer();
           } catch (error) {
             failWindLayer(error);
           }
         };
-        if (!mapTilerRef.current.windLayer) {
-          if (!mapTilerRef.current.map.loaded()) {
+        if (!mapTiler.windLayer) {
+          if (!mapTiler.map.loaded()) {
             loadHandler = attachWindLayer;
-            mapTilerRef.current.map.once('load', loadHandler);
+            mapTiler.map.once('load', loadHandler);
             return;
           }
           attachWindLayer();
@@ -969,33 +1626,56 @@ export function AirlineOperationsMap({
         }
       }
     };
-  }, [disposeWindLayer, mapReadyTick, setWindRequested, syncMapTilerToLeaflet, windInitRetryTick, windOpacity, windRequested]);
+  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, setWindRequested, stopWindLayer, syncMapTilerToLeaflet, windInitRetryTick, windOpacity, windRequested]);
 
   useEffect(() => {
     const map = mapRef.current;
     const mapTiler = mapTilerRef.current;
-    if (!windRequested || !map || !mapTiler) return;
-    let rafId: number | null = null;
-    const syncView = () => {
-      if (rafId != null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        syncMapTilerToLeaflet(mapTiler);
-      });
+    if (!mapTilerOverlayVisible || !map || !mapTiler) return;
+    let zoomAnimationTimer: number | null = null;
+    let zoomAnimating = false;
+    const syncView = () => syncMapTilerToLeaflet(mapTiler);
+    const syncZoomStart = () => {
+      zoomAnimating = true;
+      resetMapTilerCanvasTransform(mapTiler);
     };
-    map.on('move', syncView);
-    map.on('zoom', syncView);
-    map.on('moveend', syncView);
-    map.on('zoomend', syncView);
+    const syncZoomAnim = (event: import('leaflet').ZoomAnimEvent) => {
+      zoomAnimating = true;
+      if (zoomAnimationTimer != null) window.clearTimeout(zoomAnimationTimer);
+      applyMapTilerCanvasZoomTransform(map, mapTiler, event);
+      zoomAnimationTimer = window.setTimeout(() => {
+        zoomAnimating = false;
+        syncView();
+      }, LEAFLET_ZOOM_ANIMATION_MS + 50);
+    };
+    const syncZoomEnd = () => {
+      zoomAnimating = false;
+      if (zoomAnimationTimer != null) {
+        window.clearTimeout(zoomAnimationTimer);
+        zoomAnimationTimer = null;
+      }
+      syncView();
+    };
+    const syncLiveView = () => {
+      if (!zoomAnimating) syncView();
+    };
+    map.on('move', syncLiveView);
+    map.on('zoom', syncLiveView);
+    map.on('zoomstart', syncZoomStart);
+    map.on('zoomanim', syncZoomAnim);
+    map.on('moveend', syncLiveView);
+    map.on('zoomend', syncZoomEnd);
     syncView();
     return () => {
-      if (rafId != null) window.cancelAnimationFrame(rafId);
-      map.off('move', syncView);
-      map.off('zoom', syncView);
-      map.off('moveend', syncView);
-      map.off('zoomend', syncView);
+      if (zoomAnimationTimer != null) window.clearTimeout(zoomAnimationTimer);
+      map.off('move', syncLiveView);
+      map.off('zoom', syncLiveView);
+      map.off('zoomstart', syncZoomStart);
+      map.off('zoomanim', syncZoomAnim);
+      map.off('moveend', syncLiveView);
+      map.off('zoomend', syncZoomEnd);
     };
-  }, [mapReadyTick, syncMapTilerToLeaflet, windLayerReadyTick, windRequested]);
+  }, [airportGroundLayerReady, mapReadyTick, mapTilerOverlayVisible, syncMapTilerToLeaflet, windLayerReadyTick]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1032,7 +1712,10 @@ export function AirlineOperationsMap({
       if (!Number.isFinite(flight.latitude) || !Number.isFinite(flight.longitude)) continue;
       const isSelected = selectedLiveTraffic?.public_id === flight.public_id;
       const heading = toNumber(flight.heading_deg, 0);
-      const tooltip = buildLivePilotCardTooltip(flight);
+      const tooltip = buildLivePilotCardTooltip(flight, {
+        departureName: airportNameFor(flight.departure_icao),
+        arrivalName: airportNameFor(flight.arrival_icao),
+      });
 
       for (const longitudeOffset of [-360, 0, 360]) {
         const marker = L.marker([flight.latitude, flight.longitude + longitudeOffset], {
@@ -1060,7 +1743,7 @@ export function AirlineOperationsMap({
       group.remove();
       if (liveTrafficLayerRef.current === group) liveTrafficLayerRef.current = null;
     };
-  }, [liveTraffic, mapReadyTick, onLiveTrafficSelect, selectedLiveTraffic?.public_id]);
+  }, [airportNameFor, liveTraffic, mapReadyTick, onLiveTrafficSelect, selectedLiveTraffic?.public_id]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -1200,6 +1883,8 @@ export function AirlineOperationsMap({
       pilot_avatar_url: localPilotCard?.pilot_avatar_url ?? null,
       pilot_signature: localPilotCard?.pilot_signature ?? 'Flying live on Ciallo ACARS.',
       pilot_rank: localPilotCard?.pilot_rank ?? 'Local Pilot',
+      pilot_career_label: localPilotCard?.pilot_career_label ?? null,
+      pilot_reputation_label: localPilotCard?.pilot_reputation_label ?? null,
       pilot_total_hours: localPilotCard?.pilot_total_hours ?? null,
       pilot_total_flights: localPilotCard?.pilot_total_flights ?? null,
       pilot_badges: localPilotCard?.pilot_badges ?? null,
@@ -1215,6 +1900,9 @@ export function AirlineOperationsMap({
       on_ground: latestTelemetry.on_ground ?? null,
       sampled_at: sampledAt,
       last_seen_at: sampledAt,
+    }, {
+      departureName: airportNameFor(localPilotCard?.departure_icao ?? null),
+      arrivalName: airportNameFor(localPilotCard?.arrival_icao ?? null),
     });
     for (const longitudeOffset of [-360, 0, 360]) {
       const marker = L.marker([latest.latitude, latest.longitude + longitudeOffset], {
@@ -1231,18 +1919,19 @@ export function AirlineOperationsMap({
         opacity: 1,
       });
     }
-  }, [acarsActive, liveAircraft, localPilotCard, mapReadyTick, trackPoints]);
+  }, [acarsActive, airportNameFor, liveAircraft, localPilotCard, mapReadyTick, trackPoints]);
 
   return (
     <div className={cn('relative mt-4 min-h-0 flex-1 overflow-hidden rounded-[6px] border border-[#2A2B2B] bg-[#0A0A0A]', className)}>
+      <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ zIndex: 260 }} />
       <div
         ref={mapTilerContainerRef}
         className={cn(
-          'maptiler-wind-overlay pointer-events-none absolute inset-0 z-[320] transition-opacity duration-150 ease-out',
-          windLayerVisible ? 'opacity-100' : 'opacity-0'
+          'maptiler-wind-overlay pointer-events-none absolute inset-0 transition-opacity duration-150 ease-out',
+          mapTilerOverlayVisible ? 'opacity-100' : 'opacity-0'
         )}
+        style={{ zIndex: 320 }}
       />
-      <div ref={containerRef} className="absolute inset-0 z-[260] h-full w-full" />
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_48%_42%,rgba(255,99,99,0.09),transparent_34%)]" />
       <HomeMapControls
         liveFlightCount={liveFlightCount ?? liveTraffic.length}
@@ -1250,6 +1939,9 @@ export function AirlineOperationsMap({
         windRequested={windRequested}
         windOpacity={windOpacity}
         airportLayerEnabled={airportLayerEnabled}
+        airportGroundLayerEnabled={airportGroundLayerEnabled}
+        vatsimLayerEnabled={vatsimLayerEnabled}
+        vatsimControllerCount={vatsimSnapshot?.controllers.length ?? 0}
         routePointInfoEnabled={routePointInfoEnabled}
         labelsEnabled={labelsEnabled}
         simconnectStatus={simconnectStatus}
@@ -1257,6 +1949,8 @@ export function AirlineOperationsMap({
         onToggleWind={handleWindToggle}
         onWindOpacityChange={setWindOpacity}
         onToggleAirportLayer={() => setAirportLayerEnabled(!airportLayerEnabled)}
+        onToggleAirportGroundLayer={() => setAirportGroundLayerEnabled(!airportGroundLayerEnabled)}
+        onToggleVatsimLayer={() => setVatsimLayerEnabled(!vatsimLayerEnabled)}
         onToggleRoutePointInfo={() => setRoutePointInfoEnabled(!routePointInfoEnabled)}
         onToggleLabels={() => setLabelsEnabled(!labelsEnabled)}
       />

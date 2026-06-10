@@ -13,10 +13,12 @@ export function createLiveAircraftIcon(L: typeof import('leaflet'), heading: num
   const normalizedHeading = Number.isFinite(heading) ? ((heading % 360) + 360) % 360 : 0;
   return L.divIcon({
     className: 'home-acars-aircraft-marker-shell',
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
     html: `
       <span class="home-acars-aircraft-marker" aria-hidden="true">
+        <span class="home-acars-aircraft-halo"></span>
+        <span class="home-acars-aircraft-status"></span>
         <svg class="home-acars-aircraft-icon" viewBox="0 0 24 24" style="transform: rotate(${normalizedHeading}deg)">
           <path d="M12 2.75 14.35 10.05 21 13.25v2.05l-6.5-.9-1.55 6.1h-1.9l-1.55-6.1-6.5.9v-2.05l6.65-3.2L12 2.75Z" />
         </svg>
@@ -29,10 +31,12 @@ export function createRemoteAircraftIcon(L: typeof import('leaflet'), heading: n
   const normalizedHeading = Number.isFinite(heading) ? ((heading % 360) + 360) % 360 : 0;
   return L.divIcon({
     className: 'home-remote-aircraft-marker-shell',
-    iconSize: selected ? [32, 32] : [26, 26],
-    iconAnchor: selected ? [16, 16] : [13, 13],
+    iconSize: selected ? [38, 38] : [32, 32],
+    iconAnchor: selected ? [19, 19] : [16, 16],
     html: `
       <span class="home-remote-aircraft-marker${selected ? ' is-selected' : ''}" aria-hidden="true">
+        <span class="home-remote-aircraft-halo"></span>
+        <span class="home-remote-aircraft-status"></span>
         <svg class="home-remote-aircraft-icon" viewBox="0 0 24 24" style="transform: rotate(${normalizedHeading}deg)">
           <path d="M12 2.75 14.35 10.05 21 13.25v2.05l-6.5-.9-1.55 6.1h-1.9l-1.55-6.1-6.5.9v-2.05l6.65-3.2L12 2.75Z" />
         </svg>

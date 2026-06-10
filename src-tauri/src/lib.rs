@@ -2,6 +2,7 @@ mod flight;
 mod models;
 mod navdata;
 mod simconnect;
+mod vatsim;
 
 use ::simconnect::SimConnector;
 use flight::tracker::FlightTracker;
@@ -22,6 +23,8 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::mpsc;
 
 const DEFAULT_BACKEND_API_BASE_URL: &str = "https://api.virtualcca.org/api";
+const LOGIN_WINDOW_WIDTH: f64 = 1440.0;
+const LOGIN_WINDOW_HEIGHT: f64 = 900.0;
 
 fn normalize_backend_api_base_url(value: &str) -> Option<String> {
     let normalized = value.trim().trim_end_matches('/').to_string();
@@ -56,6 +59,43 @@ fn get_backend_api_base_url() -> String {
 #[tauri::command]
 fn debug_log(label: String, payload: serde_json::Value) {
     println!("[{label}] {payload}");
+}
+
+#[tauri::command]
+fn set_window_auth_mode(window: tauri::Window, authenticated: bool) -> Result<(), String> {
+    if authenticated {
+        window
+            .set_resizable(true)
+            .map_err(|err| format!("Failed to enable window resizing: {err}"))?;
+        window
+            .set_maximizable(true)
+            .map_err(|err| format!("Failed to enable window maximizing: {err}"))?;
+        return Ok(());
+    }
+
+    if window.is_maximized().unwrap_or(false) {
+        window
+            .unmaximize()
+            .map_err(|err| format!("Failed to unmaximize login window: {err}"))?;
+    }
+
+    window
+        .set_resizable(false)
+        .map_err(|err| format!("Failed to disable login window resizing: {err}"))?;
+    window
+        .set_maximizable(false)
+        .map_err(|err| format!("Failed to disable login window maximizing: {err}"))?;
+    window
+        .set_size(tauri::LogicalSize::new(
+            LOGIN_WINDOW_WIDTH,
+            LOGIN_WINDOW_HEIGHT,
+        ))
+        .map_err(|err| format!("Failed to restore login window size: {err}"))?;
+    window
+        .center()
+        .map_err(|err| format!("Failed to center login window: {err}"))?;
+
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -624,6 +664,12 @@ fn update_planned_cruise_altitude(
         .as_mut()
         .ok_or_else(|| "No flight in progress".to_string())?;
 
+    if tracker.flight.planned_cruise_altitude.is_finite()
+        && (tracker.flight.planned_cruise_altitude - planned_cruise_altitude).abs() < 1.0
+    {
+        return serde_json::to_value(&tracker.flight).map_err(|err| err.to_string());
+    }
+
     let event = tracker.update_planned_cruise_altitude(planned_cruise_altitude)?;
     let _ = app_handle.emit("flight-event", &event);
 
@@ -1101,6 +1147,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
+        .setup(|app| {
+            vatsim::spawn_startup_refresh(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             connect_simconnect,
             disconnect_simconnect,
@@ -1118,6 +1168,7 @@ pub fn run() {
             lookup_aircraft_by_fleet_sources,
             get_backend_api_base_url,
             debug_log,
+            set_window_auth_mode,
             api_request,
             probe_binary_url,
             load_preferences_store,
@@ -1134,6 +1185,8 @@ pub fn run() {
             navdata::navdata_list_runways,
             navdata::navdata_resolve_route,
             navdata::navdata_resolve_structured_route,
+            vatsim::vatsim_get_snapshot,
+            vatsim::vatsim_refresh_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

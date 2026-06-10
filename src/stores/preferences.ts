@@ -5,19 +5,23 @@ import {
   saveNativePreferences,
   writeLocalPreferences,
   type PersistedPreferences,
+  type AppLanguage,
   type TimeDisplayMode,
 } from '@/lib/preferences-storage';
 
 export type { TimeDisplayMode } from '@/lib/preferences-storage';
+export type { AppLanguage } from '@/lib/preferences-storage';
 
 type PreferencesStore = {
   hydrated: boolean;
   currentUserKey: string;
   timeDisplayMode: TimeDisplayMode;
+  language: AppLanguage;
   simbriefUsername: string;
   hydrate: () => Promise<void>;
   setCurrentUser: (username: string | null | undefined) => void;
   setTimeDisplayMode: (mode: TimeDisplayMode) => void;
+  setLanguage: (language: AppLanguage) => void;
   setSimbriefUsername: (username: string) => void;
 };
 
@@ -49,6 +53,7 @@ export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
   hydrated: false,
   currentUserKey: GUEST_KEY,
   timeDisplayMode: readUserMode(GUEST_KEY),
+  language: persistedCache.language === 'en-US' ? 'en-US' : 'zh-CN',
   simbriefUsername: readSimbriefUsername(GUEST_KEY),
 
   hydrate: async () => {
@@ -57,7 +62,8 @@ export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
     const hasNativeData = Boolean(
       nativePersisted &&
         (Object.keys(nativePersisted.timeModeByUser ?? {}).length > 0 ||
-          Object.keys(nativePersisted.simbriefUsernameByUser ?? {}).length > 0),
+          Object.keys(nativePersisted.simbriefUsernameByUser ?? {}).length > 0 ||
+          Boolean(nativePersisted.language)),
     );
 
     const nextPersisted = hasNativeData ? nativePersisted! : localPersisted;
@@ -72,6 +78,7 @@ export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
     set({
       hydrated: true,
       timeDisplayMode: readUserMode(userKey),
+      language: nextPersisted.language === 'en-US' ? 'en-US' : 'zh-CN',
       simbriefUsername: readSimbriefUsername(userKey),
     });
   },
@@ -95,6 +102,15 @@ export const usePreferencesStore = create<PreferencesStore>((set, get) => ({
       },
     });
     set({ timeDisplayMode: nextMode });
+  },
+
+  setLanguage: (language) => {
+    const nextLanguage: AppLanguage = language === 'en-US' ? 'en-US' : 'zh-CN';
+    commitPersisted({
+      ...persistedCache,
+      language: nextLanguage,
+    });
+    set({ language: nextLanguage });
   },
 
   setSimbriefUsername: (username) => {

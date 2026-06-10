@@ -75,6 +75,17 @@ function safeString(value: string | null | undefined) {
   return value;
 }
 
+function cleanString(value: string | null | undefined) {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
+function formatSimulatorMetadata(simulator: string | null | undefined, simulatorVersion: string | null | undefined) {
+  const simulatorName = safeString(simulator);
+  const version = cleanString(simulatorVersion);
+  return version ? `${simulatorName} ${version}` : simulatorName;
+}
+
 interface FlightStore {
   flightId: string | null;
   flightData: FlightData | null;
@@ -127,23 +138,29 @@ export const useFlightStore = create<FlightStore>((set, get) => ({
     }
 
     const data = await invoke<FlightData | null>('get_flight_status');
+    const environment = data?.environment;
+    const addonName = cleanString(environment?.addon_name);
+    const aircraft = cleanString(environment?.aircraft_type) ?? cleanString(environment?.aircraft_title);
     const metadataEvent: FlightEvent = {
       kind: 'METADATA',
       timestamp: new Date().toISOString(),
       description: [
         `Client ${safeString(clientVersion)}`,
-        `Simulator ${safeString(data?.environment?.simulator)} ${safeString(data?.environment?.simulator_version)}`,
-        `OS ${safeString(data?.environment?.os)}`,
-        `FSUIPC ${safeString(data?.environment?.addon_name)}`,
-        `Aircraft ${safeString(data?.environment?.aircraft_type || data?.environment?.aircraft_title)}`,
-      ].join(' | '),
+        `Simulator ${formatSimulatorMetadata(environment?.simulator, environment?.simulator_version)}`,
+        `OS ${safeString(environment?.os)}`,
+        addonName ? `Addon ${addonName}` : null,
+        `Aircraft ${safeString(aircraft)}`,
+      ]
+        .filter(Boolean)
+        .join(' | '),
       payload: {
         client_version: clientVersion,
-        simulator: data?.environment?.simulator ?? null,
-        simulator_version: data?.environment?.simulator_version ?? null,
-        os: data?.environment?.os ?? null,
-        fsuipc_version: data?.environment?.addon_name ?? null,
-        aircraft: data?.environment?.aircraft_type ?? data?.environment?.aircraft_title ?? null,
+        simulator: cleanString(environment?.simulator),
+        simulator_version: cleanString(environment?.simulator_version),
+        os: cleanString(environment?.os),
+        addon_name: addonName,
+        fsuipc_version: null,
+        aircraft,
       },
     };
 

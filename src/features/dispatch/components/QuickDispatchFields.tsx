@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { MapPin, Pencil, Plane, Radio, Search, UserRound } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { normalizeFlightLevelText } from '@/features/dispatch/lib/routeRecords';
+import { useI18n } from '@/i18n';
 
 export function HomeMapDataPanel({
   title,
@@ -33,19 +34,23 @@ export function HudInfoRow({ label, value }: { label: string; value: ReactNode }
 }
 
 export function EditableFieldLabel({ children }: { children: ReactNode }) {
+  const { copy } = useI18n();
+
   return (
     <span className="flex items-center justify-between gap-2 text-[8px] uppercase tracking-[0.16em] text-[#8b95a4]">
       <span>{children}</span>
-      <span className="rounded-full border border-[#FF6363]/20 bg-[#FF6363]/8 px-1.5 py-0.5 font-mono text-[7px] tracking-[0.08em] text-[#ffb0aa]">EDIT</span>
+      <span className="rounded-full border border-[#FF6363]/20 bg-[#FF6363]/8 px-1.5 py-0.5 font-mono text-[7px] tracking-[0.08em] text-[#ffb0aa]">{copy.dispatch.editable}</span>
     </span>
   );
 }
 
 export function SelectableFieldLabel({ children }: { children: ReactNode }) {
+  const { copy } = useI18n();
+
   return (
     <span className="flex items-center justify-between gap-2 text-[8px] uppercase tracking-[0.16em] text-[#8b95a4]">
       <span>{children}</span>
-      <span className="rounded-full border border-sky-200/15 bg-sky-200/[0.06] px-1.5 py-0.5 font-mono text-[7px] tracking-[0.08em] text-[#a9c7df]">SELECT</span>
+      <span className="rounded-full border border-sky-200/15 bg-sky-200/[0.06] px-1.5 py-0.5 font-mono text-[7px] tracking-[0.08em] text-[#a9c7df]">{copy.dispatch.selectable}</span>
     </span>
   );
 }
@@ -65,6 +70,7 @@ export function HudInput({
   icon?: 'edit' | 'pax';
   disabled?: boolean;
 }) {
+  const { copy } = useI18n();
   const Icon = icon === 'pax' ? UserRound : Pencil;
   return (
     <div className="group relative min-w-0">
@@ -73,7 +79,7 @@ export function HudInput({
         type={type}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder ?? '可稍后填写'}
+        placeholder={placeholder ?? copy.dispatch.fillLater}
         disabled={disabled}
         className="h-7 w-full min-w-0 rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 pl-7 font-mono text-[10px] text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#8b95a4]"
       />
@@ -94,6 +100,7 @@ export function HudTextarea({
   placeholder?: string;
   disabled?: boolean;
 }) {
+  const { copy } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const selectionRef = useRef<{ start: number; end: number } | null>(null);
 
@@ -120,7 +127,7 @@ export function HudTextarea({
           onChange(event.currentTarget.value);
         }}
         onBlur={(event) => onBlur?.(event.currentTarget.value)}
-        placeholder={placeholder ?? '可稍后填写'}
+        placeholder={placeholder ?? copy.dispatch.fillLater}
         rows={3}
         disabled={disabled}
         className="min-h-[70px] w-full min-w-0 resize-y rounded-[6px] border border-[#FF6363]/18 bg-[#FF6363]/[0.045] px-2 py-2 pl-7 font-mono text-[10px] leading-4 text-white outline-none shadow-[inset_0_0_0_1px_rgba(255,255,255,0.025)] transition-colors placeholder:text-[#665f64] hover:border-[#FF6363]/30 hover:bg-[#FF6363]/[0.065] focus:border-[#FF8A84]/55 focus:bg-[#FF6363]/[0.08] disabled:cursor-not-allowed disabled:border-white/[0.08] disabled:bg-white/[0.025] disabled:text-[#8b95a4]"
@@ -172,7 +179,7 @@ export function AircraftSelectButton({
   onClick,
   disabled = false,
   requiredMissing = false,
-  placeholder = '选择飞机',
+  placeholder,
   variant = 'compact',
 }: {
   value: string;
@@ -182,6 +189,8 @@ export function AircraftSelectButton({
   placeholder?: string;
   variant?: 'compact' | 'identity';
 }) {
+  const { copy } = useI18n();
+  const fallbackPlaceholder = placeholder ?? copy.dispatch.selectAircraft;
   if (variant === 'identity') {
     return (
       <button
@@ -199,9 +208,9 @@ export function AircraftSelectButton({
           <Plane className="h-4 w-4" />
         </span>
         <span className="min-w-0">
-          <span className="block font-mono text-[8px] uppercase tracking-[0.16em] text-[#8b95a4]">Aircraft</span>
+          <span className="block font-mono text-[8px] uppercase tracking-[0.16em] text-[#8b95a4]">{copy.common.fields.aircraft}</span>
           <span className={cn('mt-0.5 block truncate font-mono text-[13px] leading-none', value ? 'text-[#f7fbff]' : 'text-[#78686b]')}>
-            {value || placeholder}
+            {value || fallbackPlaceholder}
           </span>
         </span>
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/[0.07] bg-black/20 text-[#8b95a4] transition-colors group-hover:border-[#FF6363]/20 group-hover:bg-[#FF6363]/[0.08] group-hover:text-[#ffd0ca]">
@@ -222,7 +231,7 @@ export function AircraftSelectButton({
       )}
     >
       <Plane className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
-      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || placeholder}</span>
+      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || fallbackPlaceholder}</span>
       <Search className="h-3 w-3 text-[#7f8794]" />
     </button>
   );
@@ -239,6 +248,8 @@ export function VccaFlightSelectButton({
   disabled?: boolean;
   requiredMissing?: boolean;
 }) {
+  const { copy } = useI18n();
+
   return (
     <button
       type="button"
@@ -250,7 +261,7 @@ export function VccaFlightSelectButton({
       )}
     >
       <Radio className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
-      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || '选择航班号'}</span>
+      <span className={cn('truncate text-left', value ? 'text-white' : 'text-[#665f64]')}>{value || copy.dispatch.selectFlightNumber}</span>
       <Search className="h-3 w-3 text-[#7f8794]" />
     </button>
   );
@@ -267,6 +278,8 @@ export function ProcedureSelectButton({
   onClick: () => void;
   disabled?: boolean;
 }) {
+  const { copy } = useI18n();
+
   return (
     <button
       type="button"
@@ -277,7 +290,7 @@ export function ProcedureSelectButton({
       <MapPin className="h-3 w-3 text-[#FF9C96]/75 transition-colors group-hover:text-[#ffd0ca]" />
       <span className="min-w-0 text-left">
         <span className="block text-[8px] uppercase tracking-[0.13em] text-[#8b95a4]">{label}</span>
-        <span className={cn('mt-0.5 block truncate text-[10px]', value ? 'text-white' : 'text-[#665f64]')}>{value || '选择程序'}</span>
+        <span className={cn('mt-0.5 block truncate text-[10px]', value ? 'text-white' : 'text-[#665f64]')}>{value || copy.dispatch.selectProcedure}</span>
       </span>
       <Search className="h-3 w-3 text-[#7f8794]" />
     </button>

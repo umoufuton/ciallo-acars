@@ -27,6 +27,7 @@ import {
 import { fetchPirepStats } from '@/features/pireps/api';
 import type { PirepStatsPayload } from '@/features/pireps/types';
 import { useAuthStore } from '@/stores/auth';
+import { formatCopy, useI18n } from '@/i18n';
 
 type MedalTone = 'aurum' | 'platinum' | 'aero' | 'obsidian';
 
@@ -420,11 +421,12 @@ function initialsFromName(name: string) {
 }
 
 function SegmentMarker({ className = '' }: { className?: string }) {
+  const { copy } = useI18n();
   return (
     <div className={`flex items-center gap-2 font-mono text-[10px] uppercase text-white/46 ${className}`}>
       <span className="h-1.5 w-1.5 bg-[#65e8ea]" />
       <span className="h-px w-10 bg-white/18" />
-      <span>ANCHOR</span>
+      <span>{copy.profile.anchor}</span>
     </div>
   );
 }
@@ -438,6 +440,7 @@ function Portrait({
   avatarUrl: string | null | undefined;
   onEdit: () => void;
 }) {
+  const { copy } = useI18n();
   return (
     <div className="relative h-[132px] w-[132px] shrink-0">
       <div className="absolute -left-5 top-6 h-0.5 w-5 bg-[#65e8ea]" />
@@ -447,7 +450,7 @@ function Portrait({
       <button
         type="button"
         onClick={onEdit}
-        title="修改头像"
+        title={copy.profile.editAvatar}
         className="group relative h-full w-full overflow-hidden bg-black/24 text-left shadow-[0_24px_54px_rgba(0,0,0,0.42)] backdrop-blur-[3px] outline-none transition-[box-shadow,transform] hover:shadow-[0_24px_54px_rgba(0,0,0,0.42),0_0_0_1px_rgba(101,232,234,0.42)] focus-visible:shadow-[0_24px_54px_rgba(0,0,0,0.42),0_0_0_2px_rgba(101,232,234,0.72)]"
       >
         {avatarUrl ? (
@@ -463,7 +466,7 @@ function Portrait({
             <Camera className="h-5 w-5" />
           </span>
           <span className="absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap font-mono text-[9px] uppercase text-[#d8fbff]/88">
-            Edit Avatar
+            {copy.profile.editAvatar}
           </span>
         </div>
         <div className="absolute bottom-0 left-0 h-1 w-16 bg-[#65e8ea]" />
@@ -614,6 +617,7 @@ function MedalTile({ medal }: { medal: Medal }) {
 }
 
 function PassportCountryCard({ stamp, activeYear }: { stamp: PassportStamp; activeYear: string }) {
+  const { copy } = useI18n();
   const yearStats = activeYear === 'TOTAL'
     ? {
         visits: stamp.totalVisits,
@@ -645,7 +649,7 @@ function PassportCountryCard({ stamp, activeYear }: { stamp: PassportStamp; acti
       </div>
       <div className="absolute right-3 top-1/2 -translate-y-1/2 text-right font-mono">
         <div className="text-[18px] font-semibold leading-none text-[#65e8ea]">{formatNumber(yearStats.visits)}</div>
-        <div className="mt-1 text-[10px] leading-none text-[#65e8ea]/78">次</div>
+        <div className="mt-1 text-[10px] leading-none text-[#65e8ea]/78">{copy.profile.visitUnit}</div>
       </div>
     </div>
   );
@@ -675,6 +679,7 @@ function PassportProgress({ label, value, progress, accent }: { label: string; v
 }
 
 function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
+  const { copy } = useI18n();
   const [activeYear, setActiveYear] = useState('TOTAL');
   const [countryPage, setCountryPage] = useState(0);
   const reachedCountries = stamps.filter((stamp) => stamp.totalVisits > 0);
@@ -713,24 +718,24 @@ function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
     <section className="relative mt-7">
       <div className="flex items-end justify-between gap-5">
         <div>
-          <div className="font-mono text-[10px] uppercase text-[#65e8ea]/72">PILOT PASSPORT</div>
-          <h3 className="mt-2 text-[20px] font-medium text-[#f8fafc]">航迹护照</h3>
+          <div className="font-mono text-[10px] uppercase text-[#65e8ea]/72">{copy.profile.pilotPassport}</div>
+          <h3 className="mt-2 text-[20px] font-medium text-[#f8fafc]">{copy.profile.pilotPassport}</h3>
         </div>
         <div className="text-right font-mono text-[10px] text-white/46">
-          {activeYear} / {formatNumber(activeVisits)} ARRIVALS
+          {activeYear} / {formatNumber(activeVisits)} {copy.profile.arrivals}
         </div>
       </div>
 
       <div className="mt-4 border border-white/[0.08] bg-black/[0.16] p-3 shadow-[0_22px_54px_rgba(0,0,0,0.28)] backdrop-blur-[10px]">
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-6 max-[900px]:grid-cols-1">
           <PassportProgress
-            label="Countries"
+            label={copy.profile.countries}
             value={`${reachedCountries.length}/${stamps.length} · ${clampPercent(countryProgress)}%`}
             progress={countryProgress}
             accent="#3b82f6"
           />
           <PassportProgress
-            label="Airports"
+            label={copy.profile.airports}
             value={`${visitedAirports}/${totalAirports} · ${clampPercent(airportProgress)}%`}
             progress={airportProgress}
             accent="#8b5cf6"
@@ -766,7 +771,7 @@ function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
         <div className="mt-3 flex items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
           <div className="font-mono text-[10px] uppercase text-white/42">
             {visibleCountries.length === 0
-              ? 'NO ARRIVALS'
+              ? copy.profile.noArrivals
               : `${safeCountryPage * countryPageSize + 1}-${Math.min((safeCountryPage + 1) * countryPageSize, visibleCountries.length)} / ${visibleCountries.length}`}
           </div>
           <div className="flex items-center gap-2">
@@ -776,7 +781,7 @@ function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
               onClick={() => setCountryPage((page) => Math.max(0, page - 1))}
               className="border border-white/[0.08] bg-white/[0.025] px-2.5 py-1 font-mono text-[10px] uppercase text-white/52 hover:border-white/16 hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35"
             >
-              Prev
+              {copy.common.actions.previous}
             </button>
             <span className="font-mono text-[10px] text-white/44">
               {safeCountryPage + 1} / {countryPageCount}
@@ -787,14 +792,14 @@ function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
               onClick={() => setCountryPage((page) => Math.min(countryPageCount - 1, page + 1))}
               className="border border-white/[0.08] bg-white/[0.025] px-2.5 py-1 font-mono text-[10px] uppercase text-white/52 hover:border-white/16 hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35"
             >
-              Next
+              {copy.common.actions.next}
             </button>
           </div>
         </div>
 
         <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
           <div className="h-px bg-white/10" />
-          <div className="font-mono text-[10px] uppercase text-white/42">YET TO VISIT</div>
+          <div className="font-mono text-[10px] uppercase text-white/42">{copy.profile.yetToVisit}</div>
           <div className="h-px bg-white/10" />
         </div>
 
@@ -809,6 +814,7 @@ function PassportBook({ stamps }: { stamps: PassportStamp[] }) {
 }
 
 export function ProfilePage() {
+  const { copy } = useI18n();
   const token = useAuthStore((state) => state.token);
   const pilot = useAuthStore((state) => state.pilot);
   const account = useAuthStore((state) => state.account);
@@ -860,12 +866,12 @@ export function ProfilePage() {
     setAvatarError(null);
 
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setAvatarError('请选择 JPEG、PNG 或 WebP 格式的图片。');
+      setAvatarError(copy.profile.avatarInvalidType);
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      setAvatarError('头像文件不能超过 5MB。');
+      setAvatarError(copy.profile.avatarTooLarge);
       return;
     }
 
@@ -875,9 +881,9 @@ export function ProfilePage() {
       setAvatarZoom(1);
       setAvatarPan({ x: 0, y: 0 });
     } catch (error) {
-      setAvatarError(error instanceof Error ? error.message : '无法读取头像图片。');
+      setAvatarError(error instanceof Error ? error.message : copy.profile.avatarReadFailed);
     }
-  }, []);
+  }, [copy.profile.avatarInvalidType, copy.profile.avatarReadFailed, copy.profile.avatarTooLarge]);
 
   const handleAvatarZoomChange = useCallback((nextZoom: number) => {
     const safeZoom = Math.min(3, Math.max(1, nextZoom));
@@ -898,18 +904,18 @@ export function ProfilePage() {
       setAvatarZoom(1);
       setAvatarPan({ x: 0, y: 0 });
     } catch (error) {
-      setAvatarError(error instanceof Error ? error.message : '头像保存失败。');
+      setAvatarError(error instanceof Error ? error.message : copy.profile.avatarSaveFailed);
     } finally {
       setAvatarSaving(false);
     }
-  }, [avatarImage, avatarPan, avatarZoom, updateAvatar]);
+  }, [avatarImage, avatarPan, avatarZoom, copy.profile.avatarSaveFailed, updateAvatar]);
 
   const primaryMembership = useMemo(() => {
     return memberships.find((membership) => membership.status !== 'inactive') ?? memberships[0] ?? null;
   }, [memberships]);
 
   const displayStats = stats ?? FALLBACK_STATS;
-  const displayName = account?.display_name || pilot?.name || pilot?.username || 'Ciallo Pilot';
+  const displayName = account?.display_name || pilot?.name || pilot?.username || copy.common.fields.pilot;
   const callsign = primaryMembership?.callsign || pilot?.callsign || pilot?.username || 'CCA0000';
   const airline = primaryMembership?.airline?.name || 'Ciallo Virtual Aviation';
   const joinDate = formatDate(account?.created_at ?? pilot?.created_at);
@@ -933,21 +939,26 @@ export function ProfilePage() {
 
   return (
     <section className="relative min-h-full overflow-hidden bg-[#050607] text-[#e5e7eb]">
-      <img src="/profile-background.png" alt="" className="absolute inset-0 h-full w-full object-cover" />
-      <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(3,5,8,0.95)_0%,rgba(3,5,8,0.8)_31%,rgba(3,5,8,0.35)_62%,rgba(3,5,8,0.78)_100%)]" />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_75%_18%,rgba(101,232,234,0.16),transparent_28%),radial-gradient(circle_at_18%_82%,rgba(255,111,103,0.12),transparent_24%)]" />
-      <div className="absolute inset-0 opacity-[0.1] [background-image:linear-gradient(135deg,rgba(255,255,255,0.16)_1px,transparent_1px)] [background-size:18px_18px]" />
-      <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/78 to-transparent" />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-0 left-[72px] right-0 top-10 z-0 overflow-hidden bg-[#050607]"
+      >
+        <img src="/profile-background.png" alt="" className="h-full w-full object-cover" />
+        <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(3,5,8,0.95)_0%,rgba(3,5,8,0.8)_31%,rgba(3,5,8,0.35)_62%,rgba(3,5,8,0.78)_100%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_75%_18%,rgba(101,232,234,0.16),transparent_28%),radial-gradient(circle_at_18%_82%,rgba(255,111,103,0.12),transparent_24%)]" />
+        <div className="absolute inset-0 opacity-[0.1] [background-image:linear-gradient(135deg,rgba(255,255,255,0.16)_1px,transparent_1px)] [background-size:18px_18px]" />
+        <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/78 to-transparent" />
+      </div>
 
       <div className="relative z-10 mx-auto flex min-h-[calc(100vh-40px)] max-w-[1540px] flex-col px-8 py-7 max-[760px]:px-5">
         <header className="flex items-center justify-between gap-5">
           <div className="flex items-center gap-3 font-mono text-[10px] uppercase text-[#b8c2d0]/64">
             <span className="h-1.5 w-1.5 bg-[#65e8ea]" />
-            PILOT DOSSIER
+            {copy.profile.pilotDossier}
             <span className="h-px w-20 bg-white/16 max-[620px]:hidden" />
             <span>{dataSource}</span>
           </div>
-          <div className="font-mono text-[10px] uppercase text-[#b8c2d0]/48 max-[620px]:hidden">CIALLO ACARS / PROFILE</div>
+          <div className="font-mono text-[10px] uppercase text-[#b8c2d0]/48 max-[620px]:hidden">{copy.profile.profileEyebrow}</div>
         </header>
 
         <div className="grid flex-1 grid-cols-[minmax(300px,380px)_minmax(0,1fr)] gap-x-12 gap-y-10 pt-9 max-[1180px]:grid-cols-1 max-[760px]:pt-8">
@@ -969,9 +980,9 @@ export function ProfilePage() {
                 </h1>
                 <div className="mt-2 truncate text-[12px] text-[#ccd5e2]/66">{airline}</div>
                 <div className="mt-5 grid gap-2 border-l border-white/12 pl-4">
-                  <IdentityDatum icon={CalendarDays} label="加入日期" value={joinDate} />
-                  <IdentityDatum icon={Award} label="权限等级" value={`RANK ${rank}`} />
-                  <IdentityDatum icon={MapPinned} label="当前驻留" value={currentAirport} />
+                  <IdentityDatum icon={CalendarDays} label={copy.profile.joinDate} value={joinDate} />
+                  <IdentityDatum icon={Award} label={copy.profile.permissionLevel} value={`RANK ${rank}`} />
+                  <IdentityDatum icon={MapPinned} label={copy.profile.currentLocation} value={currentAirport} />
                 </div>
               </div>
             </div>
@@ -980,16 +991,16 @@ export function ProfilePage() {
               <div className="absolute left-0 top-0 font-serif text-[48px] leading-none text-white/28">“</div>
               <div className="absolute bottom-0 right-1 font-serif text-[48px] leading-none text-white/24">”</div>
               <div className="absolute left-7 top-2 h-px w-20 bg-[#65e8ea]/64" />
-              <div className="font-mono text-[10px] uppercase text-[#aab7c8]/58">SIGNATURE</div>
+              <div className="font-mono text-[10px] uppercase text-[#aab7c8]/58">{copy.profile.signature}</div>
               <p className="mt-3 text-[15px] leading-7 text-[#f1f5f9]/88 drop-shadow-[0_2px_12px_rgba(0,0,0,0.42)]">
-                飞行不是抵达，而是把每一次程序做对。
+                {copy.profile.defaultSignature}
               </p>
             </div>
 
             <div className="mt-11 max-w-[390px]">
               <DataSpine
                 icon={Clock3}
-                label="累计飞行"
+                label={copy.profile.totalFlightTime}
                 value={formatHours(displayStats.total_flight_seconds)}
                 unit="H"
                 accent="#65e8ea"
@@ -999,7 +1010,7 @@ export function ProfilePage() {
               <div className="mt-5 grid grid-cols-2 gap-x-8 gap-y-5 max-[560px]:grid-cols-1">
                 <DataSpine
                   icon={PlaneTakeoff}
-                  label="完成航班"
+                  label={copy.profile.completedFlights}
                   value={formatNumber(displayStats.total_flights)}
                   unit="FLT"
                   accent="#ff6f67"
@@ -1007,7 +1018,7 @@ export function ProfilePage() {
                 />
                 <DataSpine
                   icon={Route}
-                  label="累计航程"
+                  label={copy.profile.totalDistance}
                   value={formatNumber(distanceK, 1)}
                   unit="K NM"
                   accent="#fbbf24"
@@ -1015,7 +1026,7 @@ export function ProfilePage() {
                 />
                 <DataSpine
                   icon={PlaneLanding}
-                  label="平均落地"
+                  label={copy.profile.averageLanding}
                   value={formatSigned(displayStats.average_landing_rate)}
                   unit="FPM"
                   accent="#a7f3d0"
@@ -1023,7 +1034,7 @@ export function ProfilePage() {
                 />
                 <DataSpine
                   icon={Fuel}
-                  label="燃油消耗"
+                  label={copy.profile.fuelBurn}
                   value={formatNumber(displayStats.total_fuel_used / 1000, 1)}
                   unit="T"
                   accent="#c4b5fd"
@@ -1033,38 +1044,37 @@ export function ProfilePage() {
             </div>
 
             <div className="mt-7 grid max-w-[360px] gap-3 bg-black/[0.11] py-1 backdrop-blur-[5px]">
-              <ThinGauge label="签派通过率" value={`${formatNumber(acceptanceRate, 1)}%`} progress={acceptanceRate} accent="#65e8ea" />
-              <ThinGauge label="下一等级进度" value={`${clampPercent(nextRankProgress)}%`} progress={nextRankProgress} accent="#ff6f67" />
+              <ThinGauge label={copy.profile.dispatchAcceptance} value={`${formatNumber(acceptanceRate, 1)}%`} progress={acceptanceRate} accent="#65e8ea" />
+              <ThinGauge label={copy.profile.nextRankProgress} value={`${clampPercent(nextRankProgress)}%`} progress={nextRankProgress} accent="#ff6f67" />
             </div>
           </aside>
 
           <main className="min-w-0 pt-[58px] max-[1180px]:pt-0">
             <div className="grid grid-cols-[minmax(0,1fr)_240px] gap-12 max-[900px]:grid-cols-1 max-[900px]:gap-8">
               <div className="min-w-0">
-                <div className="font-mono text-[10px] uppercase text-[#fbbf24]/72">ACHIEVEMENT WALL</div>
-                <h2 className="mt-3 text-[24px] font-medium text-[#f8fafc]">勋章展示墙</h2>
+                <div className="font-mono text-[10px] uppercase text-[#fbbf24]/72">{copy.profile.achievementWall}</div>
+                <h2 className="mt-3 text-[24px] font-medium text-[#f8fafc]">{copy.profile.achievementSubtitle}</h2>
                 <p className="mt-3 max-w-[580px] text-[13px] leading-6 text-[#cbd5e1]/66">
-                  {callsign} 当前收录 {String(medalCount).padStart(2, '0')} / 24 枚生涯勋章。最近一次飞行记录为{' '}
-                  {formatDate(displayStats.last_flight_time)}。
+                  {callsign} {formatCopy(copy.profile.medalCount, { count: String(medalCount).padStart(2, '0'), lastFlight: formatDate(displayStats.last_flight_time) })}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-x-7 gap-y-4 border-l border-white/12 pl-7 max-[900px]:max-w-[380px] max-[900px]:border-l-0 max-[900px]:pl-0">
-                <DossierValue label="信用航时" value={`${formatHours(displayStats.total_credited_seconds)}H`} />
-                <DossierValue label="平均航段" value={`${formatHours(displayStats.average_flight_seconds)}H`} />
-                <DossierValue label="积分" value={formatNumber(displayStats.total_points)} />
-                <DossierValue label="奖励" value={formatNumber(displayStats.total_bonus_points)} />
-                <DossierValue label="平均 G 值" value={formatNumber(displayStats.average_landing_g, 2)} />
-                <DossierValue label="驳回记录" value={formatNumber(displayStats.rejected_flights)} />
+                <DossierValue label={copy.profile.creditHours} value={`${formatHours(displayStats.total_credited_seconds)}H`} />
+                <DossierValue label={copy.profile.averageLeg} value={`${formatHours(displayStats.average_flight_seconds)}H`} />
+                <DossierValue label={copy.profile.points} value={formatNumber(displayStats.total_points)} />
+                <DossierValue label={copy.profile.rewards} value={formatNumber(displayStats.total_bonus_points)} />
+                <DossierValue label={copy.profile.averageG} value={formatNumber(displayStats.average_landing_g, 2)} />
+                <DossierValue label={copy.profile.rejectedReports} value={formatNumber(displayStats.rejected_flights)} />
               </div>
             </div>
 
             <section className="mt-8">
               <div className="flex items-baseline justify-between gap-5">
                 <div>
-                  <div className="font-mono text-[10px] uppercase text-[#cbd5e1]/54">CAREER MEDALS</div>
-                  <div className="mt-1 text-[12px] text-[#cbd5e1]/58">紧凑荣誉索引，保留状态与解锁进度。</div>
+                  <div className="font-mono text-[10px] uppercase text-[#cbd5e1]/54">{copy.profile.careerMedals}</div>
+                  <div className="mt-1 text-[12px] text-[#cbd5e1]/58">{copy.profile.careerMedalsDescription}</div>
                 </div>
-                <div className="font-mono text-[10px] uppercase text-white/34">INDEX / {primaryMedals.length}</div>
+                <div className="font-mono text-[10px] uppercase text-white/34">{copy.profile.index} / {primaryMedals.length}</div>
               </div>
               <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(76px,1fr))] justify-items-center gap-x-2 gap-y-2">
                 {primaryMedals.map((medal) => (

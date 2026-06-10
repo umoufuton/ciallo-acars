@@ -60,8 +60,9 @@ function writeWindowState(state: PersistedWindowState) {
   }
 }
 
-export function useWindowStatePersistence() {
+export function useWindowStatePersistence(enabled: boolean) {
   useEffect(() => {
+    if (!enabled) return undefined;
     if (!isTauriRuntime()) return undefined;
 
     const appWindow = getCurrentWindow();
@@ -150,5 +151,5 @@ export function useWindowStatePersistence() {
       if (saveTimer != null) window.clearTimeout(saveTimer);
       for (const unlisten of unlistenFns) unlisten();
     };
-  }, []);
+  }, [enabled]);
 }
