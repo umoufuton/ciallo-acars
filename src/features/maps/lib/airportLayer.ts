@@ -59,41 +59,78 @@ export function airportDisplayPriority(airport: AirportMapPoint) {
   return score;
 }
 
+export function airportVectorMarkerStyle(airport: AirportMapPoint) {
+  return {
+    radius: airport.isBase ? 7.2 : 6.2,
+    color: airport.isBase ? 'rgba(251, 218, 132, 0.9)' : 'rgba(214, 226, 238, 0.72)',
+    weight: airport.isBase ? 1.4 : 1,
+    opacity: 1,
+    fillColor: airport.isBase ? 'rgba(251, 191, 36, 0.72)' : 'rgba(228, 238, 247, 0.64)',
+    fillOpacity: airport.isBase ? 0.78 : 0.66,
+    interactive: true,
+    bubblingMouseEvents: false,
+  };
+}
+
 export function pickVisibleAirportPoints(
   airports: AirportMapPoint[],
   map: import('leaflet').Map,
-  L: typeof import('leaflet'),
+  _L: typeof import('leaflet'),
   zoom: number
 ) {
   const bounds = map.getBounds().pad(0.12);
-  const inView = airports.flatMap((airport) =>
-    [-360, 0, 360]
-      .map((longitudeOffset) => ({
-        ...airport,
-        displayLongitude: airport.longitude + longitudeOffset,
-      }))
-      .filter((candidate) => bounds.contains(L.latLng(candidate.latitude, candidate.displayLongitude)))
-  );
+  const west = bounds.getWest();
+  const east = bounds.getEast();
+  const south = bounds.getSouth();
+  const north = bounds.getNorth();
   const maxCount = airportLayerMaxCountForZoom(zoom);
   const gridSize = airportLayerGridSizeForZoom(zoom);
+  const longitudeOffsets = [-360, 0, 360];
 
   if (gridSize <= 0) {
-    return inView.sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left)).slice(0, maxCount);
+    const inView: Array<{ airport: AirportMapPoint; priority: number }> = [];
+    for (const airport of airports) {
+      if (airport.latitude < south || airport.latitude > north) continue;
+      const priority = airportDisplayPriority(airport);
+      for (const longitudeOffset of longitudeOffsets) {
+        const displayLongitude = airport.longitude + longitudeOffset;
+        if (displayLongitude < west || displayLongitude > east) continue;
+        inView.push({
+          airport: longitudeOffset === 0 ? airport : { ...airport, displayLongitude },
+          priority,
+        });
+      }
+    }
+    return inView
+      .sort((left, right) => right.priority - left.priority)
+      .slice(0, maxCount)
+      .map((entry) => entry.airport);
   }
 
-  const cells = new Map<string, AirportMapPoint>();
-  for (const airport of inView) {
-    const point = map.latLngToContainerPoint([airport.latitude, airport.displayLongitude ?? airport.longitude]);
-    const key = `${Math.floor(point.x / gridSize)}:${Math.floor(point.y / gridSize)}`;
-    const current = cells.get(key);
-    if (!current || airportDisplayPriority(airport) > airportDisplayPriority(current)) {
-      cells.set(key, airport);
+  const cells = new Map<string, { airport: AirportMapPoint; priority: number }>();
+  for (const airport of airports) {
+    if (airport.latitude < south || airport.latitude > north) continue;
+    const priority = airportDisplayPriority(airport);
+    for (const longitudeOffset of longitudeOffsets) {
+      const displayLongitude = airport.longitude + longitudeOffset;
+      if (displayLongitude < west || displayLongitude > east) continue;
+
+      const point = map.latLngToContainerPoint([airport.latitude, displayLongitude]);
+      const key = `${Math.floor(point.x / gridSize)}:${Math.floor(point.y / gridSize)}`;
+      const current = cells.get(key);
+      if (!current || priority > current.priority) {
+        cells.set(key, {
+          airport: longitudeOffset === 0 ? airport : { ...airport, displayLongitude },
+          priority,
+        });
+      }
     }
   }
 
   return Array.from(cells.values())
-    .sort((left, right) => airportDisplayPriority(right) - airportDisplayPriority(left))
-    .slice(0, maxCount);
+    .sort((left, right) => right.priority - left.priority)
+    .slice(0, maxCount)
+    .map((entry) => entry.airport);
 }
 
 export function normalizeLongitude(longitude: number) {

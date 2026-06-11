@@ -8,8 +8,7 @@ import { computeAirborneSeconds, computeBlockSeconds, eventKey, eventTime, event
 import { isArrivingPhase, phaseTone, PHASE_LABELS } from '@/features/acars/lib/phase';
 import { haversineDistanceNm } from '@/features/maps/lib/routeGeometry';
 import { fetchAirportMapBbox, fetchAirportMapIndex } from '@/features/maps/api';
-import { pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
-import { createAirportChartIcon } from '@/features/maps/lib/leafletIcons';
+import { airportVectorMarkerStyle, pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
 import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/features/maps/lib/weatherTiles';
 import type { AirportMapPoint } from '@/features/maps/types';
 import { fetchMetarByIcao } from '@/features/weather/api';
@@ -463,6 +462,7 @@ type TrackPoint = {
 const WEATHER_MAX_SUPPORTED_ZOOM = 6;
 const ACARS_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
+const LABELS_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png';
 const EMPTY_MAPTILER_STYLE = {
   version: 8 as const,
   sources: {},
@@ -553,6 +553,7 @@ function TrackMap({
   const weatherLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const airportLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const airportRendererRef = useRef<import('leaflet').Renderer | null>(null);
   const mapTilerRef = useRef<{ map: any; windLayer: any | null } | null>(null);
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const [followTrack, setFollowTrack] = useState(true);
@@ -581,6 +582,7 @@ function TrackMap({
   const airportIndexLoadedRef = useRef(false);
   const airportIndexLoadingRef = useRef(false);
   const airportBboxAbortRef = useRef<AbortController | null>(null);
+  const airportViewportTimerRef = useRef<number | null>(null);
   const airportViewportDebounceRef = useRef<number | null>(null);
   const trackPoints = useMemo(() => normalizeTrackPoints(points), [points]);
   const windControlActive = windRequested;
@@ -632,6 +634,17 @@ function TrackMap({
     focusCurrentTrack();
   }, [focusCurrentTrack]);
 
+  const scheduleAirportViewportRefresh = useCallback((delayMs = 140) => {
+    if (airportViewportTimerRef.current != null) {
+      window.clearTimeout(airportViewportTimerRef.current);
+      airportViewportTimerRef.current = null;
+    }
+    airportViewportTimerRef.current = window.setTimeout(() => {
+      airportViewportTimerRef.current = null;
+      setAirportViewportTick((value) => value + 1);
+    }, delayMs);
+  }, []);
+
   useEffect(() => {
     onFollowTrackStateChange?.({
       focus: activateFollowTrack,
@@ -644,10 +657,10 @@ function TrackMap({
     return () => {
       disposedRef.current = true;
       airportBboxAbortRef.current?.abort();
+      if (airportViewportTimerRef.current != null) window.clearTimeout(airportViewportTimerRef.current);
       if (airportViewportDebounceRef.current != null) window.clearTimeout(airportViewportDebounceRef.current);
     };
   }, []);
-
 
   useEffect(() => {
     let disposed = false;
@@ -663,7 +676,7 @@ function TrackMap({
         attributionControl: false,
         zoomAnimation: true,
         zoomAnimationThreshold: 4,
-        fadeAnimation: true,
+        fadeAnimation: false,
         markerZoomAnimation: true,
         inertia: true,
         inertiaDeceleration: 2600,
@@ -681,6 +694,7 @@ function TrackMap({
       labelsPane.style.pointerEvents = 'none';
       const airportPane = map.createPane('airport-overlay');
       airportPane.style.zIndex = '560';
+      airportPane.style.pointerEvents = 'none';
 
       layerGroupRef.current = L.layerGroup().addTo(map);
       map.setView([35.0, 105.0], 4, { animate: false });
@@ -699,10 +713,10 @@ function TrackMap({
       setMapZoom(map.getZoom());
       map.on('zoomend', () => {
         setMapZoom(map.getZoom());
-        setAirportViewportTick((value) => value + 1);
+        scheduleAirportViewportRefresh(160);
       });
       map.on('moveend', () => {
-        setAirportViewportTick((value) => value + 1);
+        scheduleAirportViewportRefresh(120);
       });
       map.on('remove', () => {
         mapContainer.removeEventListener('pointerdown', disableFollowTrack);
@@ -713,6 +727,8 @@ function TrackMap({
 
     return () => {
       disposed = true;
+      airportRendererRef.current?.remove();
+      airportRendererRef.current = null;
       mapRef.current?.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
@@ -724,7 +740,7 @@ function TrackMap({
       mapTilerRef.current = null;
       leafletRef.current = null;
     };
-  }, [syncMapTilerToLeaflet]);
+  }, [scheduleAirportViewportRefresh, syncMapTilerToLeaflet]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -742,7 +758,7 @@ function TrackMap({
       subdomains: ['a', 'b', 'c'],
       updateWhenIdle: true,
       updateWhenZooming: false,
-      keepBuffer: 1,
+      keepBuffer: 2,
     });
 
     layer.addTo(map);
@@ -813,6 +829,8 @@ function TrackMap({
       maxNativeZoom: runtimeMaxZoom,
       maxZoom: runtimeMaxZoom,
       updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 1,
     });
     layer.on('tileerror', () => {
       const currentZoom = map.getZoom();
@@ -837,11 +855,14 @@ function TrackMap({
       return;
     }
 
-    const layer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png', {
+    const layer = L.tileLayer(LABELS_TILE_CARTO_URL, {
       pane: 'labels-overlay',
       opacity: 0.5,
       maxZoom: 20,
       subdomains: ['a', 'b', 'c'],
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
     });
     layer.on('tileerror', () => {
       setLabelsError('地图文本加载失败');
@@ -915,7 +936,7 @@ function TrackMap({
         airportViewportDebounceRef.current = null;
       }
     };
-  }, [airportLayerEnabled, airportViewportTick, mapReadyTick, mapZoom]);
+  }, [airportLayerEnabled, airportViewportTick, mapReadyTick]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -928,13 +949,17 @@ function TrackMap({
     if (!airportLayerEnabled || airportPoints.length === 0) return;
 
     const group = L.layerGroup();
+    const airportRenderer = airportRendererRef.current ?? L.svg({
+      pane: 'airport-overlay',
+      padding: 0.35,
+    });
+    airportRendererRef.current = airportRenderer;
     const visibleAirports = pickVisibleAirportPoints(airportPoints, map, L, map.getZoom());
     for (const airport of visibleAirports) {
-      const marker = L.marker([airport.latitude, airport.longitude], {
+      const marker = L.circleMarker([airport.latitude, airport.longitude], {
         pane: 'airport-overlay',
-        icon: createAirportChartIcon(L, airport),
-        keyboard: false,
-        title: airport.icao,
+        renderer: airportRenderer,
+        ...airportVectorMarkerStyle(airport),
       });
       const title = airport.name ? escapeHtml(airport.name) : 'Airport';
       const subtitle = airport.iata ? `${escapeHtml(airport.icao)} / ${escapeHtml(airport.iata)}` : escapeHtml(airport.icao);
@@ -956,7 +981,7 @@ function TrackMap({
       group.remove();
       if (airportLayerRef.current === group) airportLayerRef.current = null;
     };
-  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick, mapZoom]);
+  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick]);
 
   useEffect(() => {
     if (!windEnabled) {
@@ -1063,7 +1088,7 @@ function TrackMap({
     return () => {
       cancelled = true;
     };
-  }, [windEnabled, windOpacity, mapReadyTick, syncMapTilerToLeaflet]);
+  }, [mapReadyTick, syncMapTilerToLeaflet, windEnabled, windOpacity]);
 
   useEffect(() => {
     const map = mapRef.current;

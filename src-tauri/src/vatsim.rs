@@ -15,6 +15,9 @@ const VATSPY_BOUNDARIES_URL: &str =
 const VATSPY_DAT_URL: &str =
     "https://raw.githubusercontent.com/vatsimnetwork/vatspy-data-project/master/VATSpy.dat";
 const HTTP_TIMEOUT_SECONDS: u64 = 24;
+const EARTH_RADIUS_METERS: f64 = 6_371_008.8;
+const NM_TO_METERS: f64 = 1_852.0;
+const TERMINAL_ESTIMATED_RADIUS_SCALE: f64 = 0.5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +71,10 @@ pub struct VatsimSnapshotStatus {
     live_cache_refreshed_at: Option<String>,
     connected_clients: Option<u64>,
     unique_users: Option<u64>,
+    sector_facility_counts: BTreeMap<String, usize>,
+    station_facility_counts: BTreeMap<String, usize>,
+    unmatched_terminal_callsigns: Vec<String>,
+    estimated_terminal_callsigns: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -101,6 +108,7 @@ pub struct VatsimActiveSector {
     bbox: [f64; 4],
     geometry: Value,
     oceanic: bool,
+    coverage_source: Option<String>,
     logon_time: Option<String>,
     last_updated: Option<String>,
 }
@@ -513,6 +521,9 @@ fn build_snapshot(
     let mut stations = Vec::new();
     let mut sector_keys = BTreeSet::new();
     let mut station_keys = BTreeSet::new();
+    let mut unmatched_terminal_callsigns = Vec::new();
+    let mut estimated_terminal_callsigns = Vec::new();
+    let mut warnings = warnings;
 
     for controller in &live.payload.controllers {
         let callsign = controller.callsign.trim().to_uppercase();
@@ -526,15 +537,17 @@ fn build_snapshot(
 
         controllers.push(controller_summary(controller, &facility));
 
-        if matches!(facility.as_str(), "CTR" | "FSS") {
+        if matches!(facility.as_str(), "CTR" | "FSS" | "APP" | "DEP") {
             if let Some(boundary) = find_boundary_for_controller(
                 &callsign,
                 &boundary_by_id,
                 &airports_by_icao,
                 &airports_by_iata,
+                matches!(facility.as_str(), "CTR" | "FSS"),
             ) {
                 let key = format!("{}:{}", callsign, boundary.id);
                 if sector_keys.insert(key) {
+                    let center = bbox_center(boundary.bbox);
                     sectors.push(VatsimActiveSector {
                         id: boundary.id.clone(),
                         name: boundary
@@ -543,19 +556,60 @@ fn build_snapshot(
                             .or_else(|| index.names.get(&boundary.id).cloned()),
                         callsign: callsign.clone(),
                         controller_name: clean_option_string(controller.name.as_deref()),
-                        facility,
+                        facility: facility.clone(),
                         frequency: clean_option_string(controller.frequency.as_deref()),
                         visual_range_nm: controller.visual_range,
-                        label_latitude: boundary.label_latitude.or_else(|| bbox_center(boundary.bbox).map(|center| center.0)),
-                        label_longitude: boundary.label_longitude.or_else(|| bbox_center(boundary.bbox).map(|center| center.1)),
+                        label_latitude: boundary.label_latitude.or_else(|| center.map(|center| center.0)),
+                        label_longitude: boundary.label_longitude.or_else(|| center.map(|center| center.1)),
                         bbox: boundary.bbox,
                         geometry: boundary.geometry.clone(),
                         oceanic: boundary.oceanic,
+                        coverage_source: Some("vatspy_boundary".to_string()),
                         logon_time: controller.logon_time.clone(),
                         last_updated: controller.last_updated.clone(),
                     });
                 }
+            } else if matches!(facility.as_str(), "APP" | "DEP") {
+                if let Some(airport) =
+                    find_airport_for_controller(&callsign, &airports_by_icao, &airports_by_iata)
+                {
+                    let key = format!("{}:{}:range", callsign, airport.icao);
+                    if sector_keys.insert(key) {
+                        let radius_nm = station_radius_nm(&facility, controller.visual_range)
+                            * TERMINAL_ESTIMATED_RADIUS_SCALE;
+                        let (geometry, bbox) = circle_sector_geometry(
+                            airport.latitude,
+                            airport.longitude,
+                            radius_nm,
+                            72,
+                        );
+                        sectors.push(VatsimActiveSector {
+                            id: format!("{}-RANGE", callsign),
+                            name: Some(format!("{} estimated terminal range", airport.name)),
+                            callsign: callsign.clone(),
+                            controller_name: clean_option_string(controller.name.as_deref()),
+                            facility: facility.clone(),
+                            frequency: clean_option_string(controller.frequency.as_deref()),
+                            visual_range_nm: Some(radius_nm.round() as i64),
+                            label_latitude: Some(airport.latitude),
+                            label_longitude: Some(airport.longitude),
+                            bbox,
+                            geometry,
+                            oceanic: false,
+                            coverage_source: Some("visual_range_circle".to_string()),
+                            logon_time: controller.logon_time.clone(),
+                            last_updated: controller.last_updated.clone(),
+                        });
+                        estimated_terminal_callsigns.push(callsign.clone());
+                    }
+                } else {
+                    unmatched_terminal_callsigns.push(callsign.clone());
+                }
             }
+            continue;
+        }
+
+        if !matches!(facility.as_str(), "TWR" | "GND" | "DEL") {
             continue;
         }
 
@@ -583,6 +637,19 @@ fn build_snapshot(
 
     sectors.sort_by(|a, b| a.callsign.cmp(&b.callsign));
     stations.sort_by(|a, b| a.callsign.cmp(&b.callsign));
+    unmatched_terminal_callsigns.sort();
+    estimated_terminal_callsigns.sort();
+
+    if !unmatched_terminal_callsigns.is_empty() {
+        warnings.push(format!(
+            "VATSIM APP/DEP boundary unmatched: {} ({})",
+            unmatched_terminal_callsigns.len(),
+            summarize_callsigns(&unmatched_terminal_callsigns)
+        ));
+    }
+
+    let sector_facility_counts = sector_facility_counts(&sectors);
+    let station_facility_counts = station_facility_counts(&stations);
 
     VatsimSnapshot {
         status: VatsimSnapshotStatus {
@@ -596,6 +663,10 @@ fn build_snapshot(
             live_cache_refreshed_at: live.cache_refreshed_at,
             connected_clients: live.payload.general.connected_clients,
             unique_users: live.payload.general.unique_users,
+            sector_facility_counts,
+            station_facility_counts,
+            unmatched_terminal_callsigns,
+            estimated_terminal_callsigns,
             warnings,
         },
         controllers,
@@ -624,13 +695,16 @@ fn find_boundary_for_controller<'a>(
     boundary_by_id: &BTreeMap<String, &'a VatsimBoundary>,
     airports_by_icao: &BTreeMap<String, &'a VatsimStaticAirport>,
     airports_by_iata: &BTreeMap<String, &'a VatsimStaticAirport>,
+    include_airport_fir: bool,
 ) -> Option<&'a VatsimBoundary> {
     let prefix = callsign_prefix(callsign);
     let mut candidates = sector_key_candidates(&prefix);
 
-    if let Some(airport) = find_airport_by_key(&prefix, airports_by_icao, airports_by_iata) {
-        if let Some(fir) = &airport.fir {
-            candidates.extend(sector_key_candidates(fir));
+    if include_airport_fir {
+        if let Some(airport) = find_airport_by_key(&prefix, airports_by_icao, airports_by_iata) {
+            if let Some(fir) = &airport.fir {
+                candidates.extend(sector_key_candidates(fir));
+            }
         }
     }
 
@@ -665,6 +739,36 @@ fn find_boundary_for_controller<'a>(
         }
     }
     best
+}
+
+fn sector_facility_counts(sectors: &[VatsimActiveSector]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for sector in sectors {
+        *counts.entry(sector.facility.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn station_facility_counts(stations: &[VatsimStation]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for station in stations {
+        *counts.entry(station.facility.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn summarize_callsigns(callsigns: &[String]) -> String {
+    const MAX_CALLSIGNS: usize = 12;
+    let mut summary = callsigns
+        .iter()
+        .take(MAX_CALLSIGNS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if callsigns.len() > MAX_CALLSIGNS {
+        summary.push_str(&format!(", +{}", callsigns.len() - MAX_CALLSIGNS));
+    }
+    summary
 }
 
 fn find_airport_for_controller<'a>(
@@ -773,6 +877,60 @@ fn bbox_center(bbox: [f64; 4]) -> Option<(f64, f64)> {
     } else {
         None
     }
+}
+
+fn circle_sector_geometry(
+    latitude: f64,
+    longitude: f64,
+    radius_nm: f64,
+    segments: usize,
+) -> (Value, [f64; 4]) {
+    let segment_count = segments.max(24);
+    let mut ring = Vec::with_capacity(segment_count + 1);
+    let mut bbox = BBox::empty();
+
+    for index in 0..segment_count {
+        let bearing = (index as f64 / segment_count as f64) * std::f64::consts::TAU;
+        let (point_latitude, point_longitude) =
+            destination_point(latitude, longitude, radius_nm, bearing);
+        bbox.push(point_longitude, point_latitude);
+        ring.push(vec![point_longitude, point_latitude]);
+    }
+
+    if let Some(first) = ring.first().cloned() {
+        ring.push(first);
+    }
+
+    (
+        serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [ring],
+        }),
+        bbox.to_array().unwrap_or([longitude, latitude, longitude, latitude]),
+    )
+}
+
+fn destination_point(
+    latitude: f64,
+    longitude: f64,
+    radius_nm: f64,
+    bearing: f64,
+) -> (f64, f64) {
+    let angular_distance = (radius_nm * NM_TO_METERS) / EARTH_RADIUS_METERS;
+    let lat1 = latitude.to_radians();
+    let lon1 = longitude.to_radians();
+    let sin_lat1 = lat1.sin();
+    let cos_lat1 = lat1.cos();
+    let sin_distance = angular_distance.sin();
+    let cos_distance = angular_distance.cos();
+
+    let lat2 = (sin_lat1 * cos_distance + cos_lat1 * sin_distance * bearing.cos()).asin();
+    let lon2 = lon1
+        + (bearing.sin() * sin_distance * cos_lat1)
+            .atan2(cos_distance - sin_lat1 * lat2.sin());
+
+    let normalized_longitude = (lon2.to_degrees() + 540.0).rem_euclid(360.0) - 180.0;
+    (lat2.to_degrees().clamp(-90.0, 90.0), normalized_longitude)
 }
 
 fn geometry_bbox(geometry: &Value) -> Option<[f64; 4]> {

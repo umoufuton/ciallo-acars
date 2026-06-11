@@ -887,6 +887,35 @@ button {
   transform-origin: center;
 }
 
+.leaflet-home-airport-overlay-pane,
+.leaflet-airport-overlay-pane,
+.leaflet-home-vatsim-station-overlay-pane,
+.leaflet-home-vatsim-label-overlay-pane,
+.leaflet-home-route-destination-overlay-pane,
+.leaflet-home-ownship-overlay-pane,
+.leaflet-home-live-traffic-overlay-pane {
+  pointer-events: none;
+}
+
+.leaflet-home-airport-overlay-pane svg,
+.leaflet-airport-overlay-pane svg {
+  pointer-events: none;
+}
+
+.leaflet-home-airport-overlay-pane path.leaflet-interactive,
+.leaflet-airport-overlay-pane path.leaflet-interactive {
+  cursor: pointer;
+  pointer-events: visiblePainted;
+}
+
+.leaflet-home-vatsim-label-overlay-pane .leaflet-marker-icon,
+.leaflet-home-vatsim-station-overlay-pane .leaflet-marker-icon,
+.leaflet-home-route-destination-overlay-pane .leaflet-marker-icon,
+.leaflet-home-ownship-overlay-pane .leaflet-marker-icon,
+.leaflet-home-live-traffic-overlay-pane .leaflet-marker-icon {
+  pointer-events: auto;
+}
+
 @keyframes live-aircraft-pulse {
   0% {
     opacity: 0.32;
@@ -1095,6 +1124,31 @@ button {
 
 .leaflet-tooltip.airport-chart-tooltip::before {
   border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+.gl-airport-chart-tooltip {
+  transform: translate(-50%, calc(-100% - 12px));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(12, 14, 18, 0.7);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(10px) saturate(1.12);
+  -webkit-backdrop-filter: blur(10px) saturate(1.12);
+  color: #e8edf8;
+  padding: 6px 8px;
+}
+
+.gl-airport-chart-tooltip::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(12, 14, 18, 0.7);
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .leaflet-tooltip.live-acars-leaflet-tooltip {
@@ -3356,7 +3410,6 @@ button {
   pointer-events: auto;
 }
 
-.leaflet-home-vatsim-label-overlay-pane,
 .leaflet-home-vatsim-label-overlay-pane .leaflet-marker-icon {
   pointer-events: auto;
 }
@@ -3377,6 +3430,89 @@ button {
   pointer-events: none;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
   box-shadow: 0 0 12px rgba(45, 212, 191, 0.08);
+}
+
+.vatsim-station-badge-marker {
+  border: 0;
+  background: transparent;
+  cursor: help;
+  line-height: 0;
+  pointer-events: auto;
+}
+
+.vatsim-station-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 15px;
+  filter:
+    drop-shadow(0 1px 1px rgba(0, 0, 0, 0.72))
+    drop-shadow(0 0 5px rgba(0, 0, 0, 0.28));
+  pointer-events: auto;
+}
+
+.vatsim-station-badge {
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border: 1px solid rgba(226, 232, 240, 0.16);
+  border-radius: 2px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.02)),
+    rgba(8, 12, 18, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.32);
+  color: rgba(248, 250, 252, 0.92);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0;
+  line-height: 1;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.7);
+}
+
+.vatsim-station-badge--twr {
+  border-color: rgba(248, 113, 113, 0.22);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02)),
+    rgba(155, 29, 45, 0.76);
+}
+
+.vatsim-station-badge--gnd {
+  border-color: rgba(94, 234, 212, 0.22);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02)),
+    rgba(12, 116, 91, 0.74);
+}
+
+.vatsim-station-badge--del {
+  border-color: rgba(125, 211, 252, 0.22);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02)),
+    rgba(3, 95, 140, 0.72);
+}
+
+.vatsim-station-badge--app {
+  border-color: rgba(147, 197, 253, 0.22);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02)),
+    rgba(30, 82, 164, 0.7);
+}
+
+.vatsim-station-badge--dep {
+  border-color: rgba(103, 232, 249, 0.2);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02)),
+    rgba(13, 104, 126, 0.7);
+}
+
+.vatsim-station-badge--unknown {
+  border-color: rgba(203, 213, 225, 0.16);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02)),
+    rgba(51, 65, 85, 0.7);
 }
 
 .leaflet-tooltip.vatsim-sector-tooltip {
@@ -3443,6 +3579,35 @@ button {
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.vatsim-tooltip__station {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.vatsim-tooltip__station span {
+  color: #9debdc;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 750;
+}
+
+.vatsim-tooltip__station b {
+  overflow: hidden;
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vatsim-tooltip__station em {
+  color: #a9b7c8;
+  font-family: var(--font-mono);
+  font-style: normal;
 }
 
 .vatsim-tooltip__atis {
@@ -3563,6 +3728,33 @@ button {
   border: 1px solid rgba(222, 229, 240, 0.12);
   background: rgba(10, 12, 16, 0.86);
   box-shadow: none;
+}
+
+.gl-airport-action-popup {
+  transform: translate(-50%, calc(-100% - 14px));
+}
+
+.gl-airport-action-popup__content {
+  position: relative;
+  z-index: 1;
+  border: 1px solid rgba(222, 229, 240, 0.14);
+  border-radius: 8px;
+  background: rgba(10, 12, 16, 0.86);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(14px) saturate(1.14);
+  -webkit-backdrop-filter: blur(14px) saturate(1.14);
+}
+
+.gl-airport-action-popup__tip {
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid rgba(222, 229, 240, 0.12);
+  border-bottom: 1px solid rgba(222, 229, 240, 0.12);
+  background: rgba(10, 12, 16, 0.86);
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .airport-action-menu {

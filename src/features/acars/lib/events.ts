@@ -22,8 +22,6 @@ export function eventTone(kind: string) {
   if (kind === 'EXCESSIVE_PITCH_ANGLE') return { dot: 'bg-orange-400', label: '俯仰超限' };
   if (kind === 'FLAP_OVERSPEED') return { dot: 'bg-rose-400', label: '襟翼超速' };
   if (kind === 'GEAR_OVERSPEED') return { dot: 'bg-rose-400', label: '起落架超速' };
-  if (kind === 'TAKEOFF_OUTSIDE_RUNWAY') return { dot: 'bg-rose-500', label: '跑道外起飞' };
-  if (kind === 'LANDING_OUTSIDE_RUNWAY') return { dot: 'bg-rose-500', label: '跑道外接地' };
   if (kind === 'RUNWAY_EXCURSION') return { dot: 'bg-rose-500', label: '偏离跑道' };
   if (kind === 'TAKEOFF_RECONTACT') return { dot: 'bg-orange-400', label: '起飞二次接地' };
   if (kind === 'UNSTABLE_APPROACH') return { dot: 'bg-rose-400', label: '不稳定进近' };

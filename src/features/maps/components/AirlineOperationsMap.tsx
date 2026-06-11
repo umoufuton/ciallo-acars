@@ -7,8 +7,8 @@ import type { DepartureRouteNetwork, SelectedAirport } from '@/features/dispatch
 import { routeCallsign } from '@/features/dispatch/lib/routeRecords';
 import { fetchAirportMapIndex } from '@/features/maps/api';
 import { fetchVatsimSnapshot } from '@/features/vatsim/api';
-import { pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
-import { createAirportChartIcon, createLiveAircraftIcon, createRemoteAircraftIcon } from '@/features/maps/lib/leafletIcons';
+import { airportVectorMarkerStyle, pickVisibleAirportPoints } from '@/features/maps/lib/airportLayer';
+import { createLiveAircraftIcon, createRemoteAircraftIcon } from '@/features/maps/lib/leafletIcons';
 import { resolvedRouteHasDrawablePath, navdataPointsToCoordinates } from '@/features/maps/lib/routeOverlay';
 import { altitudeTrackColor } from '@/features/maps/lib/trackStyle';
 import { leafletZoomToMapTilerZoom, resolveRainViewerLatestTile } from '@/features/maps/lib/weatherTiles';
@@ -23,7 +23,7 @@ import {
 import type { AirportMapPoint } from '@/features/maps/types';
 import type { LiveAcarsFlight, LiveAcarsTrackPoint } from '@/features/acars/types/live';
 import type { NavdataResolvedRoute, NavdataRoutePoint, NavdataRouteSegment } from '@/features/navdata/types';
-import type { VatsimActiveSector, VatsimSnapshot, VatsimStation } from '@/features/vatsim/types';
+import type { VatsimActiveSector, VatsimGeoJsonGeometry, VatsimSnapshot, VatsimStation } from '@/features/vatsim/types';
 import { formatHeading } from '@/features/acars/lib/duration';
 import 'leaflet/dist/leaflet.css';
 import '@maptiler/sdk/dist/maptiler-sdk.css';
@@ -53,6 +53,7 @@ type LocalPilotCardInfo = {
 
 const WEATHER_MAX_SUPPORTED_ZOOM = 6;
 const BASE_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png';
+const LABELS_TILE_CARTO_URL = 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png';
 const HOME_MAPTILER_KEY = (import.meta.env.VITE_MAPTILER_KEY as string | undefined)?.trim() ?? '';
 const HOME_MAP_MIN_ZOOM = 3;
 const AIRPORT_GROUND_MIN_LEAFLET_ZOOM = 12;
@@ -60,6 +61,10 @@ const LEAFLET_ZOOM_ANIMATION_MS = 250;
 const AIRPORT_GROUND_SOURCE_ID = 'home-maptiler-planet';
 const AIRPORT_GROUND_SOURCE_LAYER = 'aeroway';
 const VATSIM_REFRESH_INTERVAL_MS = 60_000;
+const VATSIM_SECTOR_SOURCE_ID = 'home-vatsim-sectors';
+const VATSIM_SECTOR_FILL_LAYER_ID = 'home-vatsim-sectors-fill';
+const VATSIM_SECTOR_LINE_LAYER_ID = 'home-vatsim-sectors-line';
+const VATSIM_SECTOR_SOURCE_TOLERANCE = 0.85;
 const AIRPORT_GROUND_LAYER_IDS = [
   'home-airport-ground-apron',
   'home-airport-ground-runway',
@@ -69,6 +74,7 @@ const AIRPORT_GROUND_LAYER_IDS = [
   'home-airport-ground-taxiway-outline',
   'home-airport-ground-labels',
 ];
+const HOME_AIRPORT_PANE_Z_INDEX = '560';
 const HOME_MAP_MAX_BOUNDS: [[number, number], [number, number]] = [
   [-85.05112878, -540],
   [85.05112878, 540],
@@ -80,15 +86,17 @@ const EMPTY_MAPTILER_STYLE = {
   layers: [],
 };
 
+type MapTilerSyncView = {
+  center?: { lat: number; lng: number };
+  zoom?: number;
+};
+
 type HomeMapTilerOverlay = {
   map: any;
   windLayer: any | null;
   groundLayersReady: boolean;
-};
-
-type MapTilerSyncView = {
-  center?: { lat: number; lng: number };
-  zoom?: number;
+  vatsimSectorLayersReady: boolean;
+  syncedView: { center: { lat: number; lng: number }; zoom: number } | null;
 };
 
 function escapeHtml(value: string) {
@@ -151,6 +159,68 @@ function vatsimSectorLabelSize(callsign: string): [number, number] {
   return [Math.max(58, Math.min(126, callsign.length * 7 + 14)), 18];
 }
 
+function vatsimStationFacilityRank(facility: string) {
+  switch (facility) {
+    case 'TWR':
+      return 0;
+    case 'GND':
+      return 1;
+    case 'DEL':
+      return 2;
+    case 'APP':
+      return 3;
+    case 'DEP':
+      return 4;
+    default:
+      return 9;
+  }
+}
+
+function vatsimStationBadgeLabel(facility: string) {
+  switch (facility) {
+    case 'TWR':
+      return 'T';
+    case 'GND':
+      return 'G';
+    case 'DEL':
+      return 'D';
+    case 'APP':
+      return 'A';
+    case 'DEP':
+      return 'D';
+    default:
+      return facility.slice(0, 1) || '?';
+  }
+}
+
+function sortedVatsimStations(stations: VatsimStation[]) {
+  return [...stations].sort((left, right) => {
+    const rankDelta = vatsimStationFacilityRank(left.facility) - vatsimStationFacilityRank(right.facility);
+    return rankDelta || left.callsign.localeCompare(right.callsign);
+  });
+}
+
+function vatsimStationBadgeEntries(stations: VatsimStation[]) {
+  const entries = new Map<string, { facility: string; stations: VatsimStation[] }>();
+  for (const station of sortedVatsimStations(stations)) {
+    const entry = entries.get(station.facility);
+    if (entry) {
+      entry.stations.push(station);
+      continue;
+    }
+    entries.set(station.facility, {
+      facility: station.facility,
+      stations: [station],
+    });
+  }
+  return [...entries.values()];
+}
+
+function vatsimStationBadgeSize(stations: VatsimStation[]): [number, number] {
+  const count = Math.max(1, vatsimStationBadgeEntries(stations).length);
+  return [count * 15 + Math.max(0, count - 1), 15];
+}
+
 function vatsimSectorTooltip(sector: VatsimActiveSector) {
   const title = sector.name?.trim() ? sector.name.trim() : sector.id;
   return `
@@ -167,24 +237,80 @@ function vatsimSectorTooltip(sector: VatsimActiveSector) {
   `;
 }
 
-function vatsimStationTooltip(station: VatsimStation) {
-  const airport = station.airportIcao
-    ? `${station.airportIcao}${station.airportName ? ` · ${station.airportName}` : ''}`
-    : station.airportName ?? 'Airport';
-  const atis = station.textAtis?.slice(0, 2).join(' / ') ?? '';
+function vatsimStationBadgeHtml(stations: VatsimStation[]) {
+  return `<div class="vatsim-station-badges">${vatsimStationBadgeEntries(stations)
+    .map((entry) => {
+      const facility = escapeHtml(entry.facility.toLowerCase());
+      const label = escapeHtml(vatsimStationBadgeLabel(entry.facility));
+      const firstStation = entry.stations[0];
+      const titleText = entry.stations.length === 1 && firstStation
+        ? `${firstStation.callsign}${firstStation.frequency ? ` ${firstStation.frequency}` : ''}`
+        : `${entry.facility} x${entry.stations.length}: ${entry.stations.map((station) => station.callsign).join(' / ')}`;
+      const title = escapeHtml(titleText);
+      return `<span class="vatsim-station-badge vatsim-station-badge--${facility}" title="${title}">${label}</span>`;
+    })
+    .join('')}</div>`;
+}
+
+function vatsimStationGroupTooltip(stations: VatsimStation[]) {
+  const sorted = sortedVatsimStations(stations);
+  const first = sorted[0];
+  const airport = first?.airportIcao
+    ? `${first.airportIcao}${first.airportName ? ` · ${first.airportName}` : ''}`
+    : first?.airportName ?? 'Airport';
   return `
     <div class="vatsim-tooltip">
       <div class="vatsim-tooltip__head">
-        <b>${escapeHtml(station.callsign)}</b>
-        <span>${escapeHtml(station.facility)}</span>
+        <b>${escapeHtml(airport)}</b>
+        <span>${sorted.length} 席位</span>
       </div>
-      <div class="vatsim-tooltip__title">${escapeHtml(airport)}</div>
-      <div class="vatsim-tooltip__row"><span>频率</span><b>${escapeHtml(station.frequency ?? '--')}</b></div>
-      <div class="vatsim-tooltip__row"><span>范围</span><b>${escapeHtml(formatVatsimRange(station.visualRangeNm ?? station.radiusNm))}</b></div>
-      <div class="vatsim-tooltip__row"><span>管制员</span><b>${vatsimControllerLine(station.controllerName)}</b></div>
-      ${atis ? `<div class="vatsim-tooltip__atis">${escapeHtml(atis)}</div>` : ''}
+      ${sorted
+        .map((station) => `
+          <div class="vatsim-tooltip__station">
+            <span>${escapeHtml(station.facility)}</span>
+            <b>${escapeHtml(station.callsign)}</b>
+            <em>${escapeHtml(station.frequency ?? '--')}</em>
+          </div>
+        `)
+        .join('')}
     </div>
   `;
+}
+
+function vatsimStationGroups(stations: VatsimStation[]) {
+  const groups = new Map<string, {
+    airportIcao: string | null;
+    airportName: string | null;
+    latitude: number;
+    longitude: number;
+    stations: VatsimStation[];
+  }>();
+
+  for (const station of stations) {
+    if (!isFiniteCoordinate(station.latitude, station.longitude)) continue;
+    for (const longitudeOffset of [-360, 0, 360]) {
+      const longitude = station.longitude + longitudeOffset;
+      const key = `${station.airportIcao ?? station.callsign}:${station.latitude.toFixed(5)}:${longitude.toFixed(5)}`;
+      const group = groups.get(key);
+      if (group) {
+        group.stations.push(station);
+        continue;
+      }
+      groups.set(key, {
+        airportIcao: station.airportIcao ?? null,
+        airportName: station.airportName ?? null,
+        latitude: station.latitude,
+        longitude,
+        stations: [station],
+      });
+    }
+  }
+
+  return [...groups.values()].sort((left, right) => {
+    const leftKey = left.airportIcao ?? left.stations[0]?.callsign ?? '';
+    const rightKey = right.airportIcao ?? right.stations[0]?.callsign ?? '';
+    return leftKey.localeCompare(rightKey);
+  });
 }
 
 function airportGroundMinMapTilerZoom(leafletZoom = AIRPORT_GROUND_MIN_LEAFLET_ZOOM) {
@@ -197,6 +323,13 @@ function resetMapTilerContainerTransform(container: HTMLElement | null) {
   container.style.transformOrigin = '';
   container.style.transition = '';
   container.style.willChange = '';
+}
+
+function mapTilerOverlayOverscan(size: { x: number; y: number }) {
+  return {
+    x: Math.min(640, Math.max(220, Math.round(size.x * 0.36))),
+    y: Math.min(480, Math.max(180, Math.round(size.y * 0.36))),
+  };
 }
 
 function getMapTilerCanvas(mapTiler: HomeMapTilerOverlay | null) {
@@ -220,12 +353,32 @@ function applyMapTilerCanvasZoomTransform(map: import('leaflet').Map, mapTiler: 
   const mapPanePos = ((map as any)._getMapPanePos?.() ?? { x: 0, y: 0 }) as import('leaflet').Point;
   const currentViewportOrigin = map.getPixelOrigin().subtract(mapPanePos);
   const nextViewportOrigin = nextPixelOrigin.subtract(mapPanePos);
-  const offset = currentViewportOrigin.multiplyBy(scale).subtract(nextViewportOrigin).round();
+  const overscan = mapTilerOverlayOverscan(map.getSize());
+  const offset = currentViewportOrigin.multiplyBy(scale).subtract(nextViewportOrigin);
+  const overscanAdjustedOffset = {
+    x: Math.round(offset.x + overscan.x * (1 - scale)),
+    y: Math.round(offset.y + overscan.y * (1 - scale)),
+  };
 
   canvas.style.transformOrigin = '0 0';
   canvas.style.willChange = 'transform';
   canvas.style.transition = `transform ${LEAFLET_ZOOM_ANIMATION_MS}ms cubic-bezier(0,0,0.25,1)`;
-  canvas.style.transform = `translate3d(${offset.x}px, ${offset.y}px, 0px) scale(${scale})`;
+  canvas.style.transform = `translate3d(${overscanAdjustedOffset.x}px, ${overscanAdjustedOffset.y}px, 0px) scale(${scale})`;
+}
+
+function applyMapTilerCanvasPanTransform(map: import('leaflet').Map, mapTiler: HomeMapTilerOverlay) {
+  const canvas = getMapTilerCanvas(mapTiler);
+  const syncedView = mapTiler.syncedView;
+  if (!canvas || !syncedView) return;
+  if (Math.abs(map.getZoom() - syncedView.zoom) > 0.01) return;
+
+  const syncedCenterPoint = map.latLngToContainerPoint([syncedView.center.lat, syncedView.center.lng]);
+  const mapCenterPoint = map.getSize().divideBy(2);
+  const offset = syncedCenterPoint.subtract(mapCenterPoint).round();
+  canvas.style.transformOrigin = '0 0';
+  canvas.style.willChange = 'transform';
+  canvas.style.transition = '';
+  canvas.style.transform = `translate3d(${offset.x}px, ${offset.y}px, 0px)`;
 }
 
 function setAirportGroundLayerVisibility(mapTiler: HomeMapTilerOverlay | null, visible: boolean) {
@@ -373,6 +526,220 @@ function addAirportGroundLayers(mapTiler: HomeMapTilerOverlay) {
   }
 
   mapTiler.groundLayersReady = true;
+}
+
+function vatsimSectorSimplifyTolerance(zoom: number) {
+  if (zoom <= 4) return 0.12;
+  if (zoom <= 6) return 0.05;
+  if (zoom <= 8) return 0.018;
+  if (zoom <= 10) return 0.006;
+  return 0;
+}
+
+function isCoordinatePair(value: unknown): value is [number, number] {
+  return Array.isArray(value)
+    && value.length >= 2
+    && typeof value[0] === 'number'
+    && Number.isFinite(value[0])
+    && typeof value[1] === 'number'
+    && Number.isFinite(value[1]);
+}
+
+function squaredDistanceToSegment(point: [number, number], start: [number, number], end: [number, number]) {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  if (dx === 0 && dy === 0) {
+    const px = point[0] - start[0];
+    const py = point[1] - start[1];
+    return px * px + py * py;
+  }
+  const rawT = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy);
+  const t = Math.max(0, Math.min(1, rawT));
+  const x = start[0] + t * dx;
+  const y = start[1] + t * dy;
+  const px = point[0] - x;
+  const py = point[1] - y;
+  return px * px + py * py;
+}
+
+function simplifyDouglasPeucker(points: Array<[number, number]>, tolerance: number) {
+  if (points.length <= 2 || tolerance <= 0) return points;
+  const toleranceSq = tolerance * tolerance;
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+
+  while (stack.length > 0) {
+    const [first, last] = stack.pop() as [number, number];
+    let maxDistance = 0;
+    let index = -1;
+    for (let cursor = first + 1; cursor < last; cursor += 1) {
+      const distance = squaredDistanceToSegment(points[cursor], points[first], points[last]);
+      if (distance > maxDistance) {
+        maxDistance = distance;
+        index = cursor;
+      }
+    }
+    if (index !== -1 && maxDistance > toleranceSq) {
+      keep[index] = 1;
+      stack.push([first, index], [index, last]);
+    }
+  }
+
+  return points.filter((_, index) => keep[index] === 1);
+}
+
+function simplifyCoordinateLine(value: unknown, tolerance: number, closed: boolean) {
+  if (!Array.isArray(value) || tolerance <= 0) return value;
+  const points = value.filter(isCoordinatePair).map(([lon, lat]) => [lon, lat] as [number, number]);
+  if (points.length !== value.length) return value;
+  if (points.length <= (closed ? 4 : 2)) return points;
+
+  const hasClosingPoint = closed
+    && points.length > 3
+    && points[0][0] === points[points.length - 1][0]
+    && points[0][1] === points[points.length - 1][1];
+  const working = hasClosingPoint ? points.slice(0, -1) : points;
+  const simplified = simplifyDouglasPeucker(working, tolerance);
+  if (closed && simplified.length < 3) return points;
+  return hasClosingPoint ? [...simplified, simplified[0]] : simplified;
+}
+
+function simplifyVatsimGeometry(geometry: VatsimGeoJsonGeometry, zoom: number): VatsimGeoJsonGeometry {
+  const tolerance = vatsimSectorSimplifyTolerance(zoom);
+  if (tolerance <= 0) return geometry;
+
+  switch (geometry.type) {
+    case 'LineString':
+      return { ...geometry, coordinates: simplifyCoordinateLine(geometry.coordinates, tolerance, false) };
+    case 'MultiLineString':
+      return {
+        ...geometry,
+        coordinates: Array.isArray(geometry.coordinates)
+          ? geometry.coordinates.map((line) => simplifyCoordinateLine(line, tolerance, false))
+          : geometry.coordinates,
+      };
+    case 'Polygon':
+      return {
+        ...geometry,
+        coordinates: Array.isArray(geometry.coordinates)
+          ? geometry.coordinates.map((ring) => simplifyCoordinateLine(ring, tolerance, true))
+          : geometry.coordinates,
+      };
+    case 'MultiPolygon':
+      return {
+        ...geometry,
+        coordinates: Array.isArray(geometry.coordinates)
+          ? geometry.coordinates.map((polygon) => (
+            Array.isArray(polygon)
+              ? polygon.map((ring) => simplifyCoordinateLine(ring, tolerance, true))
+              : polygon
+          ))
+          : geometry.coordinates,
+      };
+    case 'GeometryCollection':
+      return {
+        ...geometry,
+        geometries: geometry.geometries?.map((child) => simplifyVatsimGeometry(child, zoom)),
+      };
+    default:
+      return geometry;
+  }
+}
+
+function buildVatsimSectorFeatureCollection(sectors: VatsimActiveSector[], zoom: number) {
+  return {
+    type: 'FeatureCollection',
+    features: sectors
+      .filter((sector) => sector.geometry?.type)
+      .map((sector) => {
+        const colors = vatsimFacilityColor(sector.facility);
+        return {
+          type: 'Feature',
+          properties: {
+            id: sector.id,
+            callsign: sector.callsign,
+            facility: sector.facility,
+            strokeColor: colors.stroke,
+            fillColor: colors.fill,
+            lineOpacity: sector.oceanic ? 0.32 : 0.46,
+            fillOpacity: sector.oceanic ? 0.025 : 0.045,
+            lineWidth: sector.oceanic ? 0.75 : 1.1,
+          },
+          geometry: simplifyVatsimGeometry(sector.geometry, zoom),
+        };
+      }),
+  };
+}
+
+function upsertVatsimSectorWebglLayers(mapTiler: HomeMapTilerOverlay, sectors: VatsimActiveSector[], zoom: number) {
+  const map = mapTiler.map;
+  const data = buildVatsimSectorFeatureCollection(sectors, zoom);
+  const source = map.getSource?.(VATSIM_SECTOR_SOURCE_ID);
+
+  if (source?.setData) {
+    source.setData(data);
+  } else {
+    map.addSource(VATSIM_SECTOR_SOURCE_ID, {
+      type: 'geojson',
+      data,
+      tolerance: VATSIM_SECTOR_SOURCE_TOLERANCE,
+      buffer: 32,
+    });
+  }
+
+  if (!map.getLayer?.(VATSIM_SECTOR_FILL_LAYER_ID)) {
+    map.addLayer({
+      id: VATSIM_SECTOR_FILL_LAYER_ID,
+      type: 'fill',
+      source: VATSIM_SECTOR_SOURCE_ID,
+      paint: {
+        'fill-color': ['coalesce', ['get', 'fillColor'], '#0f766e'],
+        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.04],
+      },
+    });
+  }
+
+  if (!map.getLayer?.(VATSIM_SECTOR_LINE_LAYER_ID)) {
+    map.addLayer({
+      id: VATSIM_SECTOR_LINE_LAYER_ID,
+      type: 'line',
+      source: VATSIM_SECTOR_SOURCE_ID,
+      layout: {
+        'line-cap': 'round',
+        'line-join': 'round',
+      },
+      paint: {
+        'line-color': ['coalesce', ['get', 'strokeColor'], '#63f0d4'],
+        'line-opacity': ['coalesce', ['get', 'lineOpacity'], 0.42],
+        'line-width': ['coalesce', ['get', 'lineWidth'], 1],
+      },
+    });
+  }
+
+  mapTiler.vatsimSectorLayersReady = true;
+}
+
+function removeVatsimSectorWebglLayers(mapTiler: HomeMapTilerOverlay | null) {
+  const map = mapTiler?.map;
+  if (!map) return;
+
+  for (const layerId of [VATSIM_SECTOR_LINE_LAYER_ID, VATSIM_SECTOR_FILL_LAYER_ID]) {
+    try {
+      if (map.getLayer?.(layerId)) map.removeLayer(layerId);
+    } catch (error) {
+      console.warn('[home-v2] VATSIM sector layer removal failed', error);
+    }
+  }
+
+  try {
+    if (map.getSource?.(VATSIM_SECTOR_SOURCE_ID)) map.removeSource(VATSIM_SECTOR_SOURCE_ID);
+  } catch (error) {
+    console.warn('[home-v2] VATSIM sector source removal failed', error);
+  }
+
+  mapTiler.vatsimSectorLayersReady = false;
 }
 
 type LivePilotMetric = {
@@ -583,16 +950,19 @@ export function AirlineOperationsMap({
   const mapTilerContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
   const mapRef = useRef<import('leaflet').Map | null>(null);
+  const baseLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const layerGroupRef = useRef<import('leaflet').LayerGroup | null>(null);
   const weatherLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const labelsLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const airportLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
+  const airportRendererRef = useRef<import('leaflet').Renderer | null>(null);
   const routeLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const vatsimLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const liveTrafficLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const selectedLiveTrackLayerRef = useRef<import('leaflet').LayerGroup | null>(null);
   const mapTilerRef = useRef<HomeMapTilerOverlay | null>(null);
   const airportIndexLoadedRef = useRef(false);
+  const airportViewportTimerRef = useRef<number | null>(null);
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const mapView = useHomeV2UiStore((state) => state.mapView);
   const setMapView = useHomeV2UiStore((state) => state.setMapView);
@@ -619,12 +989,15 @@ export function AirlineOperationsMap({
   const routePointInfoEnabled = useHomeV2UiStore((state) => state.routePointInfoEnabled);
   const setRoutePointInfoEnabled = useHomeV2UiStore((state) => state.setRoutePointInfoEnabled);
   const [airportGroundLayerReady, setAirportGroundLayerReady] = useState(false);
+  const [vatsimWebglLayerVisible, setVatsimWebglLayerVisible] = useState(false);
   const [vatsimSnapshot, setVatsimSnapshot] = useState<VatsimSnapshot | null>(null);
   const [airportPoints, setAirportPoints] = useState<AirportMapPoint[]>([]);
   const [airportViewportTick, setAirportViewportTick] = useState(0);
   const mapZoom = mapView.zoom;
   const airportGroundInZoomRange = mapZoom >= AIRPORT_GROUND_MIN_LEAFLET_ZOOM;
-  const mapTilerOverlayVisible = windLayerVisible || (airportGroundLayerEnabled && airportGroundInZoomRange && Boolean(HOME_MAPTILER_KEY));
+  const mapTilerOverlayVisible = windLayerVisible
+    || vatsimWebglLayerVisible
+    || (airportGroundLayerEnabled && airportGroundInZoomRange && Boolean(HOME_MAPTILER_KEY));
   const airportNameByIcao = useMemo(() => {
     const names = new Map<string, string>();
     for (const airport of airportPoints) {
@@ -640,6 +1013,17 @@ export function AirlineOperationsMap({
     return key ? airportNameByIcao.get(key) ?? null : null;
   }, [airportNameByIcao]);
 
+  const scheduleAirportViewportRefresh = useCallback((delayMs = 140) => {
+    if (airportViewportTimerRef.current != null) {
+      window.clearTimeout(airportViewportTimerRef.current);
+      airportViewportTimerRef.current = null;
+    }
+    airportViewportTimerRef.current = window.setTimeout(() => {
+      airportViewportTimerRef.current = null;
+      setAirportViewportTick((value) => value + 1);
+    }, delayMs);
+  }, []);
+
   const syncMapTilerToLeaflet = useCallback((mapTiler = mapTilerRef.current, view?: MapTilerSyncView | null) => {
     const map = mapRef.current;
     if (!map || !mapTiler) return;
@@ -650,8 +1034,13 @@ export function AirlineOperationsMap({
       if (container) {
         resetMapTilerContainerTransform(container);
         const size = map.getSize();
-        container.style.width = `${size.x}px`;
-        container.style.height = `${size.y}px`;
+        const overscan = mapTilerOverlayOverscan(size);
+        container.style.left = `${-overscan.x}px`;
+        container.style.top = `${-overscan.y}px`;
+        container.style.right = 'auto';
+        container.style.bottom = 'auto';
+        container.style.width = `${size.x + overscan.x * 2}px`;
+        container.style.height = `${size.y + overscan.y * 2}px`;
       }
       resetMapTilerCanvasTransform(mapTiler);
       mapTiler.map.resize?.();
@@ -662,6 +1051,10 @@ export function AirlineOperationsMap({
       mapTiler.map.stop?.();
       mapTiler.map.jumpTo(target);
       mapTiler.map.triggerRepaint?.();
+      mapTiler.syncedView = {
+        center: { lat: center.lat, lng: center.lng },
+        zoom,
+      };
     } catch (error) {
       console.warn('[home-v2] MapTiler overlay sync failed', error);
     }
@@ -689,7 +1082,13 @@ export function AirlineOperationsMap({
         interactive: false,
         fadeDuration: 0,
       });
-      mapTilerRef.current = { map: mtMap, windLayer: null, groundLayersReady: false };
+      mapTilerRef.current = {
+        map: mtMap,
+        windLayer: null,
+        groundLayersReady: false,
+        vatsimSectorLayersReady: false,
+        syncedView: null,
+      };
     }
     syncMapTilerToLeaflet(mapTilerRef.current);
     return mapTilerRef.current;
@@ -716,6 +1115,7 @@ export function AirlineOperationsMap({
     if (!mapTiler) {
       setWindLayerVisible(false);
       setAirportGroundLayerReady(false);
+      setVatsimWebglLayerVisible(false);
       return;
     }
     try {
@@ -731,6 +1131,7 @@ export function AirlineOperationsMap({
     }
     setWindLayerVisible(false);
     setAirportGroundLayerReady(false);
+    setVatsimWebglLayerVisible(false);
   }, []);
 
   useEffect(() => {
@@ -747,6 +1148,7 @@ export function AirlineOperationsMap({
         attributionControl: false,
         worldCopyJump: false,
         preferCanvas: true,
+        fadeAnimation: false,
         minZoom: HOME_MAP_MIN_ZOOM,
         maxBounds: HOME_MAP_MAX_BOUNDS,
         maxBoundsViscosity: 1,
@@ -767,33 +1169,27 @@ export function AirlineOperationsMap({
       liveTrackPane.style.pointerEvents = 'none';
       const vatsimSectorPane = map.createPane('home-vatsim-sector-overlay');
       vatsimSectorPane.style.zIndex = '540';
-      vatsimSectorPane.style.pointerEvents = 'auto';
+      vatsimSectorPane.style.pointerEvents = 'none';
       const routePointPane = map.createPane('home-route-point-overlay');
       routePointPane.style.zIndex = '545';
       const vatsimStationPane = map.createPane('home-vatsim-station-overlay');
       vatsimStationPane.style.zIndex = '555';
-      vatsimStationPane.style.pointerEvents = 'auto';
+      vatsimStationPane.style.pointerEvents = 'none';
       const airportPane = map.createPane('home-airport-overlay');
-      airportPane.style.zIndex = '560';
+      airportPane.style.zIndex = HOME_AIRPORT_PANE_Z_INDEX;
+      airportPane.style.pointerEvents = 'none';
       const vatsimLabelPane = map.createPane('home-vatsim-label-overlay');
       vatsimLabelPane.style.zIndex = '565';
-      vatsimLabelPane.style.pointerEvents = 'auto';
+      vatsimLabelPane.style.pointerEvents = 'none';
       const routeDestinationPane = map.createPane('home-route-destination-overlay');
       routeDestinationPane.style.zIndex = '575';
+      routeDestinationPane.style.pointerEvents = 'none';
       const ownshipPane = map.createPane('home-ownship-overlay');
       ownshipPane.style.zIndex = '585';
+      ownshipPane.style.pointerEvents = 'none';
       const liveTrafficPane = map.createPane('home-live-traffic-overlay');
       liveTrafficPane.style.zIndex = '590';
-
-      L.tileLayer(BASE_TILE_CARTO_URL, {
-        opacity: 1,
-        minZoom: HOME_MAP_MIN_ZOOM,
-        maxZoom: 20,
-        subdomains: ['a', 'b', 'c'],
-        updateWhenIdle: true,
-        updateWhenZooming: false,
-        keepBuffer: 1,
-      }).addTo(map);
+      liveTrafficPane.style.pointerEvents = 'none';
 
       mapRef.current = map;
       window.setTimeout(() => map.invalidateSize(), 120);
@@ -805,19 +1201,22 @@ export function AirlineOperationsMap({
       rememberMapView();
       map.on('zoomend', () => {
         rememberMapView();
-        setAirportViewportTick((value) => value + 1);
+        scheduleAirportViewportRefresh(160);
       });
       map.on('moveend', () => {
         rememberMapView();
-        setAirportViewportTick((value) => value + 1);
+        scheduleAirportViewportRefresh(120);
       });
     })();
 
     return () => {
       disposed = true;
+      airportRendererRef.current?.remove();
+      airportRendererRef.current = null;
       mapRef.current?.remove();
       mapRef.current = null;
       leafletRef.current = null;
+      baseLayerRef.current = null;
       layerGroupRef.current = null;
       weatherLayerRef.current = null;
       labelsLayerRef.current = null;
@@ -826,9 +1225,36 @@ export function AirlineOperationsMap({
       vatsimLayerRef.current = null;
       liveTrafficLayerRef.current = null;
       selectedLiveTrackLayerRef.current = null;
+      if (airportViewportTimerRef.current != null) window.clearTimeout(airportViewportTimerRef.current);
       disposeMapTilerOverlay();
     };
-  }, [disposeMapTilerOverlay, setMapView]);
+  }, [disposeMapTilerOverlay, scheduleAirportViewportRefresh, setMapView]);
+
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!L || !map) return;
+
+    baseLayerRef.current?.remove();
+    baseLayerRef.current = null;
+
+    const layer = L.tileLayer(BASE_TILE_CARTO_URL, {
+      opacity: 1,
+      minZoom: HOME_MAP_MIN_ZOOM,
+      maxZoom: 20,
+      subdomains: ['a', 'b', 'c'],
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
+    });
+    layer.addTo(map);
+    baseLayerRef.current = layer;
+
+    return () => {
+      layer.remove();
+      if (baseLayerRef.current === layer) baseLayerRef.current = null;
+    };
+  }, [mapReadyTick]);
 
   useEffect(() => {
     if (!weatherEnabled) return;
@@ -873,6 +1299,8 @@ export function AirlineOperationsMap({
       maxNativeZoom: runtimeMaxZoom,
       maxZoom: runtimeMaxZoom,
       updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 1,
     });
     layer.on('tileerror', () => {
       const currentZoom = map.getZoom();
@@ -889,11 +1317,14 @@ export function AirlineOperationsMap({
     labelsLayerRef.current?.remove();
     labelsLayerRef.current = null;
     if (!labelsEnabled) return;
-    const layer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png', {
+    const layer = L.tileLayer(LABELS_TILE_CARTO_URL, {
       pane: 'home-labels-overlay',
       opacity: 0.5,
       maxZoom: 20,
       subdomains: ['a', 'b', 'c'],
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
     });
     layer.addTo(map);
     labelsLayerRef.current = layer;
@@ -907,13 +1338,13 @@ export function AirlineOperationsMap({
 
     if (!airportGroundLayerEnabled) {
       hideGroundLayer();
-      if (!windRequested) disposeMapTilerOverlay();
+      if (!windRequested && !vatsimLayerEnabled) disposeMapTilerOverlay();
       return;
     }
     if (!mapReadyTick) return;
     if (!airportGroundInZoomRange) {
       hideGroundLayer();
-      if (!windRequested) disposeMapTilerOverlay();
+      if (!windRequested && !vatsimLayerEnabled) disposeMapTilerOverlay();
       return;
     }
     if (!HOME_MAPTILER_KEY) {
@@ -969,7 +1400,7 @@ export function AirlineOperationsMap({
         }
       }
     };
-  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, syncMapTilerToLeaflet, windRequested]);
+  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, syncMapTilerToLeaflet, vatsimLayerEnabled, windRequested]);
 
   useEffect(() => {
     if (!vatsimLayerEnabled || !mapReadyTick) {
@@ -995,6 +1426,86 @@ export function AirlineOperationsMap({
       window.clearInterval(timer);
     };
   }, [mapReadyTick, vatsimLayerEnabled]);
+
+  useEffect(() => {
+    if (!vatsimLayerEnabled || !vatsimSnapshot?.sectors.length || !mapReadyTick) {
+      removeVatsimSectorWebglLayers(mapTilerRef.current);
+      setVatsimWebglLayerVisible(false);
+      if (!windRequested && (!airportGroundLayerEnabled || !airportGroundInZoomRange)) {
+        disposeMapTilerOverlay();
+      }
+      return;
+    }
+
+    if (!HOME_MAPTILER_KEY) {
+      console.warn('[home-v2] VATSIM sector WebGL layer skipped: missing VITE_MAPTILER_KEY');
+      removeVatsimSectorWebglLayers(mapTilerRef.current);
+      setVatsimWebglLayerVisible(false);
+      return;
+    }
+
+    let cancelled = false;
+    let loadHandler: (() => void) | null = null;
+    let attachFallbackTimer: number | null = null;
+
+    const attachSectorLayers = (mapTiler: HomeMapTilerOverlay) => {
+      try {
+        if (cancelled) return;
+        upsertVatsimSectorWebglLayers(mapTiler, vatsimSnapshot.sectors, mapRef.current?.getZoom() ?? mapZoom);
+        syncMapTilerToLeaflet(mapTiler);
+        setVatsimWebglLayerVisible(true);
+      } catch (error) {
+        console.warn('[home-v2] VATSIM sector WebGL layer failed', error);
+        removeVatsimSectorWebglLayers(mapTiler);
+        setVatsimWebglLayerVisible(false);
+      }
+    };
+
+    const initVatsimSectorLayer = async () => {
+      try {
+        const maptilersdk = await import('@maptiler/sdk');
+        if (cancelled) return;
+        const mapTiler = ensureMapTilerMap(maptilersdk);
+        if (!mapTiler) return;
+        if (!mapTiler.map.loaded()) {
+          loadHandler = () => attachSectorLayers(mapTiler);
+          mapTiler.map.once('load', loadHandler);
+          attachFallbackTimer = window.setTimeout(() => attachSectorLayers(mapTiler), 300);
+          return;
+        }
+        attachSectorLayers(mapTiler);
+      } catch (error) {
+        console.warn('[home-v2] VATSIM sector WebGL layer init failed', error);
+        setVatsimWebglLayerVisible(false);
+      }
+    };
+
+    void initVatsimSectorLayer();
+    return () => {
+      cancelled = true;
+      if (attachFallbackTimer != null) {
+        window.clearTimeout(attachFallbackTimer);
+      }
+      if (loadHandler && mapTilerRef.current?.map?.off) {
+        try {
+          mapTilerRef.current.map.off('load', loadHandler);
+        } catch {
+          // MapTiler may already be disposed.
+        }
+      }
+    };
+  }, [
+    airportGroundInZoomRange,
+    airportGroundLayerEnabled,
+    disposeMapTilerOverlay,
+    ensureMapTilerMap,
+    mapReadyTick,
+    mapZoom,
+    syncMapTilerToLeaflet,
+    vatsimLayerEnabled,
+    vatsimSnapshot,
+    windRequested,
+  ]);
 
   useEffect(() => {
     const needsAirportIndex = airportLayerEnabled || liveTraffic.length > 0 || (departureRouteNetwork?.routes.length ?? 0) > 0;
@@ -1025,45 +1536,8 @@ export function AirlineOperationsMap({
     if (!vatsimLayerEnabled || !vatsimSnapshot) return;
 
     const group = L.layerGroup();
-    const sectorRenderer = L.canvas({
-      pane: 'home-vatsim-sector-overlay',
-      padding: 0.35,
-      tolerance: 5,
-    });
 
     for (const sector of vatsimSnapshot.sectors) {
-      if (!sector.geometry?.type) continue;
-      const colors = vatsimFacilityColor(sector.facility);
-      const feature = {
-        type: 'Feature',
-        properties: {
-          id: sector.id,
-          callsign: sector.callsign,
-        },
-        geometry: sector.geometry,
-      };
-      const layer = (L.geoJSON as any)(feature, {
-        pane: 'home-vatsim-sector-overlay',
-        renderer: sectorRenderer,
-        interactive: true,
-        style: {
-          color: colors.stroke,
-          weight: sector.oceanic ? 1 : 1.4,
-          opacity: sector.oceanic ? 0.36 : 0.56,
-          fillColor: colors.fill,
-          fillOpacity: sector.oceanic ? 0.045 : 0.075,
-          lineCap: 'round',
-          lineJoin: 'round',
-        },
-      });
-      layer.bindTooltip(vatsimSectorTooltip(sector), {
-        className: 'vatsim-sector-tooltip',
-        sticky: true,
-        direction: 'top',
-        opacity: 1,
-      });
-      layer.addTo(group);
-
       if (isFiniteCoordinate(sector.labelLatitude, sector.labelLongitude)) {
         const labelSize = vatsimSectorLabelSize(sector.callsign);
         const label = L.marker([sector.labelLatitude as number, sector.labelLongitude as number], {
@@ -1098,38 +1572,29 @@ export function AirlineOperationsMap({
       }
     }
 
-    for (const station of vatsimSnapshot.stations) {
-      if (!isFiniteCoordinate(station.latitude, station.longitude)) continue;
-      const colors = vatsimFacilityColor(station.facility);
-      const radiusMeters = Math.max(2, station.radiusNm) * 1852;
-      L.circle([station.latitude, station.longitude], {
-        pane: 'home-vatsim-sector-overlay',
-        radius: radiusMeters,
-        color: colors.stroke,
-        weight: 1,
-        opacity: 0.32,
-        fillColor: colors.fill,
-        fillOpacity: station.facility === 'APP' || station.facility === 'DEP' ? 0.055 : 0.04,
-        interactive: false,
-      }).addTo(group);
-
-      const marker = L.circleMarker([station.latitude, station.longitude], {
+    for (const stationGroup of vatsimStationGroups(vatsimSnapshot.stations)) {
+      const stations = sortedVatsimStations(stationGroup.stations);
+      const iconSize = vatsimStationBadgeSize(stations);
+      const marker = L.marker([stationGroup.latitude, stationGroup.longitude], {
         pane: 'home-vatsim-station-overlay',
-        radius: station.facility === 'APP' || station.facility === 'DEP' ? 4.5 : 3.8,
-        color: '#08111f',
-        weight: 1.5,
-        fillColor: colors.stroke,
-        fillOpacity: 0.94,
-        opacity: 1,
         interactive: true,
+        keyboard: false,
+        icon: L.divIcon({
+          className: 'vatsim-station-badge-marker',
+          html: vatsimStationBadgeHtml(stations),
+          iconSize,
+          iconAnchor: [iconSize[0] / 2, -9],
+        }),
       });
-      marker.bindTooltip(vatsimStationTooltip(station), {
+      marker.bindTooltip(vatsimStationGroupTooltip(stations), {
         className: 'vatsim-sector-tooltip',
         sticky: true,
         direction: 'top',
-        offset: [0, -6],
+        offset: [0, -21],
         opacity: 1,
       });
+      marker.on('mouseover', () => marker.openTooltip());
+      marker.on('click', () => marker.openTooltip());
       marker.addTo(group);
     }
 
@@ -1150,14 +1615,18 @@ export function AirlineOperationsMap({
     if (!airportLayerEnabled || airportPoints.length === 0) return;
 
     const group = L.layerGroup();
+    const airportRenderer = airportRendererRef.current ?? L.svg({
+      pane: 'home-airport-overlay',
+      padding: 0.35,
+    });
+    airportRendererRef.current = airportRenderer;
     const visibleAirports = pickVisibleAirportPoints(airportPoints, map, L, map.getZoom());
     for (const airport of visibleAirports) {
       const markerLongitude = airport.displayLongitude ?? airport.longitude;
-      const marker = L.marker([airport.latitude, markerLongitude], {
+      const marker = L.circleMarker([airport.latitude, markerLongitude], {
         pane: 'home-airport-overlay',
-        icon: createAirportChartIcon(L, airport),
-        keyboard: false,
-        title: airport.icao,
+        renderer: airportRenderer,
+        ...airportVectorMarkerStyle(airport),
       });
       const title = airport.name ? escapeHtml(airport.name) : 'Airport';
       const subtitle = airport.iata ? `${escapeHtml(airport.icao)} / ${escapeHtml(airport.iata)}` : escapeHtml(airport.icao);
@@ -1207,7 +1676,7 @@ export function AirlineOperationsMap({
       group.remove();
       if (airportLayerRef.current === group) airportLayerRef.current = null;
     };
-  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick, mapZoom, onAirportPick]);
+  }, [airportLayerEnabled, airportPoints, airportViewportTick, mapReadyTick, onAirportPick]);
 
   useEffect(() => {
     const L = leafletRef.current;
@@ -1508,7 +1977,7 @@ export function AirlineOperationsMap({
     if (!windRequested) {
       windInitRetryCountRef.current = 0;
       stopWindLayer();
-      if (!airportGroundLayerEnabled || !airportGroundInZoomRange) {
+      if (!vatsimLayerEnabled && (!airportGroundLayerEnabled || !airportGroundInZoomRange)) {
         disposeMapTilerOverlay();
       }
       return;
@@ -1520,7 +1989,7 @@ export function AirlineOperationsMap({
       if (cancelled) return;
       console.warn('[home-v2] wind layer failed', error);
       stopWindLayer();
-      if (!airportGroundLayerEnabled || !airportGroundInZoomRange) {
+      if (!vatsimLayerEnabled && (!airportGroundLayerEnabled || !airportGroundInZoomRange)) {
         disposeMapTilerOverlay();
       }
       if (windInitRetryCountRef.current < 2) {
@@ -1626,7 +2095,7 @@ export function AirlineOperationsMap({
         }
       }
     };
-  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, setWindRequested, stopWindLayer, syncMapTilerToLeaflet, windInitRetryTick, windOpacity, windRequested]);
+  }, [airportGroundInZoomRange, airportGroundLayerEnabled, disposeMapTilerOverlay, ensureMapTilerMap, mapReadyTick, setWindRequested, stopWindLayer, syncMapTilerToLeaflet, vatsimLayerEnabled, windInitRetryTick, windOpacity, windRequested]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1635,6 +2104,9 @@ export function AirlineOperationsMap({
     let zoomAnimationTimer: number | null = null;
     let zoomAnimating = false;
     const syncView = () => syncMapTilerToLeaflet(mapTiler);
+    const syncPanTransform = () => {
+      if (!zoomAnimating) applyMapTilerCanvasPanTransform(map, mapTiler);
+    };
     const syncZoomStart = () => {
       zoomAnimating = true;
       resetMapTilerCanvasTransform(mapTiler);
@@ -1656,26 +2128,21 @@ export function AirlineOperationsMap({
       }
       syncView();
     };
-    const syncLiveView = () => {
-      if (!zoomAnimating) syncView();
-    };
-    map.on('move', syncLiveView);
-    map.on('zoom', syncLiveView);
+    map.on('move', syncPanTransform);
     map.on('zoomstart', syncZoomStart);
     map.on('zoomanim', syncZoomAnim);
-    map.on('moveend', syncLiveView);
+    map.on('moveend', syncView);
     map.on('zoomend', syncZoomEnd);
     syncView();
     return () => {
       if (zoomAnimationTimer != null) window.clearTimeout(zoomAnimationTimer);
-      map.off('move', syncLiveView);
-      map.off('zoom', syncLiveView);
+      map.off('move', syncPanTransform);
       map.off('zoomstart', syncZoomStart);
       map.off('zoomanim', syncZoomAnim);
-      map.off('moveend', syncLiveView);
+      map.off('moveend', syncView);
       map.off('zoomend', syncZoomEnd);
     };
-  }, [airportGroundLayerReady, mapReadyTick, mapTilerOverlayVisible, syncMapTilerToLeaflet, windLayerReadyTick]);
+  }, [airportGroundLayerReady, mapReadyTick, mapTilerOverlayVisible, syncMapTilerToLeaflet, vatsimWebglLayerVisible, windLayerReadyTick]);
 
   useEffect(() => {
     const map = mapRef.current;

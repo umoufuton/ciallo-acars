@@ -13,6 +13,9 @@ const VATSPY_BOUNDARIES_URL = 'https://raw.githubusercontent.com/vatsimnetwork/v
 const VATSPY_DAT_URL = 'https://raw.githubusercontent.com/vatsimnetwork/vatspy-data-project/master/VATSpy.dat';
 const VATSIM_STATIC_CACHE_KEY = 'ciallo:vatsim-static-index:v1';
 const VATSIM_STATIC_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const EARTH_RADIUS_METERS = 6_371_008.8;
+const NM_TO_METERS = 1852;
+const TERMINAL_ESTIMATED_RADIUS_SCALE = 0.5;
 
 type VatsimStaticBoundary = {
   id: string;
@@ -241,6 +244,8 @@ function buildSnapshot(staticIndex: VatsimStaticIndex, live: VatsimLivePayload, 
   const stations: VatsimStation[] = [];
   const sectorKeys = new Set<string>();
   const stationKeys = new Set<string>();
+  const unmatchedTerminalCallsigns: string[] = [];
+  const estimatedTerminalCallsigns: string[] = [];
 
   for (const controller of live.controllers ?? []) {
     const callsign = controller.callsign?.trim().toUpperCase();
@@ -250,31 +255,70 @@ function buildSnapshot(staticIndex: VatsimStaticIndex, live: VatsimLivePayload, 
 
     controllers.push(controllerSummary(controller, callsign, facility));
 
-    if (facility === 'CTR' || facility === 'FSS') {
-      const boundary = findBoundaryForController(callsign, boundariesById, airportsByIcao, airportsByIata);
-      if (!boundary) continue;
-      const key = `${callsign}:${boundary.id}`;
-      if (sectorKeys.has(key)) continue;
-      sectorKeys.add(key);
-      const center = bboxCenter(boundary.bbox);
-      sectors.push({
-        id: boundary.id,
-        name: boundary.name ?? staticIndex.names[boundary.id] ?? null,
+    if (facility === 'CTR' || facility === 'FSS' || facility === 'APP' || facility === 'DEP') {
+      const boundary = findBoundaryForController(
         callsign,
-        controllerName: cleanString(controller.name),
-        facility,
-        frequency: cleanString(controller.frequency),
-        visualRangeNm: finiteNumber(controller.visual_range),
-        labelLatitude: boundary.labelLatitude ?? center?.[0] ?? null,
-        labelLongitude: boundary.labelLongitude ?? center?.[1] ?? null,
-        bbox: boundary.bbox,
-        geometry: boundary.geometry,
-        oceanic: boundary.oceanic,
-        logonTime: cleanString(controller.logon_time),
-        lastUpdated: cleanString(controller.last_updated),
-      });
+        boundariesById,
+        airportsByIcao,
+        airportsByIata,
+        facility === 'CTR' || facility === 'FSS',
+      );
+      if (boundary) {
+        const key = `${callsign}:${boundary.id}`;
+        if (sectorKeys.has(key)) continue;
+        sectorKeys.add(key);
+        const center = bboxCenter(boundary.bbox);
+        sectors.push({
+          id: boundary.id,
+          name: boundary.name ?? staticIndex.names[boundary.id] ?? null,
+          callsign,
+          controllerName: cleanString(controller.name),
+          facility,
+          frequency: cleanString(controller.frequency),
+          visualRangeNm: finiteNumber(controller.visual_range),
+          labelLatitude: boundary.labelLatitude ?? center?.[0] ?? null,
+          labelLongitude: boundary.labelLongitude ?? center?.[1] ?? null,
+          bbox: boundary.bbox,
+          geometry: boundary.geometry,
+          oceanic: boundary.oceanic,
+          coverageSource: 'vatspy_boundary',
+          logonTime: cleanString(controller.logon_time),
+          lastUpdated: cleanString(controller.last_updated),
+        });
+      } else if (facility === 'APP' || facility === 'DEP') {
+        const airport = findAirportForController(callsign, airportsByIcao, airportsByIata);
+        if (airport) {
+          const key = `${callsign}:${airport.icao}:range`;
+          if (sectorKeys.has(key)) continue;
+          sectorKeys.add(key);
+          const radiusNm = stationRadiusNm(facility, finiteNumber(controller.visual_range)) * TERMINAL_ESTIMATED_RADIUS_SCALE;
+          const { geometry, bbox } = circleSectorGeometry(airport.latitude, airport.longitude, radiusNm);
+          sectors.push({
+            id: `${callsign}-RANGE`,
+            name: `${airport.name} estimated terminal range`,
+            callsign,
+            controllerName: cleanString(controller.name),
+            facility,
+            frequency: cleanString(controller.frequency),
+            visualRangeNm: Math.round(radiusNm),
+            labelLatitude: airport.latitude,
+            labelLongitude: airport.longitude,
+            bbox,
+            geometry,
+            oceanic: false,
+            coverageSource: 'visual_range_circle',
+            logonTime: cleanString(controller.logon_time),
+            lastUpdated: cleanString(controller.last_updated),
+          });
+          estimatedTerminalCallsigns.push(callsign);
+        } else {
+          unmatchedTerminalCallsigns.push(callsign);
+        }
+      }
       continue;
     }
+
+    if (facility !== 'TWR' && facility !== 'GND' && facility !== 'DEL') continue;
 
     const airport = findAirportForController(callsign, airportsByIcao, airportsByIata);
     if (!airport) continue;
@@ -298,6 +342,18 @@ function buildSnapshot(staticIndex: VatsimStaticIndex, live: VatsimLivePayload, 
     });
   }
 
+  unmatchedTerminalCallsigns.sort((a, b) => a.localeCompare(b));
+  estimatedTerminalCallsigns.sort((a, b) => a.localeCompare(b));
+  const nextWarnings = [...warnings];
+  if (unmatchedTerminalCallsigns.length > 0) {
+    nextWarnings.push(
+      `VATSIM APP/DEP boundary unmatched: ${unmatchedTerminalCallsigns.length} (${summarizeCallsigns(unmatchedTerminalCallsigns)})`,
+    );
+  }
+
+  const sortedSectors = sectors.sort((a, b) => a.callsign.localeCompare(b.callsign));
+  const sortedStations = stations.sort((a, b) => a.callsign.localeCompare(b.callsign));
+
   return {
     status: {
       staticRefreshedAt: staticIndex.refreshedAt,
@@ -305,11 +361,15 @@ function buildSnapshot(staticIndex: VatsimStaticIndex, live: VatsimLivePayload, 
       liveCacheRefreshedAt: new Date().toISOString(),
       connectedClients: finiteNumber(live.general?.connected_clients),
       uniqueUsers: finiteNumber(live.general?.unique_users),
-      warnings,
+      sectorFacilityCounts: facilityCounts(sortedSectors),
+      stationFacilityCounts: facilityCounts(sortedStations),
+      unmatchedTerminalCallsigns,
+      estimatedTerminalCallsigns,
+      warnings: nextWarnings,
     },
     controllers: controllers.sort((a, b) => a.callsign.localeCompare(b.callsign)),
-    sectors: sectors.sort((a, b) => a.callsign.localeCompare(b.callsign)),
-    stations: stations.sort((a, b) => a.callsign.localeCompare(b.callsign)),
+    sectors: sortedSectors,
+    stations: sortedStations,
   };
 }
 
@@ -333,12 +393,15 @@ function findBoundaryForController(
   boundariesById: Map<string, VatsimStaticBoundary>,
   airportsByIcao: Map<string, VatsimStaticAirport>,
   airportsByIata: Map<string, VatsimStaticAirport>,
+  includeAirportFir: boolean,
 ) {
   const prefix = callsignPrefix(callsign);
   const candidates = sectorKeyCandidates(prefix);
-  const airport = findAirportByKey(prefix, airportsByIcao, airportsByIata);
-  if (airport?.fir) {
-    for (const candidate of sectorKeyCandidates(airport.fir)) candidates.add(candidate);
+  if (includeAirportFir) {
+    const airport = findAirportByKey(prefix, airportsByIcao, airportsByIata);
+    if (airport?.fir) {
+      for (const candidate of sectorKeyCandidates(airport.fir)) candidates.add(candidate);
+    }
   }
 
   for (const candidate of candidates) {
@@ -360,6 +423,65 @@ function findBoundaryForController(
     if (matched && (!best || boundary.id.length > best.id.length)) best = boundary;
   }
   return best;
+}
+
+function facilityCounts(items: Array<{ facility: string }>) {
+  return items.reduce<Record<string, number>>((counts, item) => {
+    counts[item.facility] = (counts[item.facility] ?? 0) + 1;
+    return counts;
+  }, {});
+}
+
+function summarizeCallsigns(callsigns: string[]) {
+  const visible = callsigns.slice(0, 12).join(', ');
+  return callsigns.length > 12 ? `${visible}, +${callsigns.length - 12}` : visible;
+}
+
+function circleSectorGeometry(latitude: number, longitude: number, radiusNm: number, segments = 72) {
+  const ring: number[][] = [];
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+
+  for (let index = 0; index < Math.max(24, segments); index += 1) {
+    const bearing = (index / Math.max(24, segments)) * Math.PI * 2;
+    const [pointLatitude, pointLongitude] = destinationPoint(latitude, longitude, radiusNm, bearing);
+    minLon = Math.min(minLon, pointLongitude);
+    minLat = Math.min(minLat, pointLatitude);
+    maxLon = Math.max(maxLon, pointLongitude);
+    maxLat = Math.max(maxLat, pointLatitude);
+    ring.push([pointLongitude, pointLatitude]);
+  }
+
+  if (ring.length > 0) ring.push([...ring[0]]);
+
+  return {
+    geometry: { type: 'Polygon', coordinates: [ring] } satisfies VatsimGeoJsonGeometry,
+    bbox: [
+      Number.isFinite(minLon) ? minLon : longitude,
+      Number.isFinite(minLat) ? minLat : latitude,
+      Number.isFinite(maxLon) ? maxLon : longitude,
+      Number.isFinite(maxLat) ? maxLat : latitude,
+    ] as [number, number, number, number],
+  };
+}
+
+function destinationPoint(latitude: number, longitude: number, radiusNm: number, bearing: number): [number, number] {
+  const angularDistance = (radiusNm * NM_TO_METERS) / EARTH_RADIUS_METERS;
+  const lat1 = latitude * Math.PI / 180;
+  const lon1 = longitude * Math.PI / 180;
+  const sinLat1 = Math.sin(lat1);
+  const cosLat1 = Math.cos(lat1);
+  const sinDistance = Math.sin(angularDistance);
+  const cosDistance = Math.cos(angularDistance);
+  const lat2 = Math.asin(sinLat1 * cosDistance + cosLat1 * sinDistance * Math.cos(bearing));
+  const lon2 = lon1 + Math.atan2(
+    Math.sin(bearing) * sinDistance * cosLat1,
+    cosDistance - sinLat1 * Math.sin(lat2),
+  );
+  const normalizedLongitude = ((((lon2 * 180 / Math.PI) + 540) % 360) + 360) % 360 - 180;
+  return [Math.max(-90, Math.min(90, lat2 * 180 / Math.PI)), normalizedLongitude];
 }
 
 function findAirportForController(

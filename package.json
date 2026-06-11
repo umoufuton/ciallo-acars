@@ -12,6 +12,9 @@
     "tiles:test": "node scripts/test-tile-service.mjs"
   },
   "dependencies": {
+    "@deck.gl/core": "^9.3.3",
+    "@deck.gl/layers": "^9.3.3",
+    "@deck.gl/mapbox": "^9.3.3",
     "@maptiler/sdk": "^3.5.0",
     "@maptiler/weather": "^3.1.1",
     "@tauri-apps/api": "^2",

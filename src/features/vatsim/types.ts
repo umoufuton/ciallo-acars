@@ -10,6 +10,10 @@ export type VatsimSnapshotStatus = {
   liveCacheRefreshedAt?: string | null;
   connectedClients?: number | null;
   uniqueUsers?: number | null;
+  sectorFacilityCounts?: Record<string, number>;
+  stationFacilityCounts?: Record<string, number>;
+  unmatchedTerminalCallsigns?: string[];
+  estimatedTerminalCallsigns?: string[];
   warnings?: string[];
 };
 
@@ -39,6 +43,7 @@ export type VatsimActiveSector = {
   bbox: [number, number, number, number];
   geometry: VatsimGeoJsonGeometry;
   oceanic: boolean;
+  coverageSource?: 'vatspy_boundary' | 'visual_range_circle' | null;
   logonTime?: string | null;
   lastUpdated?: string | null;
 };

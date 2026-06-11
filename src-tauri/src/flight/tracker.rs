@@ -2676,7 +2676,7 @@ mod tests {
     }
 
     #[test]
-    fn runway_takeoff_landing_and_recontact_monitoring_points_emit() {
+    fn takeoff_recontact_and_runway_excursion_monitoring_points_emit() {
         let mut tracker = FlightTracker::new(
             "CCA001".into(),
             "ZBAA".into(),
@@ -2697,23 +2697,6 @@ mod tests {
         takeoff.engines_running = 2;
         takeoff.engine_n1 = [70.0, 70.0, 0.0, 0.0];
         takeoff.surface_info_valid = true;
-        takeoff.on_any_runway = false;
-        assert!(!has_event(
-            &tracker.update(&takeoff),
-            EventKind::TakeoffOutsideRunway
-        ));
-
-        let mut tracker = FlightTracker::new(
-            "CCA001".into(),
-            "ZBAA".into(),
-            "ZSPD".into(),
-            "A320".into(),
-            NetworkType::Offline,
-            None,
-            None,
-            35_000.0,
-        );
-        advance_to_taxiing_out(&mut tracker);
         takeoff.on_any_runway = true;
         tracker.update(&takeoff);
 
@@ -2732,14 +2715,6 @@ mod tests {
         assert!(has_event(
             &tracker.update(&recontact),
             EventKind::TakeoffRecontact
-        ));
-
-        assert!(!has_event(
-            &touchdown_events(-250.0, |data| {
-                data.surface_info_valid = true;
-                data.on_any_runway = false;
-            }),
-            EventKind::LandingOutsideRunway
         ));
 
         let mut tracker = tracker_after_touchdown();

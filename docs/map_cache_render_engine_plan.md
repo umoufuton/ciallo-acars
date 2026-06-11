@@ -396,6 +396,14 @@ metadata 建议使用 SQLite，字段包括：
 - 支持当前 MapTiler raster/vector tile 的运行时缓存。
 - 支持内存 LRU、磁盘 LRU、request coalescing、stale-while-revalidate。
 
+首版实现记录：
+
+- Tauri loopback 代理和本地磁盘缓存已回退，当前客户端仍直接从在线瓦片源加载。
+- Home 地图和 ACARS 地图的主动周边瓦片预加载已回退：多次拖拽/缩放后会造成 WebView 图片请求和解码压力堆积，出现白屏或崩溃风险。
+- Leaflet `keepBuffer` 已收回到保守范围，并保留关闭 tile fade animation，优先保证地图交互稳定。
+- 如果后续重新引入预加载，需要先加更严格的预算控制、idle 调度、请求去重、可观测指标和熔断策略。
+- 暂未实现本地持久化缓存、容量 LRU、启动全局预热、请求合并和设置页控制；这些需要重新评估后再进入下一批增量。
+
 ### Phase 5：启动预热和设置页
 
 - 保存上次 viewport 和常用机场区域。

@@ -24,7 +24,7 @@ import { useRouteAvailability } from '@/features/dispatch/hooks/useRouteAvailabi
 import { createLocalQuickDispatch, createLocalVccaDispatch, pickAirlineMembership, pickRouteOperatorCode } from '@/features/dispatch/lib/localDispatch';
 import { normalizeFlightLevelText } from '@/features/dispatch/lib/routeRecords';
 import { quickDispatchDockOffset } from '@/features/dispatch/lib/workspaceLayout';
-import { AirlineOperationsMap } from '@/features/maps/components/AirlineOperationsMap';
+import { GlAirlineOperationsMap } from '@/features/maps/components/GlAirlineOperationsMap';
 import { useLiveAcarsTraffic } from '@/features/maps/hooks/useLiveAcarsTraffic';
 import { useProcedureCatalogs } from '@/features/navdata/hooks/useProcedureCatalogs';
 import { useRouteOverlayResolver } from '@/features/navdata/hooks/useRouteOverlayResolver';
@@ -770,8 +770,8 @@ export function HomeV2Page() {
 
   return (
     <div ref={homeShellRef} className="relative h-full min-h-0 w-full overflow-hidden bg-[#080808] text-[#FEFEFE]">
-      <AirlineOperationsMap
-        className="m-0 h-full min-h-0 rounded-none border-0"
+      <GlAirlineOperationsMap
+        className="absolute inset-0 m-0 rounded-none border-0"
         simconnectStatus={simconnectStatus}
         departureAirport={departureAirport}
         arrivalAirport={arrivalAirport}
