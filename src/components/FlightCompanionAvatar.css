@@ -1,0 +1,569 @@
+.flight-companion-avatar {
+  --motion-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-gentle: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --avatar-size: 72px;
+  --eye-width: 10px;
+  --eye-height: 17px;
+  --eye-radius: 999px;
+  --eye-x: 0px;
+  --eye-y: 0px;
+  --eye-rotate: 0deg;
+  --eye-color: #edf7ff;
+  --eye-fill: var(--eye-color);
+  --eye-shadow:
+    0 0 8px var(--eye-glow),
+    0 0 22px var(--eye-glow);
+  --eye-smile-opacity: 0;
+  --eye-smile-width: 23px;
+  --eye-smile-height: 15px;
+  --eye-smile-stroke: 4px;
+  --eye-glow: rgba(169, 220, 255, 0.55);
+  --mouth-width: 10px;
+  --mouth-height: 3px;
+  --mouth-y: 17px;
+  --mouth-opacity: 0;
+  --mouth-rotate: 0deg;
+  --mouth-color: rgba(237, 247, 255, 0.86);
+  --cheek-opacity: 0;
+  --sweat-opacity: 0;
+  --sweat-x: 0px;
+  --sweat-y: 0px;
+  --sleep-bubble-opacity: 0;
+  --sleep-bubble-scale: 0.4;
+  align-items: center;
+  display: inline-flex;
+  height: var(--avatar-size);
+  justify-content: center;
+  width: var(--avatar-size);
+}
+
+.flight-companion-avatar[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.flight-companion-avatar[data-tracking='true'] .flight-companion-eye {
+  transition:
+    width 420ms var(--motion-soft),
+    height 420ms var(--motion-soft),
+    border-radius 420ms var(--motion-soft),
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 420ms var(--motion-soft),
+    box-shadow 420ms var(--motion-soft);
+}
+
+.flight-companion-avatar[data-tracking='true'] .flight-companion-eye::before {
+  transition:
+    opacity 420ms var(--motion-soft),
+    width 420ms var(--motion-soft),
+    height 420ms var(--motion-soft),
+    border-width 420ms var(--motion-soft);
+}
+
+.flight-companion-avatar[data-size='sm'] {
+  --avatar-size: 56px;
+}
+
+.flight-companion-avatar[data-size='lg'] {
+  --avatar-size: 112px;
+}
+
+.flight-companion-screen {
+  align-items: center;
+  animation: companion-breathe 6s ease-in-out infinite;
+  display: flex;
+  gap: calc(var(--avatar-size) * 0.2);
+  height: 100%;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+  transition:
+    filter 700ms var(--motion-soft),
+    transform 760ms var(--motion-soft);
+  width: 100%;
+}
+
+.flight-companion-screen::before {
+  content: none;
+}
+
+.flight-companion-scanline {
+  display: none;
+}
+
+.flight-companion-eye {
+  background: var(--eye-fill);
+  border-radius: var(--eye-radius);
+  box-shadow: var(--eye-shadow);
+  height: var(--eye-height);
+  position: relative;
+  transform: translate(var(--eye-x), var(--eye-y)) rotate(var(--eye-rotate));
+  transition:
+    width 560ms var(--motion-soft),
+    height 560ms var(--motion-soft),
+    border-radius 560ms var(--motion-soft),
+    transform 680ms var(--motion-soft),
+    background 560ms var(--motion-soft),
+    box-shadow 680ms var(--motion-soft);
+  width: var(--eye-width);
+  z-index: 1;
+}
+
+.flight-companion-eye::before {
+  border: var(--eye-smile-stroke) solid var(--eye-color);
+  border-bottom: 0;
+  border-radius: 999px 999px 0 0;
+  content: '';
+  filter: drop-shadow(0 0 8px var(--eye-glow)) drop-shadow(0 0 18px var(--eye-glow));
+  height: var(--eye-smile-height);
+  left: 50%;
+  opacity: var(--eye-smile-opacity);
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -48%);
+  transition:
+    opacity 520ms var(--motion-soft),
+    width 620ms var(--motion-soft),
+    height 620ms var(--motion-soft),
+    border-width 620ms var(--motion-soft);
+  width: var(--eye-smile-width);
+}
+
+.flight-companion-mouth {
+  background: var(--mouth-color);
+  border-radius: 999px;
+  bottom: calc(var(--avatar-size) * 0.25);
+  box-shadow: 0 0 10px rgba(169, 220, 255, 0.28);
+  height: var(--mouth-height);
+  left: 50%;
+  opacity: var(--mouth-opacity);
+  position: absolute;
+  transform: translate(-50%, var(--mouth-y)) rotate(var(--mouth-rotate));
+  transition:
+    opacity 520ms var(--motion-soft),
+    transform 620ms var(--motion-soft),
+    width 560ms var(--motion-soft),
+    height 560ms var(--motion-soft),
+    background 560ms var(--motion-soft);
+  width: var(--mouth-width);
+  z-index: 2;
+}
+
+.flight-companion-cheek {
+  background: radial-gradient(circle, rgba(255, 145, 145, 0.42), transparent 68%);
+  border-radius: 999px;
+  bottom: calc(var(--avatar-size) * 0.28);
+  height: calc(var(--avatar-size) * 0.18);
+  opacity: var(--cheek-opacity);
+  position: absolute;
+  transition:
+    opacity 780ms var(--motion-soft),
+    transform 780ms var(--motion-soft);
+  width: calc(var(--avatar-size) * 0.2);
+  z-index: 1;
+}
+
+.flight-companion-cheek-left {
+  left: calc(var(--avatar-size) * 0.18);
+}
+
+.flight-companion-cheek-right {
+  right: calc(var(--avatar-size) * 0.18);
+}
+
+.flight-companion-sweat {
+  background: linear-gradient(180deg, #dff6ff, #86d8ff);
+  border-radius: 999px 999px 999px 2px;
+  box-shadow: 0 0 10px rgba(125, 218, 255, 0.5);
+  height: calc(var(--avatar-size) * 0.13);
+  opacity: var(--sweat-opacity);
+  position: absolute;
+  right: calc(var(--avatar-size) * 0.23);
+  top: calc(var(--avatar-size) * 0.24);
+  transform: translate(var(--sweat-x), var(--sweat-y)) rotate(18deg);
+  transition:
+    opacity 620ms var(--motion-soft),
+    transform 760ms var(--motion-soft);
+  width: calc(var(--avatar-size) * 0.07);
+  z-index: 2;
+}
+
+.flight-companion-sleep-bubble {
+  background:
+    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.95), rgba(205, 241, 255, 0.82) 34%, rgba(126, 213, 255, 0.2) 72%),
+    rgba(196, 237, 255, 0.62);
+  border: 1px solid rgba(223, 247, 255, 0.72);
+  border-radius: 999px;
+  box-shadow:
+    0 0 10px rgba(156, 226, 255, 0.38),
+    inset 2px 2px 5px rgba(255, 255, 255, 0.72),
+    inset -3px -3px 8px rgba(81, 166, 220, 0.22);
+  height: calc(var(--avatar-size) * 0.17);
+  opacity: var(--sleep-bubble-opacity);
+  position: absolute;
+  right: calc(var(--avatar-size) * 0.23);
+  top: calc(var(--avatar-size) * 0.44);
+  transform: scale(var(--sleep-bubble-scale));
+  transform-origin: 20% 50%;
+  transition:
+    opacity 520ms var(--motion-soft),
+    transform 760ms var(--motion-soft);
+  width: calc(var(--avatar-size) * 0.17);
+  z-index: 3;
+}
+
+.flight-companion-avatar[data-expression='idle'] {
+  --eye-width: 10px;
+  --eye-height: 17px;
+  --eye-y: 0px;
+}
+
+.flight-companion-avatar[data-expression='blink'] {
+  --eye-width: 18px;
+  --eye-height: 3px;
+  --eye-y: 2px;
+}
+
+.flight-companion-avatar[data-expression='blink'] .flight-companion-eye {
+  transition:
+    width 90ms ease-out,
+    height 90ms ease-out,
+    transform 90ms ease-out,
+    background 90ms ease-out,
+    box-shadow 90ms ease-out;
+}
+
+.flight-companion-avatar[data-expression='sleepy'] {
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 2px;
+  --eye-glow: rgba(169, 220, 255, 0.4);
+}
+
+.flight-companion-avatar[data-expression='drowsy'] {
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 4px;
+  --eye-glow: rgba(169, 220, 255, 0.3);
+}
+
+.flight-companion-avatar[data-expression='asleep'] {
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 5px;
+  --eye-glow: rgba(169, 220, 255, 0.22);
+  --sleep-bubble-opacity: 0.92;
+  --sleep-bubble-scale: 1;
+}
+
+.flight-companion-avatar[data-expression='asleep'] .flight-companion-sleep-bubble {
+  animation: companion-sleep-bubble 2400ms ease-in-out infinite;
+}
+
+.flight-companion-avatar[data-expression='bubble-pop'] {
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 5px;
+  --sleep-bubble-opacity: 1;
+  --sleep-bubble-scale: 1.25;
+}
+
+.flight-companion-avatar[data-expression='bubble-pop'] .flight-companion-sleep-bubble {
+  animation: companion-bubble-pop 260ms ease-out forwards;
+  transition:
+    opacity 80ms ease-out,
+    transform 120ms ease-out;
+}
+
+.flight-companion-avatar[data-expression='startled'] {
+  --eye-width: 18px;
+  --eye-height: 24px;
+  --eye-color: #ffffff;
+  --eye-glow: rgba(210, 238, 255, 0.78);
+}
+
+.flight-companion-avatar[data-expression='startled'] .flight-companion-screen {
+  animation: companion-startle 560ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.flight-companion-avatar[data-expression='look-left'] {
+  --eye-x: -8px;
+  --eye-width: 12px;
+  --eye-height: 18px;
+}
+
+.flight-companion-avatar[data-expression='look-right'] {
+  --eye-x: 8px;
+  --eye-width: 12px;
+  --eye-height: 18px;
+}
+
+.flight-companion-avatar[data-expression='look-up'] {
+  --eye-y: -7px;
+  --eye-width: 12px;
+  --eye-height: 18px;
+}
+
+.flight-companion-avatar[data-expression='look-down'] {
+  --eye-y: 7px;
+  --eye-width: 12px;
+  --eye-height: 18px;
+}
+
+.flight-companion-avatar[data-expression='embarrassed'] {
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 2px;
+  --eye-rotate: -1deg;
+  --cheek-opacity: 0.86;
+  --sweat-opacity: 0.92;
+  --sweat-x: 2px;
+  --sweat-y: 3px;
+  --eye-glow: rgba(169, 220, 255, 0.42);
+}
+
+.flight-companion-avatar[data-expression='downcast'] {
+  --eye-width: 10px;
+  --eye-height: 17px;
+  --eye-y: 9px;
+  --eye-glow: rgba(169, 220, 255, 0.3);
+  --cheek-opacity: 0.58;
+  --sweat-opacity: 0.72;
+  --sweat-x: 0px;
+  --sweat-y: 5px;
+}
+
+.flight-companion-avatar[data-expression='downcast'] .flight-companion-screen {
+  animation:
+    companion-downcast 2200ms var(--motion-gentle),
+    companion-breathe 6s ease-in-out infinite;
+}
+
+.flight-companion-avatar[data-expression='embarrassed'] .flight-companion-screen {
+  animation:
+    companion-embarrassed 1800ms ease-in-out,
+    companion-breathe 6s ease-in-out infinite;
+}
+
+.flight-companion-avatar[data-expression='bored-left'] {
+  --eye-x: -7px;
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 2px;
+  --eye-glow: rgba(169, 220, 255, 0.36);
+}
+
+.flight-companion-avatar[data-expression='bored-right'] {
+  --eye-x: 7px;
+  --eye-width: 11px;
+  --eye-height: 17px;
+  --eye-y: 2px;
+  --eye-glow: rgba(169, 220, 255, 0.36);
+}
+
+.flight-companion-avatar[data-expression='cheerful-sway'] {
+  --eye-width: 24px;
+  --eye-height: 16px;
+  --eye-y: -3px;
+  --eye-fill: transparent;
+  --eye-shadow: none;
+  --eye-smile-opacity: 1;
+  --eye-smile-width: 25px;
+  --eye-smile-height: 16px;
+  --eye-smile-stroke: 4px;
+  --eye-color: #f7fcff;
+  --eye-glow: rgba(188, 234, 255, 0.72);
+}
+
+.flight-companion-avatar[data-expression='happy'] {
+  --eye-width: 24px;
+  --eye-height: 16px;
+  --eye-y: -3px;
+  --eye-fill: transparent;
+  --eye-shadow: none;
+  --eye-smile-opacity: 1;
+  --eye-smile-width: 25px;
+  --eye-smile-height: 16px;
+  --eye-smile-stroke: 4px;
+  --eye-color: #f7fcff;
+  --eye-glow: rgba(188, 234, 255, 0.72);
+}
+
+.flight-companion-avatar[data-expression='cheerful-sway'] .flight-companion-screen {
+  animation:
+    companion-happy-sway 3600ms ease-in-out infinite,
+    companion-breathe 6s ease-in-out infinite;
+}
+
+.flight-companion-avatar[data-expression='cheerful-sway'] .flight-companion-eye {
+  animation: companion-happy-eye-bounce 3600ms ease-in-out infinite;
+}
+
+.flight-companion-avatar[data-expression='coffee-sip'] {
+  --eye-width: 24px;
+  --eye-height: 16px;
+  --eye-x: 5px;
+  --eye-y: -3px;
+  --eye-fill: transparent;
+  --eye-shadow: none;
+  --eye-smile-opacity: 1;
+  --eye-smile-width: 25px;
+  --eye-smile-height: 16px;
+  --eye-smile-stroke: 4px;
+  --eye-color: #f7fcff;
+  --eye-glow: rgba(188, 234, 255, 0.72);
+}
+
+.flight-companion-avatar[data-expression='settled'] {
+  --eye-width: 22px;
+  --eye-height: 15px;
+  --eye-y: -2px;
+  --eye-fill: transparent;
+  --eye-shadow: none;
+  --eye-smile-opacity: 1;
+  --eye-smile-width: 23px;
+  --eye-smile-height: 15px;
+  --eye-smile-stroke: 4px;
+  --eye-color: #f3fbff;
+  --eye-glow: rgba(190, 232, 255, 0.58);
+}
+
+@keyframes companion-breathe {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.07);
+  }
+}
+
+@keyframes companion-scanline {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(470%);
+  }
+}
+
+@keyframes companion-startle {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  28% {
+    transform: translateY(-3px) scale(1.04);
+  }
+  58% {
+    transform: translateY(2px) rotate(-1deg);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes companion-sleep-bubble {
+  0%,
+  100% {
+    transform: scale(0.84) translate(0, 1px);
+  }
+  48% {
+    transform: scale(1.18) translate(2px, -1px);
+  }
+}
+
+@keyframes companion-bubble-pop {
+  0% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  45% {
+    opacity: 0.98;
+    transform: scale(1.36);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.18);
+  }
+}
+
+@keyframes companion-embarrassed {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-1.5px) rotate(-0.6deg);
+  }
+  36% {
+    transform: translateX(1.5px) rotate(0.6deg);
+  }
+  54% {
+    transform: translateX(-1px) rotate(-0.4deg);
+  }
+  72% {
+    transform: translateX(1px) rotate(0.4deg);
+  }
+}
+
+@keyframes companion-downcast {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+  42% {
+    transform: translateY(4px) rotate(-1.2deg);
+  }
+  100% {
+    transform: translateY(2px) rotate(-0.8deg);
+  }
+}
+
+@keyframes companion-happy-sway {
+  0% {
+    transform: translateX(0) translateY(0) rotate(0deg);
+  }
+  12% {
+    transform: translateX(-3px) translateY(1px) rotate(-3.2deg);
+  }
+  24% {
+    transform: translateX(-1px) translateY(-2px) rotate(-1deg);
+  }
+  38% {
+    transform: translateX(3px) translateY(1px) rotate(3.2deg);
+  }
+  50% {
+    transform: translateX(1px) translateY(-2px) rotate(1deg);
+  }
+  64% {
+    transform: translateX(-2px) translateY(0.5px) rotate(-2.2deg);
+  }
+  76% {
+    transform: translateX(2px) translateY(-1.5px) rotate(2.2deg);
+  }
+  100% {
+    transform: translateX(0) translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes companion-happy-eye-bounce {
+  0%,
+  100% {
+    transform: translate(var(--eye-x), var(--eye-y)) rotate(var(--eye-rotate));
+  }
+  24%,
+  50%,
+  76% {
+    transform: translate(var(--eye-x), calc(var(--eye-y) - 2px)) rotate(var(--eye-rotate));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flight-companion-screen,
+  .flight-companion-scanline {
+    animation: none !important;
+  }
+
+  .flight-companion-eye,
+  .flight-companion-screen {
+    transition-duration: 0.01ms !important;
+  }
+}

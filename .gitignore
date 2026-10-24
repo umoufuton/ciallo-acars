@@ -25,6 +25,11 @@ dist-ssr
 
 # Tauri / Rust
 src-tauri/target/
+src-tauri/target-codex-check/
+src-tauri/target-codex-navdata-test/
+xplane-bridge/target/
+crates/*/target/
+xplane-bridge/package/
 **/*.rs.bk
 *.pdb
 
@@ -41,3 +46,7 @@ latest.json
 
 # Local tooling
 .claude/
+.env
+__pycache__/
+*.bak
+*.safe.head

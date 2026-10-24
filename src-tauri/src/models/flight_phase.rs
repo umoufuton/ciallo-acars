@@ -9,6 +9,7 @@ pub enum FlightPhase {
     TakingOff,
     Climbing,
     Cruising,
+    StepClimb,
     Descending,
     Approaching,
     TaxiingIn,

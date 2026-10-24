@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,11 +8,17 @@ import {
   KeyRound,
   LogIn,
   Mail,
+  Minus,
   ShieldCheck,
   UserPlus2,
   UserCircle2,
+  X,
 } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useNavigate } from 'react-router-dom';
+import { useI18n } from '@/i18n';
+import type { AppLocaleMessages } from '@/i18n/locales/types';
+import { launchAuthorization } from '@/lib/authorization';
 import { ApiError } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth';
 
@@ -36,54 +42,35 @@ function buildImportCallsign(prefix: string, numericPart: string) {
 }
 
 type ErrorContext = 'default' | 'precheck' | 'register_direct_email';
+type LoginCopy = AppLocaleMessages['login'];
 
-function formatError(error: unknown, context: ErrorContext = 'default') {
+function formatError(error: unknown, copy: LoginCopy, context: ErrorContext = 'default') {
   if (error instanceof ApiError) {
-    if (error.status === 401) return 'Authentication failed, please verify credentials and retry.';
+    if (error.status === 401) return copy.errors.authenticationFailed;
     if (error.status === 404) {
-      if (context === 'precheck') return 'Pilot not found, please check username.';
+      if (context === 'precheck') return copy.errors.pilotNotFound;
       if (context === 'register_direct_email') {
-        return 'Direct register email verification service is unavailable. Please contact admin to enable register send-code / verify-code APIs.';
+        return copy.errors.directRegisterEmailUnavailable;
       }
-      return 'Requested resource was not found.';
+      return copy.errors.resourceNotFound;
     }
-    if (error.status === 409) return 'Initialization state conflict, please restart login flow.';
-    if (error.status === 410) return 'Verification code expired, please request a new code.';
-    if (error.status === 429) return 'Too many requests, please wait and retry.';
+    if (error.status === 409) return copy.errors.initializationConflict;
+    if (error.status === 410) return copy.errors.codeExpired;
+    if (error.status === 429) return copy.errors.tooManyRequests;
     if (error.status === 503) {
-      if (context === 'register_direct_email') return 'Direct register verification service is temporarily unavailable.';
-      return 'External platform is temporarily unavailable.';
+      if (context === 'register_direct_email') return copy.errors.directRegisterVerificationUnavailable;
+      return copy.errors.externalPlatformUnavailable;
     }
     return error.message;
   }
 
   if (error instanceof Error) return error.message;
-  return 'Request failed, please retry.';
-}
-
-async function launchAuthorization(url: string) {
-  try {
-    await invoke('plugin:opener|open_url', { url });
-    return;
-  } catch {
-    // Fallback below.
-  }
-
-  try {
-    const opener = await import('@tauri-apps/plugin-opener');
-    await opener.openUrl(url);
-    return;
-  } catch {
-    // Fallback below.
-  }
-
-  const popup = window.open(url, '_blank', 'noopener,noreferrer');
-  if (!popup) {
-    window.location.href = url;
-  }
+  return copy.errors.requestFailed;
 }
 
 export function LoginPage() {
+  const { copy, format } = useI18n();
+  const navigate = useNavigate();
   const precheck = useAuthStore((state) => state.precheck);
   const loginWithPassword = useAuthStore((state) => state.loginWithPassword);
   const registerLocal = useAuthStore((state) => state.registerLocal);
@@ -131,7 +118,7 @@ export function LoginPage() {
   const [importSendCodeResendAt, setImportSendCodeResendAt] = useState<number>(0);
   const [tickNow, setTickNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
-  const [hint, setHint] = useState<string>('Enter your pilot username to begin login.');
+  const [hint, setHint] = useState<string>(copy.login.hints.enterPilotUsername);
   const emailCodeRefs = useRef<Array<HTMLInputElement | null>>([]);
   const registerCodeRefs = useRef<Array<HTMLInputElement | null>>([]);
   const autoVerifyCodeRef = useRef('');
@@ -150,11 +137,23 @@ export function LoginPage() {
   const flowStep = step === 'external_profile' ? 2 : 1;
   const flowViewKey = `${mode}:${step}`;
   const pageHint = useMemo(() => {
-    if (mode === 'login') return 'Sign in with your local account credentials.';
-    if (mode === 'register_choice') return 'Choose a registration path to continue.';
-    if (mode === 'register_direct') return 'Create a local account without external platform verification.';
+    if (mode === 'login') return copy.login.hints.signInCredentials;
+    if (mode === 'register_choice') return copy.login.hints.chooseRegistrationPath;
+    if (mode === 'register_direct') return copy.login.hints.directRegister;
     return hint;
-  }, [hint, mode]);
+  }, [copy.login.hints.chooseRegistrationPath, copy.login.hints.directRegister, copy.login.hints.signInCredentials, hint, mode]);
+  const pageTitle = useMemo(() => {
+    if (mode === 'login') return copy.login.pageTitles.welcomeBack;
+    if (mode === 'register_choice') return copy.login.pageTitles.createAccount;
+    if (mode === 'register_direct') return copy.login.pageTitles.directRegistration;
+    if (step === 'external_authorize') return copy.login.pageTitles.connectVaProfile;
+    if (step === 'external_profile') return copy.login.pageTitles.completeSetup;
+    return copy.login.pageTitles.importPilotProfile;
+  }, [copy.login.pageTitles, mode, step]);
+  const pageCaption = useMemo(() => {
+    if (mode === 'login') return copy.login.pageCaptions.login;
+    return pageHint;
+  }, [copy.login.pageCaptions.login, mode, pageHint]);
 
   const canSubmitBootstrap = useMemo(() => {
     return Boolean(
@@ -181,7 +180,7 @@ export function LoginPage() {
 
     let stopped = false;
     setAuthorizing(true);
-    setHint('Browser authorization opened. Complete authorization and return to client.');
+    setHint(copy.login.hints.browserAuthorizationOpened);
 
     const poll = async () => {
       if (stopped) return;
@@ -194,7 +193,7 @@ export function LoginPage() {
           setBootstrapToken(result.bootstrapToken);
           setAuthorizing(false);
           setStep('external_profile');
-          setHint('Authorization completed. Verify email, then set password to finish initialization.');
+          setHint(copy.login.hints.authorizationCompleted);
           return;
         }
 
@@ -202,7 +201,7 @@ export function LoginPage() {
           setAuthorizing(false);
           setOauthState(null);
           setBootstrapToken(null);
-          setError(result.error ?? 'Authorization failed, please retry.');
+          setError(result.error ?? copy.login.errors.authorizationFailed);
           return;
         }
       } catch (err) {
@@ -210,7 +209,7 @@ export function LoginPage() {
           setAuthorizing(false);
           setOauthState(null);
           setBootstrapToken(null);
-          setError(formatError(err));
+          setError(formatError(err, copy.login));
         }
         return;
       }
@@ -222,7 +221,15 @@ export function LoginPage() {
     return () => {
       stopped = true;
     };
-  }, [oauthState, pollExternalOauth, resolvedUsername, step]);
+  }, [
+    copy.login.errors.authorizationFailed,
+    copy.login.hints.authorizationCompleted,
+    copy.login.hints.browserAuthorizationOpened,
+    oauthState,
+    pollExternalOauth,
+    resolvedUsername,
+    step,
+  ]);
 
   const handlePrecheck = async () => {
     const username =
@@ -230,7 +237,7 @@ export function LoginPage() {
         ? buildImportCallsign(importPrefix, usernameInput)
         : normalizeUsername(usernameInput);
     if (!username) {
-      setError(mode === 'register_import' ? 'Please enter callsign number.' : 'Please enter username.');
+      setError(mode === 'register_import' ? copy.login.errors.enterCallsignNumber : copy.login.errors.enterUsername);
       return;
     }
 
@@ -244,13 +251,13 @@ export function LoginPage() {
       setEmailVerified(Boolean(result.hasVerifiedEmail || result.pilot?.email_verified_at));
 
       if (result.hasPassword) {
-        setError('This account already has a local password. Please go back and sign in directly.');
+        setError(copy.login.errors.existingPassword);
       } else {
         setStep('external_authorize');
-        setHint('First login requires browser auth, email verification, and password setup.');
+        setHint(copy.login.hints.firstLoginSetup);
       }
     } catch (err) {
-      setError(formatError(err, 'precheck'));
+      setError(formatError(err, copy.login, 'precheck'));
     } finally {
       setSubmitting(false);
     }
@@ -259,15 +266,15 @@ export function LoginPage() {
   const handlePasswordLogin = async () => {
     const email = loginIdentifier.trim().toLowerCase();
     if (!email) {
-      setError('Please enter email.');
+      setError(copy.login.errors.enterEmail);
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setError('Please enter a valid email address.');
+      setError(copy.login.errors.invalidEmail);
       return;
     }
     if (!loginPassword) {
-      setError('Please enter password.');
+      setError(copy.login.errors.enterPassword);
       return;
     }
 
@@ -275,8 +282,9 @@ export function LoginPage() {
     setError(null);
     try {
       await loginWithPassword(email, loginPassword);
+      navigate('/', { replace: true });
     } catch (err) {
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     } finally {
       setSubmitting(false);
     }
@@ -286,23 +294,23 @@ export function LoginPage() {
     const username = normalizeUsername(registerUsername);
     const email = registerEmail.trim();
     if (!username) {
-      setError('Please enter username.');
+      setError(copy.login.errors.enterUsername);
       return;
     }
     if (!email) {
-      setError('Please enter email address.');
+      setError(copy.login.errors.enterEmailAddress);
       return;
     }
     if (!registerEmailVerified) {
-      setError('Please verify email before creating account.');
+      setError(copy.login.errors.verifyEmailBeforeCreate);
       return;
     }
     if (registerPassword.length < 8) {
-      setError('Password must be at least 8 characters.');
+      setError(copy.login.errors.passwordTooShort);
       return;
     }
     if (registerPassword !== registerConfirmPassword) {
-      setError('Passwords do not match.');
+      setError(copy.login.errors.passwordsMismatch);
       return;
     }
 
@@ -310,8 +318,9 @@ export function LoginPage() {
     setError(null);
     try {
       await registerLocal({ username, email, password: registerPassword });
+      navigate('/', { replace: true });
     } catch (err) {
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     } finally {
       setSubmitting(false);
     }
@@ -329,18 +338,18 @@ export function LoginPage() {
       await launchAuthorization(started.authorizeUrl);
     } catch (err) {
       setAuthorizing(false);
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     }
   };
 
   const handleSendEmailCode = async () => {
     if (!bootstrapToken) {
-      setError('Finish browser authorization first.');
+      setError(copy.login.errors.finishBrowserAuthorization);
       return;
     }
 
     if (!emailInput.trim()) {
-      setError('Please enter email address.');
+      setError(copy.login.errors.enterEmailAddress);
       return;
     }
 
@@ -362,11 +371,11 @@ export function LoginPage() {
       }, 20);
       setHint(
         sent.delivered
-          ? 'Verification code sent. Check your inbox and enter the 6-digit code.'
-          : 'Verification code generated. Email provider is not configured, check server logs for test code.',
+          ? copy.login.hints.codeSent
+          : copy.login.hints.codeGenerated,
       );
     } catch (err) {
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     } finally {
       setSendingCode(false);
     }
@@ -374,13 +383,13 @@ export function LoginPage() {
 
   const handleVerifyEmailCode = async (providedCode?: string) => {
     if (!bootstrapToken) {
-      setError('Finish browser authorization first.');
+      setError(copy.login.errors.finishBrowserAuthorization);
       return;
     }
 
     const codeToVerify = (providedCode ?? emailCode).trim();
     if (!/^\d{6}$/.test(codeToVerify)) {
-      setError('Verification code must be 6 digits.');
+      setError(copy.login.errors.codeMustBeSixDigits);
       return;
     }
 
@@ -395,9 +404,9 @@ export function LoginPage() {
       });
       setEmailVerified(true);
       autoVerifyCodeRef.current = codeToVerify;
-      setHint('Email verified. You can now complete password setup.');
+      setHint(copy.login.hints.emailVerifiedPassword);
     } catch (err) {
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     } finally {
       setVerifyingCode(false);
     }
@@ -451,11 +460,11 @@ export function LoginPage() {
     const username = normalizeUsername(registerUsername);
     const email = registerEmail.trim();
     if (!username) {
-      setError('Please enter username.');
+      setError(copy.login.errors.enterUsername);
       return;
     }
     if (!email) {
-      setError('Please enter email address.');
+      setError(copy.login.errors.enterEmailAddress);
       return;
     }
     setSendingRegisterCode(true);
@@ -472,11 +481,11 @@ export function LoginPage() {
       }, 20);
       setHint(
         sent.delivered
-          ? 'Verification code sent. Check your inbox and enter the 6-digit code.'
-          : 'Verification code generated. Email provider is not configured, check server logs for test code.',
+          ? copy.login.hints.codeSent
+          : copy.login.hints.codeGenerated,
       );
     } catch (err) {
-      setError(formatError(err, 'register_direct_email'));
+      setError(formatError(err, copy.login, 'register_direct_email'));
     } finally {
       setSendingRegisterCode(false);
     }
@@ -487,15 +496,15 @@ export function LoginPage() {
     const email = registerEmail.trim();
     const code = (providedCode ?? registerCode).trim();
     if (!username) {
-      setError('Please enter username.');
+      setError(copy.login.errors.enterUsername);
       return;
     }
     if (!email) {
-      setError('Please enter email address.');
+      setError(copy.login.errors.enterEmailAddress);
       return;
     }
     if (!/^\d{6}$/.test(code)) {
-      setError('Verification code must be 6 digits.');
+      setError(copy.login.errors.codeMustBeSixDigits);
       return;
     }
     setVerifyingRegisterCode(true);
@@ -504,9 +513,9 @@ export function LoginPage() {
       await verifyRegisterVerificationCode({ username, email, code });
       setRegisterEmailVerified(true);
       autoVerifyRegisterCodeRef.current = code;
-      setHint('Email verified. You can now complete direct registration.');
+      setHint(copy.login.hints.emailVerifiedRegister);
     } catch (err) {
-      setError(formatError(err, 'register_direct_email'));
+      setError(formatError(err, copy.login, 'register_direct_email'));
     } finally {
       setVerifyingRegisterCode(false);
     }
@@ -580,22 +589,22 @@ export function LoginPage() {
 
   const handleFinalize = async () => {
     if (!bootstrapToken) {
-      setError('Please complete browser authorization first.');
+      setError(copy.login.errors.completeBrowserAuthorization);
       return;
     }
 
     if (!emailVerified) {
-      setError('Please verify email before setting password.');
+      setError(copy.login.errors.verifyEmailBeforePassword);
       return;
     }
 
     if (newPassword.length < 8) {
-      setError('New password must be at least 8 characters.');
+      setError(copy.login.errors.newPasswordTooShort);
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError(copy.login.errors.passwordsMismatch);
       return;
     }
 
@@ -607,27 +616,68 @@ export function LoginPage() {
         bootstrapToken,
         newPassword,
       });
+      navigate('/', { replace: true });
     } catch (err) {
-      setError(formatError(err));
+      setError(formatError(err, copy.login));
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleWindowDrag = async (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    try {
+      await getCurrentWindow().startDragging();
+    } catch {
+      // Browser preview does not expose Tauri's window API.
+    }
+  };
+
+  const handleWindowMinimize = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // Browser preview does not expose Tauri's window API.
+    }
+  };
+
+  const handleWindowClose = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      window.close();
+    }
+  };
+
   return (
-    <div className="flex h-[calc(100vh-40px)] bg-[var(--app-bg)]">
-      <div className="m-auto w-full max-w-[980px] px-6">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_360px]">
-          <section className="rounded-[12px] border border-white/[0.05] bg-[#151515] p-6 shadow-[0_16px_36px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.03)]">
-            <p className="text-[10px] uppercase tracking-[0.26em] text-[#6b7280]">Authentication</p>
-            <h1 className="mt-2 text-[23px] font-medium tracking-[-0.02em] text-[#f3f4f6]">Pilot Login</h1>
-            <p className="mt-2 text-[12px] leading-5 text-[#9ca3af]">{pageHint}</p>
+    <div className="login-page-shell">
+      <div className="login-window-drag-strip" onMouseDown={handleWindowDrag} />
+      <div className="login-window-controls">
+        <button type="button" onClick={handleWindowMinimize} aria-label={copy.titleBar.minimize}>
+          <Minus className="h-4 w-4" />
+        </button>
+        <button type="button" onClick={handleWindowClose} aria-label={copy.titleBar.close}>
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <section className="login-form-column">
+        <div className="login-brand-row" aria-label={copy.common.appName}>
+          <span className="login-brand-mark">{copy.common.appShortName}</span>
+          <span className="login-brand-copy">{copy.common.appName}</span>
+        </div>
+
+        <div className="login-form-frame">
+            <h1 className="login-title">{pageTitle}</h1>
+            <p className="login-caption">{pageCaption}</p>
 
             {mode === 'register_import' && (step === 'external_authorize' || step === 'external_profile') ? (
               <div className="mt-4 rounded-[10px] border border-white/[0.06] bg-[#121212] px-3 py-2.5">
                 <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.12em] text-[#7f8794]">
-                  <span>Initialization Flow</span>
-                  <span>Step {flowStep}/2</span>
+                  <span>{copy.login.initializationFlow}</span>
+                  <span>{format(copy.login.stepCounter, { current: flowStep })}</span>
                 </div>
                 <div className="mt-2 flex items-center gap-2.5">
                   <div
@@ -656,8 +706,8 @@ export function LoginPage() {
                   </div>
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[10px] text-[#8f97a4]">
-                  <span className={flowStep >= 1 ? 'text-[#d4dae5]' : ''}>Browser Authorization</span>
-                  <span className={flowStep >= 2 ? 'text-[#d4dae5]' : ''}>Email & Password</span>
+                  <span className={flowStep >= 1 ? 'text-[#d4dae5]' : ''}>{copy.login.browserAuthorization}</span>
+                  <span className={flowStep >= 2 ? 'text-[#d4dae5]' : ''}>{copy.login.emailAndPassword}</span>
                 </div>
               </div>
             ) : null}
@@ -666,49 +716,52 @@ export function LoginPage() {
               <div key={flowViewKey} className="codex-step-swap space-y-3">
               {mode === 'login' ? (
                 <>
-                  <label className="block">
-                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Email</span>
-                    <div className="flex items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#111111] px-3">
-                      <UserCircle2 className="h-4 w-4 text-[#6b7280]" />
+                  <form
+                    className="login-primary-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void handlePasswordLogin();
+                    }}
+                  >
+                    <label className="login-field">
+                      <span className="sr-only">{copy.login.email}</span>
+                      <UserCircle2 className="h-4 w-4" />
                       <input
                         value={loginIdentifier}
                         onChange={(event) => setLoginIdentifier(event.target.value)}
-                        placeholder="pilot@example.com"
-                        className="h-11 w-full border-0 bg-transparent font-mono text-[14px] tracking-[0.04em] text-[#e5e7eb] outline-none placeholder:text-[#4b5563]"
+                        placeholder={copy.login.emailPlaceholder}
+                        className="login-field-input"
                       />
-                    </div>
-                  </label>
-                  <label className="block">
-                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Password</span>
-                    <div className="flex items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#111111] px-3">
-                      <KeyRound className="h-4 w-4 text-[#6b7280]" />
+                    </label>
+                    <label className="login-field">
+                      <span className="sr-only">{copy.login.password}</span>
+                      <KeyRound className="h-4 w-4" />
                       <input
                         type="password"
                         value={loginPassword}
                         onChange={(event) => setLoginPassword(event.target.value)}
-                        placeholder="Enter password"
-                        className="h-11 w-full border-0 bg-transparent text-[14px] text-[#e5e7eb] outline-none placeholder:text-[#4b5563]"
+                        placeholder={copy.login.passwordPlaceholder}
+                        className="login-field-input"
                       />
-                    </div>
-                  </label>
-                  <button
-                    disabled={submitting}
-                    onClick={handlePasswordLogin}
-                    className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-4 text-[12px] text-[#d1d5db] hover:bg-[#1f1f1f] disabled:cursor-not-allowed disabled:opacity-55"
-                  >
-                    <LogIn className="h-3.5 w-3.5" />
-                    {submitting ? 'Signing in...' : 'Sign In'}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMode('register_choice');
-                      setError(null);
-                    }}
-                    className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.06] px-4 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
-                  >
-                    <UserPlus2 className="h-3.5 w-3.5" />
-                    Register
-                  </button>
+                    </label>
+                    <button type="submit" disabled={submitting} className="login-submit-button">
+                      <LogIn className="h-4 w-4" />
+                      {submitting ? copy.login.actions.signingIn : copy.login.actions.signIn}
+                    </button>
+                  </form>
+
+                  <p className="login-register-copy">
+                    {copy.login.newToApp}{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('register_direct');
+                        setError(null);
+                      }}
+                    >
+                      {copy.login.createAccount}
+                    </button>
+                  </p>
                 </>
               ) : null}
 
@@ -724,15 +777,15 @@ export function LoginPage() {
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="text-[14px] font-medium tracking-[0.01em] text-[#e5e7eb]">Direct Register</p>
+                          <p className="text-[14px] font-medium tracking-[0.01em] text-[#e5e7eb]">{copy.login.directRegister}</p>
                           <p className="mt-1 text-[11px] leading-5 text-[#8f97a4]">
-                            Create a local account with username, email and password.
+                            {copy.login.directRegisterDescription}
                           </p>
                         </div>
                         <UserPlus2 className="mt-0.5 h-4 w-4 shrink-0 text-[#a3adba] transition-colors duration-200 group-hover:text-[#dce2ec]" />
                       </div>
                       <div className="mt-3 text-[10px] uppercase tracking-[0.14em] text-[#6b7280]">
-                        Email verification required
+                        {copy.login.emailVerificationRequired}
                       </div>
                     </button>
                     <button
@@ -740,21 +793,21 @@ export function LoginPage() {
                         setMode('register_import');
                         setStep('username');
                         setError(null);
-                        setHint('Enter your pilot username to begin import.');
+                        setHint(copy.login.hints.beginImport);
                       }}
                       className="group relative overflow-hidden rounded-[12px] border border-white/[0.08] bg-[linear-gradient(160deg,rgba(255,255,255,0.05),rgba(255,255,255,0.015)_52%,rgba(255,255,255,0.01))] p-4 text-left transition-all duration-300 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[1px] hover:border-white/[0.16] hover:bg-[linear-gradient(160deg,rgba(255,255,255,0.085),rgba(255,255,255,0.02)_55%,rgba(255,255,255,0.01))]"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="text-[14px] font-medium tracking-[0.01em] text-[#e5e7eb]">Import From Virtual Airline</p>
+                          <p className="text-[14px] font-medium tracking-[0.01em] text-[#e5e7eb]">{copy.login.importFromVirtualAirline}</p>
                           <p className="mt-1 text-[11px] leading-5 text-[#8f97a4]">
-                            Authorize in browser, then complete email verification and password setup.
+                            {copy.login.importFromVirtualAirlineDescription}
                           </p>
                         </div>
                         <DatabaseZap className="mt-0.5 h-4 w-4 shrink-0 text-[#a3adba] transition-colors duration-200 group-hover:text-[#dce2ec]" />
                       </div>
                       <div className="mt-3 text-[10px] uppercase tracking-[0.14em] text-[#6b7280]">
-                        Recommended for existing VA users
+                        {copy.login.recommendedForExistingVaUsers}
                       </div>
                     </button>
                   </div>
@@ -766,7 +819,7 @@ export function LoginPage() {
                       }}
                       className="h-9 rounded-[9px] border border-white/[0.06] px-3 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
                     >
-                      Back To Login
+                      {copy.login.backToLogin}
                     </button>
                   </div>
                 </>
@@ -774,68 +827,62 @@ export function LoginPage() {
 
               {mode === 'register_direct' ? (
                 <>
-                  <label className="block">
-                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Username</span>
-                    <div className="flex items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#111111] px-3">
-                      <UserCircle2 className="h-4 w-4 text-[#6b7280]" />
-                      <input
-                        value={registerUsername}
-                        onChange={(event) => {
-                          setRegisterUsername(event.target.value);
-                          setRegisterCodeSent(false);
-                          setRegisterEmailVerified(false);
-                          setRegisterCodeDigits(['', '', '', '', '', '']);
-                          autoVerifyRegisterCodeRef.current = '';
-                        }}
-                        placeholder="Username"
-                        className="h-11 w-full border-0 bg-transparent font-mono text-[14px] text-[#e5e7eb] outline-none placeholder:text-[#4b5563]"
-                      />
-                    </div>
+                  <label className="login-field">
+                    <span className="sr-only">{copy.login.username}</span>
+                    <UserCircle2 className="h-4 w-4" />
+                    <input
+                      value={registerUsername}
+                      onChange={(event) => {
+                        setRegisterUsername(event.target.value);
+                        setRegisterCodeSent(false);
+                        setRegisterEmailVerified(false);
+                        setRegisterCodeDigits(['', '', '', '', '', '']);
+                        autoVerifyRegisterCodeRef.current = '';
+                      }}
+                      placeholder={copy.login.usernamePlaceholder}
+                      className="login-field-input"
+                    />
                   </label>
-                  <label className="block">
-                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Email</span>
-                    <div className="flex items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#111111] px-3">
-                      <Mail className="h-4 w-4 text-[#6b7280]" />
-                      <input
-                        value={registerEmail}
-                        onChange={(event) => {
-                          setRegisterEmail(event.target.value);
-                          setRegisterCodeSent(false);
-                          setRegisterEmailVerified(false);
-                          setRegisterCodeDigits(['', '', '', '', '', '']);
-                          autoVerifyRegisterCodeRef.current = '';
-                        }}
-                        placeholder="pilot@example.com"
-                        className="h-11 w-full border-0 bg-transparent text-[14px] text-[#e5e7eb] outline-none placeholder:text-[#4b5563]"
-                      />
-                    </div>
+                  <label className="login-field">
+                    <span className="sr-only">{copy.login.email}</span>
+                    <Mail className="h-4 w-4" />
+                    <input
+                      value={registerEmail}
+                      onChange={(event) => {
+                        setRegisterEmail(event.target.value);
+                        setRegisterCodeSent(false);
+                        setRegisterEmailVerified(false);
+                        setRegisterCodeDigits(['', '', '', '', '', '']);
+                        autoVerifyRegisterCodeRef.current = '';
+                      }}
+                      placeholder={copy.login.emailPlaceholder}
+                      className="login-field-input"
+                    />
                   </label>
-                  <div className="rounded-[10px] border border-white/[0.06] bg-[#0f0f0f] p-3">
-                    <p className="mb-2 text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Email Verification</p>
-                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                      <div className="rounded-[10px] border border-white/[0.08] bg-[#111111] px-3 text-[11px] text-[#8f97a4]">
-                        <div className="flex h-10 items-center">
-                          Verify email before account creation.
-                        </div>
+                  <div className="login-verification-panel">
+                    <p className="login-section-label">{copy.login.emailVerification}</p>
+                    <div className="login-verification-send">
+                      <div className="login-verification-note">
+                        {copy.login.verifyEmailBeforeAccountCreation}
                       </div>
                       <button
                         disabled={sendingRegisterCode || submitting || registerSendCodeCooldown > 0}
                         onClick={handleSendRegisterCode}
-                        className="h-10 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-3 text-[12px] text-[#d1d5db] hover:bg-[#232323] disabled:cursor-not-allowed disabled:opacity-55"
+                        className="login-secondary-button"
                       >
                         {sendingRegisterCode
-                          ? 'Sending...'
+                          ? copy.login.actions.sending
                           : registerSendCodeCooldown > 0
                             ? `${registerSendCodeCooldown}s`
                             : registerCodeSent
-                              ? 'Resend Code'
-                              : 'Send Code'}
+                              ? copy.login.actions.resendCode
+                              : copy.login.actions.sendCode}
                       </button>
                     </div>
 
-                    <div className="mt-3">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">6-digit Code</span>
-                      <div className="flex w-full items-center justify-between gap-3">
+                    <div className="login-code-section">
+                      <span className="login-section-label">{copy.login.digitCode}</span>
+                      <div className="login-code-row">
                         {registerCodeDigits.map((digit, index) => (
                           <input
                             key={`register-code-${index}`}
@@ -848,59 +895,63 @@ export function LoginPage() {
                             onChange={(event) => handleRegisterCodeDigitChange(index, event.target.value)}
                             onKeyDown={(event) => handleRegisterCodeKeyDown(index, event)}
                             onPaste={handleRegisterCodePaste}
-                            className="h-10 w-10 rounded-[9px] border border-white/[0.08] bg-[#111111] text-center font-mono text-[15px] text-[#e5e7eb] outline-none focus:border-white/[0.2]"
+                            className="login-code-input"
                           />
                         ))}
-                        <div className="ml-2 flex h-10 items-center">
+                        <div className="login-code-status">
                           {verifyingRegisterCode ? (
-                            <span className="text-[11px] text-[#8f97a4]">Verifying...</span>
+                            <span>{copy.login.verifying}</span>
                           ) : registerEmailVerified ? (
                             <CheckCircle2 className="h-5 w-5 text-emerald-300" />
                           ) : null}
                         </div>
                       </div>
                       {!registerCodeSent ? (
-                        <p className="mt-1 text-[11px] text-[#6b7280]">Send a code first to start verification.</p>
+                        <p className="login-helper-text">{copy.login.sendCodeFirst}</p>
                       ) : null}
                     </div>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Password</span>
+                  <div className="login-split-fields">
+                    <label className="login-field">
+                      <span className="sr-only">{copy.login.password}</span>
+                      <KeyRound className="h-4 w-4" />
                       <input
                         type="password"
                         value={registerPassword}
                         onChange={(event) => setRegisterPassword(event.target.value)}
-                        className="h-10 w-full rounded-[10px] border border-white/[0.08] bg-[#111111] px-3 text-[13px] text-[#e5e7eb] outline-none"
+                        placeholder={copy.login.password}
+                        className="login-field-input"
                       />
                     </label>
-                    <label className="block">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Confirm</span>
+                    <label className="login-field">
+                      <span className="sr-only">{copy.login.confirmPassword}</span>
+                      <ShieldCheck className="h-4 w-4" />
                       <input
                         type="password"
                         value={registerConfirmPassword}
                         onChange={(event) => setRegisterConfirmPassword(event.target.value)}
-                        className="h-10 w-full rounded-[10px] border border-white/[0.08] bg-[#111111] px-3 text-[13px] text-[#e5e7eb] outline-none"
+                        placeholder={copy.login.confirmPassword}
+                        className="login-field-input"
                       />
                     </label>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="login-action-row">
                     <button
                       disabled={submitting || !registerEmailVerified}
                       onClick={handleDirectRegister}
-                      className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-4 text-[12px] text-[#d1d5db] hover:bg-[#1f1f1f] disabled:cursor-not-allowed disabled:opacity-55"
+                      className="login-submit-button"
                     >
-                      <UserPlus2 className="h-3.5 w-3.5" />
-                      {submitting ? 'Registering...' : 'Create Account'}
+                      <UserPlus2 className="h-4 w-4" />
+                      {submitting ? copy.login.actions.registering : copy.login.actions.createAccount}
                     </button>
                     <button
                       onClick={() => {
-                        setMode('register_choice');
+                        setMode('login');
                         setError(null);
                       }}
-                      className="h-10 rounded-[10px] border border-white/[0.06] px-3 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
+                      className="login-outline-button"
                     >
-                      Back
+                      {copy.common.actions.back}
                     </button>
                   </div>
                 </>
@@ -909,10 +960,10 @@ export function LoginPage() {
               {mode === 'register_import' && step === 'username' ? (
                 <>
                   <label className="block">
-                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Callsign</span>
+                    <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.callsign}</span>
                     <div className="grid grid-cols-[112px_minmax(0,1fr)] gap-2">
                       <div className="rounded-[10px] border border-white/[0.08] bg-[#111111] px-3 py-2">
-                        <span className="block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Prefix</span>
+                        <span className="block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.prefix}</span>
                         <span className="mt-1 block font-mono text-[14px] uppercase tracking-[0.08em] text-[#e5e7eb]">
                           {importPrefix}
                         </span>
@@ -929,7 +980,9 @@ export function LoginPage() {
                     </div>
                   </label>
                   <div className="rounded-[10px] border border-white/[0.06] bg-[#0f0f0f] px-3 py-2 text-[11px] text-[#9ca3af]">
-                    Callsign: <span className="font-mono text-[#e5e7eb]">{buildImportCallsign(importPrefix, usernameInput) || '--'}</span>
+                    {format(copy.login.callsignLine, {
+                      callsign: buildImportCallsign(importPrefix, usernameInput) || copy.common.unavailable,
+                    })}
                   </div>
                   <button
                     disabled={submitting}
@@ -937,7 +990,7 @@ export function LoginPage() {
                     className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-4 text-[12px] text-[#d1d5db] hover:bg-[#1f1f1f] disabled:cursor-not-allowed disabled:opacity-55"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
-                    {submitting ? 'Checking...' : 'Continue'}
+                    {submitting ? copy.common.checking : copy.login.actions.continue}
                   </button>
                   <button
                     onClick={() => {
@@ -946,7 +999,7 @@ export function LoginPage() {
                     }}
                     className="h-10 rounded-[10px] border border-white/[0.06] px-3 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
                   >
-                    Back
+                    {copy.common.actions.back}
                   </button>
                 </>
               ) : null}
@@ -955,10 +1008,10 @@ export function LoginPage() {
                 <div className="rounded-[12px] border border-white/[0.06] bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.06),transparent_42%),#111111] p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Step 1</div>
-                      <div className="mt-1 text-[16px] font-medium text-[#e5e7eb]">Browser Authorization</div>
+                      <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.stepOne}</div>
+                      <div className="mt-1 text-[16px] font-medium text-[#e5e7eb]">{copy.login.browserAuthorization}</div>
                       <div className="mt-1 text-[12px] leading-5 text-[#8f97a4]">
-                        Authenticate with your browser and return to continue account initialization.
+                        {copy.login.authorizeDescription}
                       </div>
                     </div>
                     <div className="rounded-[10px] border border-white/[0.07] bg-[#181818] p-2">
@@ -967,7 +1020,7 @@ export function LoginPage() {
                   </div>
 
                   <div className="mt-4 rounded-[10px] border border-white/[0.06] bg-[#0f0f0f] px-3 py-2 text-[11px] text-[#9ca3af]">
-                    Username: <span className="font-mono text-[#e5e7eb]">{resolvedUsername}</span>
+                    {format(copy.login.usernameLine, { username: resolvedUsername })}
                     {pilotName ? <span className="ml-2 text-[#6b7280]">({pilotName})</span> : null}
                   </div>
 
@@ -978,10 +1031,10 @@ export function LoginPage() {
                       className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.1] bg-[#1b1b1b] px-4 text-[12px] text-[#d9dde5] hover:bg-[#232323] disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      {authorizing ? 'Waiting authorization...' : 'Open Browser Authorization'}
+                      {authorizing ? copy.login.waitingAuthorization : copy.login.openBrowserAuthorization}
                     </button>
                     <span className="text-[11px] text-[#6b7280]">
-                      {bootstrapToken ? 'Authorized, moving to step 2...' : 'Client will continue automatically after auth'}
+                      {bootstrapToken ? copy.login.authorizationDone : copy.login.authorizationPending}
                     </span>
                   </div>
 
@@ -1000,7 +1053,7 @@ export function LoginPage() {
                       }}
                       className="h-10 rounded-[10px] border border-white/[0.06] px-3 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
                     >
-                      Back
+                      {copy.common.actions.back}
                     </button>
                   </div>
                 </div>
@@ -1009,21 +1062,21 @@ export function LoginPage() {
               {mode === 'register_import' && step === 'external_profile' ? (
                 <div className="space-y-3 rounded-[12px] border border-white/[0.06] bg-[#111111] p-4">
                   <div>
-                    <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Step 2</div>
-                    <div className="mt-1 text-[16px] font-medium text-[#e5e7eb]">Verify Email & Set Password</div>
+                    <div className="text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.stepTwo}</div>
+                    <div className="mt-1 text-[16px] font-medium text-[#e5e7eb]">{copy.login.verifyEmailAndSetPassword}</div>
                   </div>
 
                   <div className="rounded-[10px] border border-white/[0.06] bg-[#0f0f0f] p-3">
-                    <p className="mb-2 text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Email Verification</p>
+                    <p className="mb-2 text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.emailVerification}</p>
                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                       <label className="block">
-                        <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Email</span>
+                        <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.email}</span>
                         <div className="flex items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#111111] px-3">
                           <Mail className="h-4 w-4 text-[#6b7280]" />
                           <input
                             value={emailInput}
                             onChange={(event) => setEmailInput(event.target.value)}
-                            placeholder="pilot@example.com"
+                            placeholder={copy.login.emailPlaceholder}
                             className="h-10 w-full border-0 bg-transparent text-[13px] text-[#e5e7eb] outline-none placeholder:text-[#4b5563]"
                           />
                         </div>
@@ -1034,17 +1087,17 @@ export function LoginPage() {
                         className="mt-[22px] h-10 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-3 text-[12px] text-[#d1d5db] hover:bg-[#232323] disabled:cursor-not-allowed disabled:opacity-55"
                       >
                         {sendingCode
-                          ? 'Sending...'
+                          ? copy.login.actions.sending
                           : importSendCodeCooldown > 0
                             ? `${importSendCodeCooldown}s`
                             : emailCodeSent
-                              ? 'Resend Code'
-                              : 'Send Code'}
+                              ? copy.login.actions.resendCode
+                              : copy.login.actions.sendCode}
                       </button>
                     </div>
 
                     <div className="mt-3">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">6-digit Code</span>
+                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.digitCode}</span>
                       <div className="flex w-full items-center justify-between gap-3">
                         {emailCodeDigits.map((digit, index) => (
                           <input
@@ -1063,21 +1116,21 @@ export function LoginPage() {
                         ))}
                         <div className="ml-2 flex h-10 items-center">
                           {verifyingCode ? (
-                            <span className="text-[11px] text-[#8f97a4]">Verifying...</span>
+                            <span className="text-[11px] text-[#8f97a4]">{copy.login.verifying}</span>
                           ) : emailVerified ? (
                             <CheckCircle2 className="h-5 w-5 text-emerald-300" />
                           ) : null}
                         </div>
                       </div>
                       {!emailCodeSent ? (
-                        <p className="mt-1 text-[11px] text-[#6b7280]">Send a code first to start verification.</p>
+                        <p className="mt-1 text-[11px] text-[#6b7280]">{copy.login.sendCodeFirst}</p>
                       ) : null}
                     </div>
                   </div>
 
                   <div className="grid gap-2 sm:grid-cols-2">
                     <label className="block">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">New Password</span>
+                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.newPassword}</span>
                       <input
                         type="password"
                         value={newPassword}
@@ -1086,7 +1139,7 @@ export function LoginPage() {
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">Confirm</span>
+                      <span className="mb-2 block text-[10px] uppercase tracking-[0.2em] text-[#6b7280]">{copy.login.confirmPassword}</span>
                       <input
                         type="password"
                         value={confirmPassword}
@@ -1103,7 +1156,7 @@ export function LoginPage() {
                       className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-white/[0.08] bg-[#1b1b1b] px-4 text-[12px] text-[#d1d5db] hover:bg-[#232323] disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      {submitting ? 'Initializing...' : 'Finish Initialization'}
+                      {submitting ? copy.login.initializing : copy.login.finishInitialization}
                     </button>
                     <button
                       onClick={() => {
@@ -1117,7 +1170,7 @@ export function LoginPage() {
                       }}
                       className="h-10 rounded-[10px] border border-white/[0.06] px-3 text-[12px] text-[#9ca3af] hover:bg-white/[0.03]"
                     >
-                      Back
+                      {copy.common.actions.back}
                     </button>
                   </div>
                 </div>
@@ -1132,29 +1185,13 @@ export function LoginPage() {
                 </div>
               ) : null}
             </div>
-          </section>
-
-          <aside className="rounded-[12px] border border-white/[0.05] bg-[#131313] p-5 shadow-[0_14px_30px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.03)]">
-            <p className="text-[10px] uppercase tracking-[0.24em] text-[#6b7280]">Migration</p>
-            <div className="mt-2 text-[12px] text-[#9ca3af]">
-              <div className="text-[#d1d5db]">First Login Flow</div>
-              <div className="mt-1 text-[11px] text-[#6b7280]">
-                Two-step onboarding with browser authorization and secure account setup.
-              </div>
-            </div>
-
-            <div className="mt-5 rounded-[10px] border border-white/[0.06] bg-[#101010] p-3 text-[11px] leading-6 text-[#8b93a1]">
-              1. Enter username and run precheck.
-              <br />
-              2. Step 1: Complete browser authorization.
-              <br />
-              3. Step 2: Verify email code.
-              <br />
-              4. Set password and finish initialization.
-            </div>
-          </aside>
         </div>
-      </div>
+      </section>
+
+      <aside className="login-visual-column" aria-hidden="true">
+        <img className="login-visual-image" src="/profile-background.png" alt="" />
+        <div className="login-visual-shade" />
+      </aside>
     </div>
   );
 }

@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Windy Key Smoke Test</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        font-family: "Inter", "Segoe UI", sans-serif;
+        background: #0c0c0c;
+        color: #e5e7eb;
+      }
+      .wrap {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 16px;
+      }
+      .panel {
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: #161616;
+        border-radius: 10px;
+        padding: 12px;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      input,
+      button,
+      select {
+        height: 34px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #1b1b1b;
+        color: #e5e7eb;
+        padding: 0 10px;
+        font-size: 13px;
+      }
+      input {
+        min-width: 320px;
+        flex: 1 1 420px;
+      }
+      button {
+        cursor: pointer;
+      }
+      #windy {
+        margin-top: 12px;
+        height: 560px;
+        border-radius: 10px;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      pre {
+        margin: 12px 0 0;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #101010;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 10px;
+      }
+      .muted {
+        margin-top: 10px;
+        font-size: 12px;
+        color: #9ca3af;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="panel">
+        <div class="row">
+          <input id="keyInput" placeholder="粘贴 Windy Map Forecast API Key" />
+          <select id="levelSelect">
+            <option value="surface">surface</option>
+            <option value="950h">950h</option>
+            <option value="850h">850h</option>
+            <option value="700h">700h</option>
+            <option value="500h">500h</option>
+            <option value="300h" selected>300h</option>
+            <option value="250h">250h</option>
+            <option value="200h">200h</option>
+          </select>
+          <button id="runBtn">运行检查</button>
+        </div>
+        <div class="muted">
+          这个页面只做三件事：初始化 Windy、读取 <code>availLevels</code>、切换到 <code>overlay=wind</code>。如果
+          <code>availLevels</code> 为空，通常是 key 权限问题。
+        </div>
+      </div>
+      <div id="windy"></div>
+      <pre id="log"></pre>
+    </div>
+
+    <script>
+      const logEl = document.getElementById("log");
+      const keyInput = document.getElementById("keyInput");
+      const runBtn = document.getElementById("runBtn");
+      const levelSelect = document.getElementById("levelSelect");
+
+      function log(data) {
+        const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+        logEl.textContent = `[${new Date().toLocaleTimeString()}] ${text}\n` + logEl.textContent;
+      }
+
+      function keyInfo(key) {
+        const trimmed = (key || "").trim();
+        return { keyPrefix: trimmed.slice(0, 6) || "-", keyLen: trimmed.length };
+      }
+
+      function loadScript(src, attrs = {}) {
+        return new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = src + (src.includes("?") ? "&" : "?") + "t=" + Date.now();
+          script.async = true;
+          script.defer = true;
+          Object.entries(attrs).forEach(([k, v]) => script.setAttribute(k, v));
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error(`load failed: ${src}`));
+          document.head.appendChild(script);
+        });
+      }
+
+      async function ensureDeps() {
+        if (!window.L || !window.L.version || !window.L.version.startsWith("1.4.")) {
+          await loadScript("https://unpkg.com/leaflet@1.4.0/dist/leaflet.js", {
+            "data-windy-leaflet": "1.4.0",
+          });
+        }
+        if (typeof window.windyInit !== "function") {
+          await loadScript("https://api.windy.com/assets/map-forecast/libBoot.js", {
+            "data-windy-lib": "map-forecast",
+          });
+        }
+        if (typeof window.windyInit !== "function") {
+          throw new Error("windyInit unavailable after script load");
+        }
+      }
+
+      async function run() {
+        const key = keyInput.value.trim();
+        if (!key) {
+          log("请先输入 Key");
+          return;
+        }
+
+        document.getElementById("windy").innerHTML = "";
+        log({
+          phase: "start",
+          origin: window.location.origin,
+          href: window.location.href,
+          ...keyInfo(key),
+          requestedLevel: levelSelect.value,
+        });
+
+        try {
+          await ensureDeps();
+          log({ phase: "deps_ready", leafletVersion: window.L?.version, windyInit: typeof window.windyInit });
+        } catch (err) {
+          log({ phase: "deps_failed", error: String(err) });
+          return;
+        }
+
+        let callbackReturned = false;
+        const timeoutId = window.setTimeout(() => {
+          if (!callbackReturned) {
+            log({ phase: "timeout", error: "windyInit callback not returned in 20s" });
+          }
+        }, 20000);
+
+        try {
+          window.windyInit(
+            {
+              key,
+              lat: 35.0,
+              lon: 105.0,
+              zoom: 4,
+              verbose: true,
+            },
+            (windyAPI) => {
+              callbackReturned = true;
+              window.clearTimeout(timeoutId);
+
+              const store = windyAPI.store;
+              const availLevels = store?.getAllowed?.("availLevels") || [];
+              const availOverlays = store?.getAllowed?.("availOverlays") || [];
+              const selectedLevel = levelSelect.value;
+              const effectiveLevel = Array.isArray(availLevels) && availLevels.includes(selectedLevel)
+                ? selectedLevel
+                : Array.isArray(availLevels) && availLevels.length > 0
+                ? availLevels[0]
+                : "surface";
+
+              store?.set("overlay", "wind", { forceChange: true });
+              store?.set("level", effectiveLevel, { forceChange: true });
+              store?.set("particlesAnim", "on", { forceChange: true });
+
+              log({
+                phase: "callback_ready",
+                availLevels,
+                availOverlays,
+                effectiveLevel,
+                note: Array.isArray(availLevels) && availLevels.length === 0 ? "availLevels empty -> key/plan likely restricted" : "ok",
+              });
+
+              windyAPI.broadcast?.once?.("redrawFinished", () => {
+                log({ phase: "redraw_finished" });
+              });
+            }
+          );
+          log({ phase: "windy_init_called" });
+        } catch (err) {
+          window.clearTimeout(timeoutId);
+          log({ phase: "init_error", error: String(err) });
+        }
+      }
+
+      runBtn.addEventListener("click", run);
+    </script>
+  </body>
+</html>

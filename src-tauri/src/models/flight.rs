@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{flight_event::FlightEvent, flight_phase::FlightPhase, position_report::PositionReport};
+use super::{
+    flight_event::FlightEvent, flight_phase::FlightPhase, position_report::PositionReport,
+};
 
 /// Static metadata about the sim environment, captured once at flight start.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -41,6 +43,8 @@ pub struct Flight {
 
     /// Sim environment captured at flight start.
     pub environment: SimEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitoring_evidence: Option<MonitoringEvidence>,
 
     // Times
     pub scheduled_off: DateTime<Utc>,
@@ -92,6 +96,7 @@ impl Flight {
             aircraft_icao,
             network,
             environment: SimEnvironment::default(),
+            monitoring_evidence: None,
             scheduled_off,
             actual_off: None,
             actual_on: None,
@@ -107,5 +112,32 @@ impl Flight {
             position_reports: Vec::new(),
             events: Vec::new(),
         }
+    }
+}
+
+/// Bounded cumulative evidence; recovery must not erase earlier missing coverage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitoringEvidence {
+    pub source: String,
+    pub first_observed_at: DateTime<Utc>,
+    pub last_observed_at: DateTime<Utc>,
+    pub observed_frames: u64,
+    pub usable_frames: u64,
+    pub suspended_frames: u64,
+    pub discontinuities: u64,
+    /// Transport closures observed without requiring a subsequent telemetry frame.
+    #[serde(default)]
+    pub connection_interruptions: u64,
+    pub complete_event_coverage: bool,
+    pub partial_events: Vec<super::flight_event::EventKind>,
+    pub unavailable_events: Vec<super::flight_event::EventKind>,
+}
+
+impl MonitoringEvidence {
+    pub fn new(source: &str, now: DateTime<Utc>) -> Self {
+        Self { source: source.into(), first_observed_at: now, last_observed_at: now,
+            observed_frames: 0, usable_frames: 0, suspended_frames: 0, discontinuities: 0,
+            connection_interruptions: 0,
+            complete_event_coverage: true, partial_events: Vec::new(), unavailable_events: Vec::new() }
     }
 }

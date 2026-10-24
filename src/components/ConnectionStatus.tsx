@@ -1,7 +1,17 @@
-import { useSimConnectStore } from '@/stores/simconnect';
+import { useSimulatorStore } from '@/stores/simulator';
+import { useI18n } from '@/i18n';
 
 export function ConnectionStatus() {
-  const { status, connect, disconnect } = useSimConnectStore();
+  const { copy } = useI18n();
+  const { status, connect, disconnect } = useSimulatorStore();
+  const statusLabel =
+    status === 'connected'
+      ? copy.simulator.connected
+      : status === 'connecting'
+        ? copy.simulator.connecting
+        : status === 'error'
+          ? copy.simulator.error
+          : copy.simulator.disconnected;
 
   return (
     <div className="flex items-center gap-4">
@@ -12,7 +22,7 @@ export function ConnectionStatus() {
           status === 'error' ? 'bg-red-500' :
           'bg-slate-500'
         }`} />
-        <span className="text-sm capitalize">{status}</span>
+        <span className="text-sm capitalize">{statusLabel}</span>
       </div>
 
       {status === 'disconnected' || status === 'error' ? (
@@ -20,14 +30,14 @@ export function ConnectionStatus() {
           onClick={connect}
           className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded text-sm transition-colors"
         >
-          Connect to MSFS
+          {copy.simulator.connectToSimulator}
         </button>
       ) : (
         <button
           onClick={disconnect}
           className="px-4 py-2 bg-red-600 hover:bg-red-700 rounded text-sm transition-colors"
         >
-          Disconnect
+          {copy.simulator.disconnect}
         </button>
       )}
     </div>

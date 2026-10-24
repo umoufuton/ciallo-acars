@@ -1,0 +1,15 @@
+[package]
+name = "ciallo-xplane-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ciallo_xplane_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ciallo-simulator-protocol = { path = "../crates/simulator-protocol" }
+
+[profile.release]
+panic = "unwind"

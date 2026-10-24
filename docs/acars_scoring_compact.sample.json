@@ -1,0 +1,347 @@
+{
+  "flight": {},
+  "violations": [
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:01:42",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:01:45",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:01:50",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:03:04",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:03:07",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:04:21",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:04:35",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:04:38",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:04:53",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:12",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:15",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:20",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:27",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:30",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:47",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:55",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:05:59",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:06:04",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:07:26",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:07:30",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:08:37",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:08:44",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:08:47",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:10:35",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:11:06",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:11:09",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:12:29",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:12:44",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:12:47",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:13:53",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:14:10",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:14:13",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:16:50",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:16:57",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:17:00",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:17:28",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:17:47",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:17:50",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:04",
+      "p": {
+        "rate": 8
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:08",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:25",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:26",
+      "p": {
+        "rate": 1
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:31",
+      "p": {
+        "rate": 2
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:34",
+      "p": {
+        "rate": 4
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:37",
+      "p": {
+        "rate": 8
+      }
+    },
+    {
+      "k": "SIM_RATE_CHANGE",
+      "t": "12:18:51",
+      "p": {
+        "rate": 1
+      }
+    }
+  ],
+  "normal": {
+    "touchdown": {
+      "t": "12:42:47",
+      "vs": -167.7,
+      "obs_vs": -149.6,
+      "g": 1.03,
+      "ias": 129.5,
+      "gs": 129.3,
+      "pitch": -5.1,
+      "bank": 0.6,
+      "flaps": 7,
+      "gear": true,
+      "sim_rate": 1
+    }
+  },
+  "meta": {
+    "source_events": 103,
+    "kept_events": 46,
+    "dropped_events": 57
+  }
+}

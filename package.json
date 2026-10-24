@@ -1,16 +1,22 @@
 {
   "name": "ciallo-acars",
   "private": true,
-  "version": "0.2.7",
+  "version": "0.5.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "updates:manifest": "node scripts/generate-updater-manifest.mjs"
+    "updates:manifest": "node scripts/generate-updater-manifest.mjs",
+    "tiles:test": "node scripts/test-tile-service.mjs"
   },
   "dependencies": {
+    "@deck.gl/core": "^9.3.3",
+    "@deck.gl/layers": "^9.3.3",
+    "@deck.gl/mapbox": "^9.3.3",
+    "@maptiler/sdk": "^3.5.0",
+    "@maptiler/weather": "^3.1.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2.3.1",

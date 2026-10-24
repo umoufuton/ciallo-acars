@@ -1,0 +1,25 @@
+export type SimbriefImportData = {
+  generatedAtMs: number;
+  ofpHtml: string;
+  ofpText: string;
+  departureIcao: string;
+  arrivalIcao: string;
+  departureRunway: string;
+  arrivalRunway: string;
+  aircraftType: string;
+  registration: string;
+  route: string;
+  flightLevel: string;
+  costIndex: string;
+  flightNumber: string;
+  callsign: string;
+  operator: string;
+  estimatedTime: string;
+  plannedDepartureTime: string;
+  plannedArrivalTime: string;
+  passengers: number;
+  cargoKg: number;
+  fuelKg: number;
+  zfwKg: number;
+  towKg: number;
+};

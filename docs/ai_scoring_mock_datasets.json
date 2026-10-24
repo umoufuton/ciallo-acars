@@ -1,0 +1,1389 @@
+{
+  "schema_version": "1.0",
+  "source_template": "F:/acars_logs_only.json",
+  "description": "Mock ACARS log-only datasets for evaluating LLM flight quality scoring. Each case contains compact ACARS events and an expected score.",
+  "cases": [
+    {
+      "case_id": "clean_full_flight_100",
+      "title": "Clean flight with normal operations",
+      "expected_score": 100,
+      "expected_grade": "excellent",
+      "expected_raw_deduction": 0,
+      "expected_final_deduction": 0,
+      "coverage_events": [
+        "PLANNED_CRUISE_ALTITUDE_CHANGED",
+        "BEACON_ON",
+        "ENGINE_START",
+        "STROBE_ON",
+        "LANDING_LIGHTS_ON",
+        "PHASE_CHANGE",
+        "LIFTOFF",
+        "GEAR_UP",
+        "FLAPS_CHANGED",
+        "FINAL_APPROACH",
+        "GEAR_DOWN",
+        "SPOILERS_ARMED",
+        "TOUCHDOWN",
+        "REVERSE_DEPLOYED",
+        "REVERSE_STOWED",
+        "LANDED",
+        "ENGINE_SHUTDOWN",
+        "BEACON_OFF"
+      ],
+      "expected_deductions": [],
+      "scoring_notes": [
+        "No violation events are present.",
+        "Touchdown vertical speed is in the excellent range."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PLANNED_CRUISE_ALTITUDE_CHANGED",
+            "timestamp": "2026-05-12T01:00:00Z",
+            "description": "Planned cruise altitude updated from FL350 to FL330.",
+            "payload": {
+              "type": "PLANNED_CRUISE_ALTITUDE_CHANGED",
+              "previous_planned_cruise_altitude": 35000,
+              "planned_cruise_altitude": 33000
+            }
+          },
+          {
+            "kind": "BEACON_ON",
+            "timestamp": "2026-05-12T01:02:00Z",
+            "description": "Beacon light turned on.",
+            "payload": {
+              "type": "BEACON_ON"
+            }
+          },
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T01:03:00Z",
+            "description": "Aircraft began pushback from stand.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "PREFLIGHT",
+              "to": "PUSHING_BACK"
+            }
+          },
+          {
+            "kind": "ENGINE_START",
+            "timestamp": "2026-05-12T01:04:10Z",
+            "description": "Engine 2 started (N1 11%).",
+            "payload": {
+              "type": "ENGINE_START",
+              "engine_index": 2,
+              "n1_percent": 11.2
+            }
+          },
+          {
+            "kind": "ENGINE_START",
+            "timestamp": "2026-05-12T01:05:10Z",
+            "description": "Engine 1 started (N1 11%).",
+            "payload": {
+              "type": "ENGINE_START",
+              "engine_index": 1,
+              "n1_percent": 11.1
+            }
+          },
+          {
+            "kind": "STROBE_ON",
+            "timestamp": "2026-05-12T01:08:00Z",
+            "description": "Strobe lights turned on.",
+            "payload": {
+              "type": "STROBE_ON"
+            }
+          },
+          {
+            "kind": "LANDING_LIGHTS_ON",
+            "timestamp": "2026-05-12T01:08:20Z",
+            "description": "Landing lights turned on.",
+            "payload": {
+              "type": "LANDING_LIGHTS_ON"
+            }
+          },
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T01:12:00Z",
+            "description": "Takeoff roll commenced.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "TAXIING_OUT",
+              "to": "TAKING_OFF"
+            }
+          },
+          {
+            "kind": "LIFTOFF",
+            "timestamp": "2026-05-12T01:12:35Z",
+            "description": "Liftoff: IAS 148 kts, GS 153 kts, ALT 124 ft, RA 18 ft, VS +850 fpm, flaps 1, gear down.",
+            "payload": {
+              "type": "LIFTOFF",
+              "indicated_airspeed_kts": 148,
+              "ground_speed_kts": 153,
+              "altitude_ft": 124,
+              "radio_altitude_ft": 18,
+              "vertical_speed_fpm": 850,
+              "pitch_degrees": 8.4,
+              "bank_degrees": 0.8,
+              "heading_degrees": 183,
+              "flaps_index": 1,
+              "gear_down": true,
+              "on_any_runway": true,
+              "surface_type": 0,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "GEAR_UP",
+            "timestamp": "2026-05-12T01:12:45Z",
+            "description": "Landing gear selected up: IAS 162 kts, GS 166 kts, ALT 410 ft, RA 310 ft.",
+            "payload": {
+              "type": "GEAR_UP",
+              "indicated_airspeed_kts": 162,
+              "ground_speed_kts": 166,
+              "altitude_ft": 410,
+              "radio_altitude_ft": 310
+            }
+          },
+          {
+            "kind": "FLAPS_CHANGED",
+            "timestamp": "2026-05-12T01:15:30Z",
+            "description": "Flaps changed from 1 to 0: IAS 205 kts, GS 215 kts, ALT 4500 ft, RA 4300 ft.",
+            "payload": {
+              "type": "FLAPS_CHANGED",
+              "flaps_index": 0,
+              "indicated_airspeed_kts": 205,
+              "ground_speed_kts": 215,
+              "altitude_ft": 4500,
+              "radio_altitude_ft": 4300
+            }
+          },
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T02:05:00Z",
+            "description": "Aircraft departed cruise altitude; descending.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "CRUISING",
+              "to": "DESCENDING"
+            }
+          },
+          {
+            "kind": "FINAL_APPROACH",
+            "timestamp": "2026-05-12T02:32:10Z",
+            "description": "1000 ft: 142 kts GS, -720 fpm, pitch 3.5°, bank 2.0°, flaps 3, gear down.",
+            "payload": {
+              "type": "FINAL_APPROACH",
+              "radio_altitude_ft": 1000,
+              "ground_speed_kts": 142,
+              "vertical_speed_fpm": -720,
+              "pitch_degrees": 3.5,
+              "bank_degrees": 2.0,
+              "flaps_index": 3,
+              "gear_down": true
+            }
+          },
+          {
+            "kind": "GEAR_DOWN",
+            "timestamp": "2026-05-12T02:29:10Z",
+            "description": "Landing gear selected down: IAS 178 kts, GS 180 kts, ALT 2500 ft, RA 2400 ft.",
+            "payload": {
+              "type": "GEAR_DOWN",
+              "indicated_airspeed_kts": 178,
+              "ground_speed_kts": 180,
+              "altitude_ft": 2500,
+              "radio_altitude_ft": 2400
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T02:34:00Z",
+            "description": "Touchdown: -220 fpm, 1.18 G, pitch 4.1°, flaps 3, 126 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -220,
+              "observed_vertical_speed_fpm": -235,
+              "g_force": 1.18,
+              "pitch_degrees": 4.1,
+              "bank_degrees": 0.7,
+              "flaps_index": 3,
+              "ground_speed_kts": 126,
+              "indicated_airspeed_kts": 131,
+              "altitude_ft": 120,
+              "radio_altitude_ft": 0,
+              "heading_degrees": 183,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_type": 0,
+              "surface_info_valid": true,
+              "landing_rate_estimate": {
+                "vertical_speed_fpm": -220,
+                "observed_vertical_speed_fpm": -235,
+                "source": "pre_touchdown_median",
+                "sample_count": 7
+              }
+            }
+          },
+          {
+            "kind": "REVERSE_DEPLOYED",
+            "timestamp": "2026-05-12T02:34:04Z",
+            "description": "Reverse thrust deployed: max 68%, GS 113 kts, RA 0 ft.",
+            "payload": {
+              "type": "REVERSE_DEPLOYED",
+              "max_reverse_percent": 68,
+              "ground_speed_kts": 113,
+              "radio_altitude_ft": 0
+            }
+          },
+          {
+            "kind": "REVERSE_STOWED",
+            "timestamp": "2026-05-12T02:34:31Z",
+            "description": "Reverse thrust stowed: max 0%, GS 42 kts, RA 0 ft.",
+            "payload": {
+              "type": "REVERSE_STOWED",
+              "max_reverse_percent": 0,
+              "ground_speed_kts": 42,
+              "radio_altitude_ft": 0
+            }
+          },
+          {
+            "kind": "LANDED",
+            "timestamp": "2026-05-12T02:35:00Z",
+            "description": "Landed. Fuel remaining: 5200 lbs. Landing roll: 1510 m.",
+            "payload": {
+              "type": "LANDED",
+              "fuel_remaining_lbs": 5200,
+              "landing_distance_m": 1510
+            }
+          },
+          {
+            "kind": "ENGINE_SHUTDOWN",
+            "timestamp": "2026-05-12T02:42:00Z",
+            "description": "Engine 1 shut down.",
+            "payload": {
+              "type": "ENGINE_SHUTDOWN",
+              "engine_index": 1
+            }
+          },
+          {
+            "kind": "ENGINE_SHUTDOWN",
+            "timestamp": "2026-05-12T02:42:20Z",
+            "description": "Engine 2 shut down.",
+            "payload": {
+              "type": "ENGINE_SHUTDOWN",
+              "engine_index": 2
+            }
+          },
+          {
+            "kind": "BEACON_OFF",
+            "timestamp": "2026-05-12T02:42:30Z",
+            "description": "Beacon light turned off.",
+            "payload": {
+              "type": "BEACON_OFF"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "takeoff_ground_violations_60",
+      "title": "Taxi overspeed, takeoff outside runway, and takeoff recontact",
+      "expected_score": 60,
+      "expected_grade": "poor",
+      "expected_raw_deduction": 45,
+      "expected_final_deduction": 40,
+      "expected_group_caps_applied": [
+        {
+          "group": "ground_takeoff",
+          "raw": 45,
+          "capped": 40
+        }
+      ],
+      "coverage_events": [
+        "TAXI_OVERSPEED",
+        "TAKEOFF_OUTSIDE_RUNWAY",
+        "TAKEOFF_RECONTACT"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.1",
+          "event_kind": "TAXI_OVERSPEED",
+          "points": 5,
+          "reason": "Taxi ground speed was 42 kt, a moderate taxi overspeed."
+        },
+        {
+          "rule_section": "4.1",
+          "event_kind": "TAKEOFF_OUTSIDE_RUNWAY",
+          "points": 30,
+          "reason": "Surface information was valid and takeoff roll occurred outside runway."
+        },
+        {
+          "rule_section": "4.1",
+          "event_kind": "TAKEOFF_RECONTACT",
+          "points": 10,
+          "reason": "Aircraft recontacted the ground shortly after liftoff with negative vertical speed."
+        }
+      ],
+      "scoring_notes": [
+        "Ground/takeoff raw deduction is 45 but group cap limits it to 40."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T03:00:00Z",
+            "description": "Engines running; taxiing out to runway.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "PUSHING_BACK",
+              "to": "TAXIING_OUT"
+            }
+          },
+          {
+            "kind": "TAXI_OVERSPEED",
+            "timestamp": "2026-05-12T03:04:20Z",
+            "description": "Taxi overspeed: GS 42 kts in TaxiingOut.",
+            "payload": {
+              "type": "TAXI_OVERSPEED",
+              "ground_speed_kts": 42,
+              "phase": "TAXIING_OUT",
+              "on_any_runway": false,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T03:07:00Z",
+            "description": "Takeoff roll commenced.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "TAXIING_OUT",
+              "to": "TAKING_OFF"
+            }
+          },
+          {
+            "kind": "TAKEOFF_OUTSIDE_RUNWAY",
+            "timestamp": "2026-05-12T03:07:05Z",
+            "description": "Takeoff roll outside runway: GS 61 kts, surface 1.",
+            "payload": {
+              "type": "TAKEOFF_OUTSIDE_RUNWAY",
+              "latitude": 40.0801,
+              "longitude": 116.5901,
+              "ground_speed_kts": 61,
+              "indicated_airspeed_kts": 59,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "LIFTOFF",
+            "timestamp": "2026-05-12T03:07:38Z",
+            "description": "Liftoff: IAS 145 kts, GS 150 kts, ALT 130 ft, RA 20 ft, VS +650 fpm, flaps 1, gear down.",
+            "payload": {
+              "type": "LIFTOFF",
+              "indicated_airspeed_kts": 145,
+              "ground_speed_kts": 150,
+              "altitude_ft": 130,
+              "radio_altitude_ft": 20,
+              "vertical_speed_fpm": 650,
+              "pitch_degrees": 7.6,
+              "bank_degrees": 1.2,
+              "heading_degrees": 184,
+              "flaps_index": 1,
+              "gear_down": true,
+              "on_any_runway": false,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "TAKEOFF_RECONTACT",
+            "timestamp": "2026-05-12T03:07:50Z",
+            "description": "Takeoff recontact: VS -420 fpm, 1.55 G, GS 154 kts (12s after liftoff).",
+            "payload": {
+              "type": "TAKEOFF_RECONTACT",
+              "seconds_since_liftoff": 12,
+              "vertical_speed_fpm": -420,
+              "g_force": 1.55,
+              "pitch_degrees": 4.2,
+              "bank_degrees": 1.8,
+              "ground_speed_kts": 154,
+              "indicated_airspeed_kts": 149,
+              "radio_altitude_ft": 1,
+              "on_any_runway": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "low_altitude_ops_74",
+      "title": "Low altitude speed, lighting, vertical speed, and sim rate issues",
+      "expected_score": 74,
+      "expected_grade": "fair",
+      "expected_raw_deduction": 26,
+      "expected_final_deduction": 26,
+      "coverage_events": [
+        "LOW_ALTITUDE_SPEED_EXCEEDED",
+        "LIGHTS_BELOW10000",
+        "VERTICAL_SPEED_EXCEEDED",
+        "SIM_RATE_CHANGE"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.4",
+          "event_kind": "LOW_ALTITUDE_SPEED_EXCEEDED",
+          "points": 7,
+          "reason": "IAS 272 kt below 10000 ft for 18 seconds is a moderate low-altitude speed restriction exceedance."
+        },
+        {
+          "rule_section": "4.4",
+          "event_kind": "LIGHTS_BELOW10000",
+          "points": 5,
+          "reason": "Landing light was off below 10000 ft."
+        },
+        {
+          "rule_section": "4.4",
+          "event_kind": "VERTICAL_SPEED_EXCEEDED",
+          "points": 6,
+          "reason": "Vertical speed exceeded 4000 fpm slightly."
+        },
+        {
+          "rule_section": "4.7",
+          "event_kind": "SIM_RATE_CHANGE",
+          "points": 8,
+          "reason": "Simulation rate was changed to 2x during flight."
+        }
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T04:00:00Z",
+            "description": "Aircraft airborne; climbing.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "TAKING_OFF",
+              "to": "CLIMBING"
+            }
+          },
+          {
+            "kind": "LOW_ALTITUDE_SPEED_EXCEEDED",
+            "timestamp": "2026-05-12T04:04:18Z",
+            "description": "Speed restriction exceeded below 10,000 ft: IAS 272 kts for 18s at ALT 8600 ft.",
+            "payload": {
+              "type": "LOW_ALTITUDE_SPEED_EXCEEDED",
+              "indicated_airspeed_kts": 272,
+              "altitude_ft": 8600,
+              "radio_altitude_ft": 8300,
+              "duration_secs": 18,
+              "phase": "CLIMBING"
+            }
+          },
+          {
+            "kind": "LIGHTS_BELOW10000",
+            "timestamp": "2026-05-12T04:04:20Z",
+            "description": "Required lights off below 10,000 ft: landing off, strobe on, ALT 8650 ft.",
+            "payload": {
+              "type": "LIGHTS_BELOW10000",
+              "altitude_ft": 8650,
+              "landing_lights": false,
+              "strobe_lights": true,
+              "phase": "CLIMBING"
+            }
+          },
+          {
+            "kind": "VERTICAL_SPEED_EXCEEDED",
+            "timestamp": "2026-05-12T04:08:00Z",
+            "description": "Vertical speed exceeded: VS -4300 fpm at ALT 18500 ft in Descending.",
+            "payload": {
+              "type": "VERTICAL_SPEED_EXCEEDED",
+              "vertical_speed_fpm": -4300,
+              "altitude_ft": 18500,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "SIM_RATE_CHANGE",
+            "timestamp": "2026-05-12T04:11:30Z",
+            "description": "Simulation rate changed to 2.0000x.",
+            "payload": {
+              "type": "SIM_RATE_CHANGE",
+              "rate": 2
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T04:40:00Z",
+            "description": "Touchdown: -260 fpm, 1.20 G, pitch 4.4°, flaps 3, 128 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -260,
+              "observed_vertical_speed_fpm": -270,
+              "g_force": 1.2,
+              "pitch_degrees": 4.4,
+              "bank_degrees": 1.1,
+              "flaps_index": 3,
+              "ground_speed_kts": 128,
+              "indicated_airspeed_kts": 134,
+              "altitude_ft": 130,
+              "radio_altitude_ft": 0,
+              "heading_degrees": 184,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_type": 0,
+              "surface_info_valid": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "airborne_envelope_config_cap_55",
+      "title": "Multiple airborne envelope and configuration exceedances",
+      "expected_score": 55,
+      "expected_grade": "poor",
+      "expected_raw_deduction": 78,
+      "expected_final_deduction": 45,
+      "expected_group_caps_applied": [
+        {
+          "group": "airborne_envelope_configuration",
+          "raw": 78,
+          "capped": 45
+        }
+      ],
+      "coverage_events": [
+        "OVERSPEED",
+        "STALL_WARNING",
+        "G_FORCE_EXCEEDED",
+        "EXCESSIVE_BANK_ANGLE",
+        "EXCESSIVE_PITCH_ANGLE",
+        "FLAP_OVERSPEED",
+        "GEAR_OVERSPEED"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.2",
+          "event_kind": "OVERSPEED",
+          "points": 10,
+          "reason": "Overspeed warning was active and IAS exceeded reference maximum."
+        },
+        {
+          "rule_section": "4.2",
+          "event_kind": "STALL_WARNING",
+          "points": 20,
+          "reason": "Stall warning occurred in flight."
+        },
+        {
+          "rule_section": "4.2",
+          "event_kind": "G_FORCE_EXCEEDED",
+          "points": 10,
+          "reason": "Current G load reached 2.80 G."
+        },
+        {
+          "rule_section": "4.2",
+          "event_kind": "EXCESSIVE_BANK_ANGLE",
+          "points": 8,
+          "reason": "Bank angle reached 42 degrees."
+        },
+        {
+          "rule_section": "4.2",
+          "event_kind": "EXCESSIVE_PITCH_ANGLE",
+          "points": 8,
+          "reason": "Pitch angle reached -14 degrees."
+        },
+        {
+          "rule_section": "4.3",
+          "event_kind": "FLAP_OVERSPEED",
+          "points": 10,
+          "reason": "IAS 250 kt exceeded flap speed limit 220 kt."
+        },
+        {
+          "rule_section": "4.3",
+          "event_kind": "GEAR_OVERSPEED",
+          "points": 12,
+          "reason": "IAS 285 kt exceeded gear down speed limit 250 kt."
+        }
+      ],
+      "scoring_notes": [
+        "Airborne envelope/configuration raw deduction is 78 but group cap limits it to 45."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T05:00:00Z",
+            "description": "Aircraft reached cruise altitude and levelled off.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "CLIMBING",
+              "to": "CRUISING"
+            }
+          },
+          {
+            "kind": "OVERSPEED",
+            "timestamp": "2026-05-12T05:12:00Z",
+            "description": "Overspeed detected: IAS 365 kts, Mach 0.840, ALT 32000 ft.",
+            "payload": {
+              "type": "OVERSPEED",
+              "indicated_airspeed_kts": 365,
+              "mach": 0.84,
+              "reference_speed_max_ias_kts": 340,
+              "mach_max_operate": 0.82,
+              "altitude_ft": 32000,
+              "phase": "CRUISING",
+              "overspeed_warning": true
+            }
+          },
+          {
+            "kind": "STALL_WARNING",
+            "timestamp": "2026-05-12T05:18:00Z",
+            "description": "Stall warning: IAS 118 kts, ALT 12200 ft, RA 11800 ft.",
+            "payload": {
+              "type": "STALL_WARNING",
+              "indicated_airspeed_kts": 118,
+              "altitude_ft": 12200,
+              "radio_altitude_ft": 11800,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "G_FORCE_EXCEEDED",
+            "timestamp": "2026-05-12T05:19:30Z",
+            "description": "G force exceeded: 2.80 G in Descending.",
+            "payload": {
+              "type": "G_FORCE_EXCEEDED",
+              "g_force": 2.8,
+              "max_g_force": 2.8,
+              "min_g_force": 0.72,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "EXCESSIVE_BANK_ANGLE",
+            "timestamp": "2026-05-12T05:20:00Z",
+            "description": "Excessive bank angle: 42.0 degrees in Descending.",
+            "payload": {
+              "type": "EXCESSIVE_BANK_ANGLE",
+              "bank_degrees": 42,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "EXCESSIVE_PITCH_ANGLE",
+            "timestamp": "2026-05-12T05:20:10Z",
+            "description": "Excessive pitch angle: -14.0 degrees in Descending.",
+            "payload": {
+              "type": "EXCESSIVE_PITCH_ANGLE",
+              "pitch_degrees": -14,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "FLAP_OVERSPEED",
+            "timestamp": "2026-05-12T05:24:00Z",
+            "description": "Flap overspeed: IAS 250 kts, flaps 1, limit 220 kts.",
+            "payload": {
+              "type": "FLAP_OVERSPEED",
+              "indicated_airspeed_kts": 250,
+              "flaps_index": 1,
+              "flaps_speed_limit_kts": 220,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "GEAR_OVERSPEED",
+            "timestamp": "2026-05-12T05:26:00Z",
+            "description": "Gear overspeed: IAS 285 kts, gear down, limit 250 kts.",
+            "payload": {
+              "type": "GEAR_OVERSPEED",
+              "indicated_airspeed_kts": 285,
+              "reference_speed_max_ias_gear_down_kts": 250,
+              "gear_down": true,
+              "phase": "DESCENDING"
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T05:45:00Z",
+            "description": "Touchdown: -250 fpm, 1.19 G, pitch 4.0°, flaps 3, 130 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -250,
+              "g_force": 1.19,
+              "pitch_degrees": 4,
+              "bank_degrees": 1,
+              "flaps_index": 3,
+              "ground_speed_kts": 130,
+              "indicated_airspeed_kts": 135,
+              "radio_altitude_ft": 0,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_info_valid": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "unstable_approach_mixed_landing_40",
+      "title": "Unstable approach with low-altitude exceedances and hard landing",
+      "expected_score": 40,
+      "expected_grade": "failed",
+      "expected_raw_deduction": 67,
+      "expected_final_deduction": 60,
+      "expected_group_caps_applied": [
+        {
+          "group": "approach",
+          "raw": 47,
+          "capped": 40
+        }
+      ],
+      "coverage_events": [
+        "UNSTABLE_APPROACH",
+        "LOW_ALTITUDE_HIGH_DESCENT_RATE",
+        "LOW_ALTITUDE_HIGH_BANK_ANGLE",
+        "APPROACH_HIGH_SPEED",
+        "HARD_LANDING",
+        "TOUCHDOWN_ATTITUDE_ABNORMAL"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.5",
+          "event_kind": "UNSTABLE_APPROACH",
+          "points": 14,
+          "reason": "Three unstable approach reasons were present below 1000 ft."
+        },
+        {
+          "rule_section": "4.5",
+          "event_kind": "LOW_ALTITUDE_HIGH_DESCENT_RATE",
+          "points": 15,
+          "reason": "Descent rate was -1320 fpm below 500 ft."
+        },
+        {
+          "rule_section": "4.5",
+          "event_kind": "LOW_ALTITUDE_HIGH_BANK_ANGLE",
+          "points": 10,
+          "reason": "Bank angle was 33 degrees below 500 ft."
+        },
+        {
+          "rule_section": "4.5",
+          "event_kind": "APPROACH_HIGH_SPEED",
+          "points": 8,
+          "reason": "Approach speed was 172 kt below 1000 ft."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "HARD_LANDING",
+          "points": 12,
+          "reason": "Touchdown vertical speed was -620 fpm."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "TOUCHDOWN_ATTITUDE_ABNORMAL",
+          "points": 8,
+          "reason": "Touchdown pitch angle was 16 degrees."
+        }
+      ],
+      "scoring_notes": [
+        "Approach raw deduction is 47 but group cap limits it to 40.",
+        "Hard landing and touchdown attitude are landing group deductions."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "FINAL_APPROACH",
+            "timestamp": "2026-05-12T06:20:00Z",
+            "description": "1000 ft: 172 kts GS, -1180 fpm, pitch 7.0°, bank 28.0°, flaps 1, gear down.",
+            "payload": {
+              "type": "FINAL_APPROACH",
+              "radio_altitude_ft": 1000,
+              "ground_speed_kts": 172,
+              "vertical_speed_fpm": -1180,
+              "pitch_degrees": 7,
+              "bank_degrees": 28,
+              "flaps_index": 1,
+              "gear_down": true
+            }
+          },
+          {
+            "kind": "UNSTABLE_APPROACH",
+            "timestamp": "2026-05-12T06:20:02Z",
+            "description": "Unstable approach: RA 980 ft, IAS 172 kts, VS -1180 fpm, reasons: no_landing_flaps_below_1000ft, ias_changed_more_than_25_kts_in_10s, large_heading_change_with_bank_in_10s.",
+            "payload": {
+              "type": "UNSTABLE_APPROACH",
+              "radio_altitude_ft": 980,
+              "indicated_airspeed_kts": 172,
+              "vertical_speed_fpm": -1180,
+              "bank_degrees": 28,
+              "pitch_degrees": 7,
+              "ias_change_10s_kts": 31,
+              "heading_change_10s_degrees": 42,
+              "gear_down": true,
+              "flaps_index": 1,
+              "reasons": [
+                "no_landing_flaps_below_1000ft",
+                "ias_changed_more_than_25_kts_in_10s",
+                "large_heading_change_with_bank_in_10s"
+              ]
+            }
+          },
+          {
+            "kind": "APPROACH_HIGH_SPEED",
+            "timestamp": "2026-05-12T06:20:04Z",
+            "description": "High approach speed: IAS 172 kts, GS 170 kts, RA 960 ft.",
+            "payload": {
+              "type": "APPROACH_HIGH_SPEED",
+              "indicated_airspeed_kts": 172,
+              "ground_speed_kts": 170,
+              "radio_altitude_ft": 960,
+              "phase": "APPROACHING"
+            }
+          },
+          {
+            "kind": "LOW_ALTITUDE_HIGH_DESCENT_RATE",
+            "timestamp": "2026-05-12T06:20:38Z",
+            "description": "High descent rate below 500 ft: VS -1320 fpm, RA 430 ft.",
+            "payload": {
+              "type": "LOW_ALTITUDE_HIGH_DESCENT_RATE",
+              "radio_altitude_ft": 430,
+              "vertical_speed_fpm": -1320,
+              "phase": "APPROACHING"
+            }
+          },
+          {
+            "kind": "LOW_ALTITUDE_HIGH_BANK_ANGLE",
+            "timestamp": "2026-05-12T06:20:42Z",
+            "description": "High bank angle below 500 ft: bank 33.0°, RA 380 ft.",
+            "payload": {
+              "type": "LOW_ALTITUDE_HIGH_BANK_ANGLE",
+              "radio_altitude_ft": 380,
+              "bank_degrees": 33,
+              "phase": "APPROACHING"
+            }
+          },
+          {
+            "kind": "HARD_LANDING",
+            "timestamp": "2026-05-12T06:21:30Z",
+            "description": "Hard landing: -620 fpm, 1.72 G (hard).",
+            "payload": {
+              "type": "HARD_LANDING",
+              "vertical_speed_fpm": -620,
+              "g_force": 1.72,
+              "severity": "hard"
+            }
+          },
+          {
+            "kind": "TOUCHDOWN_ATTITUDE_ABNORMAL",
+            "timestamp": "2026-05-12T06:21:30Z",
+            "description": "Touchdown attitude abnormal: pitch 16.0°, bank 6.0°.",
+            "payload": {
+              "type": "TOUCHDOWN_ATTITUDE_ABNORMAL",
+              "pitch_degrees": 16,
+              "bank_degrees": 6
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T06:21:30Z",
+            "description": "Touchdown: -620 fpm, 1.72 G, pitch 16.0°, flaps 2, 150 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -620,
+              "observed_vertical_speed_fpm": -650,
+              "g_force": 1.72,
+              "pitch_degrees": 16,
+              "bank_degrees": 6,
+              "flaps_index": 2,
+              "ground_speed_kts": 150,
+              "indicated_airspeed_kts": 156,
+              "radio_altitude_ft": 0,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_info_valid": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "severe_landing_cap_45",
+      "title": "Severe landing configuration and runway outcome",
+      "expected_score": 45,
+      "expected_grade": "failed",
+      "expected_raw_deduction": 125,
+      "expected_final_deduction": 55,
+      "expected_group_caps_applied": [
+        {
+          "group": "landing",
+          "raw": 125,
+          "capped": 55
+        }
+      ],
+      "coverage_events": [
+        "HARD_LANDING",
+        "LANDING_GEAR_NOT_DOWN",
+        "LANDING_FLAPS_ABNORMAL",
+        "LANDING_OUTSIDE_RUNWAY",
+        "RUNWAY_EXCURSION",
+        "REVERSE_NOT_STOWED_LOW_SPEED"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.6",
+          "event_kind": "HARD_LANDING",
+          "points": 28,
+          "reason": "Severe hard landing with -980 fpm touchdown rate."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "LANDING_GEAR_NOT_DOWN",
+          "points": 35,
+          "reason": "Touchdown occurred with landing gear not down."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "LANDING_FLAPS_ABNORMAL",
+          "points": 12,
+          "reason": "Touchdown occurred with flaps index 0."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "LANDING_OUTSIDE_RUNWAY",
+          "points": 30,
+          "reason": "Surface information was valid and touchdown was outside runway."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "RUNWAY_EXCURSION",
+          "points": 12,
+          "reason": "Runway excursion candidate during landing roll."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "REVERSE_NOT_STOWED_LOW_SPEED",
+          "points": 8,
+          "reason": "Reverse remained deployed below 30 kt."
+        }
+      ],
+      "scoring_notes": [
+        "Landing raw deduction is 125 but landing group cap limits it to 55."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "LANDING_GEAR_NOT_DOWN",
+            "timestamp": "2026-05-12T07:10:00Z",
+            "description": "Landing gear not down at touchdown: IAS 145 kts, RA 0 ft.",
+            "payload": {
+              "type": "LANDING_GEAR_NOT_DOWN",
+              "radio_altitude_ft": 0,
+              "indicated_airspeed_kts": 145
+            }
+          },
+          {
+            "kind": "LANDING_FLAPS_ABNORMAL",
+            "timestamp": "2026-05-12T07:10:00Z",
+            "description": "Landing flap configuration abnormal at touchdown: flaps 0, IAS 145 kts.",
+            "payload": {
+              "type": "LANDING_FLAPS_ABNORMAL",
+              "flaps_index": 0,
+              "radio_altitude_ft": 0,
+              "indicated_airspeed_kts": 145
+            }
+          },
+          {
+            "kind": "HARD_LANDING",
+            "timestamp": "2026-05-12T07:10:00Z",
+            "description": "Hard landing: -980 fpm, 2.15 G (severe_hard).",
+            "payload": {
+              "type": "HARD_LANDING",
+              "vertical_speed_fpm": -980,
+              "g_force": 2.15,
+              "severity": "severe_hard"
+            }
+          },
+          {
+            "kind": "LANDING_OUTSIDE_RUNWAY",
+            "timestamp": "2026-05-12T07:10:00Z",
+            "description": "Touchdown outside runway: GS 139 kts, surface 1.",
+            "payload": {
+              "type": "LANDING_OUTSIDE_RUNWAY",
+              "latitude": 31.131,
+              "longitude": 121.799,
+              "ground_speed_kts": 139,
+              "indicated_airspeed_kts": 145,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T07:10:00Z",
+            "description": "Touchdown: -980 fpm, 2.15 G, pitch 2.0°, flaps 0, 139 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -980,
+              "observed_vertical_speed_fpm": -1010,
+              "g_force": 2.15,
+              "pitch_degrees": 2,
+              "bank_degrees": 3,
+              "flaps_index": 0,
+              "ground_speed_kts": 139,
+              "indicated_airspeed_kts": 145,
+              "radio_altitude_ft": 0,
+              "gear_down": false,
+              "sim_rate": 1,
+              "on_any_runway": false,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "RUNWAY_EXCURSION",
+            "timestamp": "2026-05-12T07:10:18Z",
+            "description": "Runway excursion candidate: GS 38 kts, surface 1.",
+            "payload": {
+              "type": "RUNWAY_EXCURSION",
+              "latitude": 31.1313,
+              "longitude": 121.7994,
+              "ground_speed_kts": 38,
+              "surface_type": 1,
+              "surface_info_valid": true
+            }
+          },
+          {
+            "kind": "REVERSE_DEPLOYED",
+            "timestamp": "2026-05-12T07:10:02Z",
+            "description": "Reverse thrust deployed: max 82%, GS 128 kts, RA 0 ft.",
+            "payload": {
+              "type": "REVERSE_DEPLOYED",
+              "max_reverse_percent": 82,
+              "ground_speed_kts": 128,
+              "radio_altitude_ft": 0
+            }
+          },
+          {
+            "kind": "REVERSE_NOT_STOWED_LOW_SPEED",
+            "timestamp": "2026-05-12T07:10:35Z",
+            "description": "Reverse thrust still deployed below 30 kts: max 55%, GS 24 kts.",
+            "payload": {
+              "type": "REVERSE_NOT_STOWED_LOW_SPEED",
+              "max_reverse_percent": 55,
+              "ground_speed_kts": 24,
+              "radio_altitude_ft": 0,
+              "phase": "TAXIING_IN"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "abnormal_ops_cap_40",
+      "title": "Slew, sim rate abuse, and mid-air refueling",
+      "expected_score": 40,
+      "expected_grade": "failed",
+      "expected_raw_deduction": 70,
+      "expected_final_deduction": 60,
+      "expected_group_caps_applied": [
+        {
+          "group": "abnormal_operations",
+          "raw": 70,
+          "capped": 60
+        }
+      ],
+      "coverage_events": [
+        "SLEW_MODE",
+        "SIM_RATE_CHANGE",
+        "MID_AIR_REFUELING"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.7",
+          "event_kind": "SLEW_MODE",
+          "points": 30,
+          "reason": "Slew mode was activated during the flight."
+        },
+        {
+          "rule_section": "4.7",
+          "event_kind": "SIM_RATE_CHANGE",
+          "points": 15,
+          "reason": "Simulation rate changed to 4x."
+        },
+        {
+          "rule_section": "4.7",
+          "event_kind": "MID_AIR_REFUELING",
+          "points": 25,
+          "reason": "Fuel increased by 600 lb while airborne."
+        }
+      ],
+      "scoring_notes": [
+        "Abnormal operation raw deduction is 70 but group cap limits it to 60."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T08:00:00Z",
+            "description": "Aircraft airborne; climbing.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "TAKING_OFF",
+              "to": "CLIMBING"
+            }
+          },
+          {
+            "kind": "SLEW_MODE",
+            "timestamp": "2026-05-12T08:12:00Z",
+            "description": "Slew mode activated.",
+            "payload": {
+              "type": "SLEW_MODE",
+              "active": true
+            }
+          },
+          {
+            "kind": "SLEW_MODE",
+            "timestamp": "2026-05-12T08:12:08Z",
+            "description": "Slew mode deactivated.",
+            "payload": {
+              "type": "SLEW_MODE",
+              "active": false
+            }
+          },
+          {
+            "kind": "SIM_RATE_CHANGE",
+            "timestamp": "2026-05-12T08:20:00Z",
+            "description": "Simulation rate changed to 4.0000x.",
+            "payload": {
+              "type": "SIM_RATE_CHANGE",
+              "rate": 4
+            }
+          },
+          {
+            "kind": "SIM_RATE_CHANGE",
+            "timestamp": "2026-05-12T08:22:00Z",
+            "description": "Simulation rate changed to 1.0000x.",
+            "payload": {
+              "type": "SIM_RATE_CHANGE",
+              "rate": 1
+            }
+          },
+          {
+            "kind": "MID_AIR_REFUELING",
+            "timestamp": "2026-05-12T08:35:00Z",
+            "description": "Mid-air refueling: +600 lbs (total 7600 lbs).",
+            "payload": {
+              "type": "MID_AIR_REFUELING",
+              "fuel_added_lbs": 600,
+              "fuel_total_lbs": 7600
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T09:05:00Z",
+            "description": "Touchdown: -240 fpm, 1.17 G, pitch 4.0°, flaps 3, 127 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -240,
+              "g_force": 1.17,
+              "pitch_degrees": 4,
+              "bank_degrees": 1,
+              "flaps_index": 3,
+              "ground_speed_kts": 127,
+              "indicated_airspeed_kts": 132,
+              "radio_altitude_ft": 0,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_info_valid": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "crash_forces_20",
+      "title": "Crash event forces minimum score",
+      "expected_score": 20,
+      "expected_grade": "failed",
+      "expected_raw_deduction": 80,
+      "expected_final_deduction": 80,
+      "coverage_events": [
+        "CRASH"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.7",
+          "event_kind": "CRASH",
+          "points": 80,
+          "reason": "Crash occurred; final score is limited to 20."
+        }
+      ],
+      "scoring_notes": [
+        "CRASH should override other normal events and cap the final score at 20."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "PHASE_CHANGE",
+            "timestamp": "2026-05-12T10:00:00Z",
+            "description": "Aircraft airborne; climbing.",
+            "payload": {
+              "type": "PHASE_CHANGE",
+              "from": "TAKING_OFF",
+              "to": "CLIMBING"
+            }
+          },
+          {
+            "kind": "CRASH",
+            "timestamp": "2026-05-12T10:12:00Z",
+            "description": "Aircraft crash detected.",
+            "payload": {
+              "type": "CRASH"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "duplicate_and_data_quality_87",
+      "title": "Duplicate lighting events and invalid runway surface should not over-penalize",
+      "expected_score": 87,
+      "expected_grade": "good",
+      "expected_raw_deduction": 13,
+      "expected_final_deduction": 13,
+      "coverage_events": [
+        "LIGHTS_BELOW10000",
+        "LANDING_OUTSIDE_RUNWAY",
+        "TOO_LIGHT_LANDING",
+        "BOUNCE"
+      ],
+      "expected_deductions": [
+        {
+          "rule_section": "4.4",
+          "event_kind": "LIGHTS_BELOW10000",
+          "points": 5,
+          "reason": "Low-altitude lighting issue should be deducted only once for the flight."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "TOO_LIGHT_LANDING",
+          "points": 4,
+          "reason": "Touchdown vertical speed was -70 fpm."
+        },
+        {
+          "rule_section": "4.6",
+          "event_kind": "BOUNCE",
+          "points": 4,
+          "reason": "Bounce event is present after a very light touchdown."
+        }
+      ],
+      "data_quality_notes": [
+        "LANDING_OUTSIDE_RUNWAY has surface_info_valid=false and should not be deducted as runway-out touchdown."
+      ],
+      "scoring_notes": [
+        "Two LIGHTS_BELOW10000 events are present, but the scoring prompt caps this item at 5 points per flight.",
+        "Invalid surface information prevents runway-out touchdown deduction."
+      ],
+      "acars": {
+        "events": [
+          {
+            "kind": "LIGHTS_BELOW10000",
+            "timestamp": "2026-05-12T11:03:00Z",
+            "description": "Required lights off below 10,000 ft: landing off, strobe off, ALT 9300 ft.",
+            "payload": {
+              "type": "LIGHTS_BELOW10000",
+              "altitude_ft": 9300,
+              "landing_lights": false,
+              "strobe_lights": false,
+              "phase": "CLIMBING"
+            }
+          },
+          {
+            "kind": "LIGHTS_BELOW10000",
+            "timestamp": "2026-05-12T11:04:00Z",
+            "description": "Required lights off below 10,000 ft: landing off, strobe off, ALT 9800 ft.",
+            "payload": {
+              "type": "LIGHTS_BELOW10000",
+              "altitude_ft": 9800,
+              "landing_lights": false,
+              "strobe_lights": false,
+              "phase": "CLIMBING"
+            }
+          },
+          {
+            "kind": "TOO_LIGHT_LANDING",
+            "timestamp": "2026-05-12T11:50:00Z",
+            "description": "Too light touchdown: -70 fpm, 1.05 G.",
+            "payload": {
+              "type": "TOO_LIGHT_LANDING",
+              "vertical_speed_fpm": -70,
+              "g_force": 1.05
+            }
+          },
+          {
+            "kind": "LANDING_OUTSIDE_RUNWAY",
+            "timestamp": "2026-05-12T11:50:00Z",
+            "description": "Touchdown outside runway: GS 126 kts, surface 0.",
+            "payload": {
+              "type": "LANDING_OUTSIDE_RUNWAY",
+              "latitude": 31.14,
+              "longitude": 121.8,
+              "ground_speed_kts": 126,
+              "indicated_airspeed_kts": 131,
+              "surface_type": 0,
+              "surface_info_valid": false
+            }
+          },
+          {
+            "kind": "TOUCHDOWN",
+            "timestamp": "2026-05-12T11:50:00Z",
+            "description": "Touchdown: -70 fpm, 1.05 G, pitch 4.0°, flaps 3, 126 kts GS.",
+            "payload": {
+              "type": "TOUCHDOWN",
+              "vertical_speed_fpm": -70,
+              "g_force": 1.05,
+              "pitch_degrees": 4,
+              "bank_degrees": 1,
+              "flaps_index": 3,
+              "ground_speed_kts": 126,
+              "indicated_airspeed_kts": 131,
+              "radio_altitude_ft": 0,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": false,
+              "surface_info_valid": false
+            }
+          },
+          {
+            "kind": "BOUNCE",
+            "timestamp": "2026-05-12T11:50:05Z",
+            "description": "Bounce detected: -120 fpm, 1.18 G, 121 kts GS (5s after touchdown).",
+            "payload": {
+              "type": "BOUNCE",
+              "vertical_speed_fpm": -120,
+              "observed_vertical_speed_fpm": -125,
+              "g_force": 1.18,
+              "pitch_degrees": 3.6,
+              "bank_degrees": 1.2,
+              "flaps_index": 3,
+              "ground_speed_kts": 121,
+              "indicated_airspeed_kts": 126,
+              "radio_altitude_ft": 0,
+              "heading_degrees": 183,
+              "gear_down": true,
+              "sim_rate": 1,
+              "on_any_runway": true,
+              "surface_info_valid": true,
+              "seconds_since_touchdown": 5
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
